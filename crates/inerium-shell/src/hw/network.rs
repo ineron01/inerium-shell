@@ -313,33 +313,15 @@ pub struct ActiveWifiDetails {
     pub signal_dbm: i32,
 }
 
-pub fn get_active_wifi_details() -> Option<ActiveWifiDetails> {
-    let _ = get_active_wifi_ssid()?;
-    let mut iface_opt = None;
-    if let Ok(entries) = fs::read_dir("/sys/class/net") {
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if name.starts_with("wl") {
-                iface_opt = Some(name);
-                break;
-            }
-        }
-    }
-    let iface = iface_opt?;
-
-    let out = Command::new("iw")
-        .args(["dev", &iface, "link"])
-        .output()
-        .ok()?;
-    let text = String::from_utf8_lossy(&out.stdout);
-    if !text.contains("Connected to") {
+pub fn parse_active_wifi_details(iw_text: &str, nm_text: &str) -> Option<ActiveWifiDetails> {
+    if !iw_text.contains("Connected to") {
         return None;
     }
 
     let mut freq_mhz = 0;
     let mut signal_dbm = 0;
 
-    for line in text.lines() {
+    for line in iw_text.lines() {
         let trimmed = line.trim();
         if let Some(rest) = trimmed.strip_prefix("freq:") {
             let f_str = rest.trim();
@@ -367,25 +349,19 @@ pub fn get_active_wifi_details() -> Option<ActiveWifiDetails> {
     let mut ip = String::new();
     let mut gateway = String::new();
 
-    if let Ok(nm_out) = Command::new("nmcli")
-        .args(["-t", "-f", "IP4.ADDRESS,IP4.GATEWAY", "dev", "show", &iface])
-        .output()
-    {
-        let nm_text = String::from_utf8_lossy(&nm_out.stdout);
-        for line in nm_text.lines() {
-            let trimmed = line.trim();
-            if trimmed.starts_with("IP4.ADDRESS") {
-                if let Some(val) = trimmed.split(':').nth(1) {
-                    let clean_ip = val.split('/').next().unwrap_or(val).trim();
-                    if !clean_ip.is_empty() && ip.is_empty() {
-                        ip = clean_ip.to_string();
-                    }
+    for line in nm_text.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("IP4.ADDRESS") {
+            if let Some(val) = trimmed.split(':').nth(1) {
+                let clean_ip = val.split('/').next().unwrap_or(val).trim();
+                if !clean_ip.is_empty() && ip.is_empty() {
+                    ip = clean_ip.to_string();
                 }
-            } else if let Some(val) = trimmed.strip_prefix("IP4.GATEWAY:") {
-                let clean_gw = val.trim();
-                if !clean_gw.is_empty() {
-                    gateway = clean_gw.to_string();
-                }
+            }
+        } else if let Some(val) = trimmed.strip_prefix("IP4.GATEWAY:") {
+            let clean_gw = val.trim();
+            if !clean_gw.is_empty() {
+                gateway = clean_gw.to_string();
             }
         }
     }
@@ -397,6 +373,48 @@ pub fn get_active_wifi_details() -> Option<ActiveWifiDetails> {
         freq_mhz,
         signal_dbm,
     })
+}
+
+pub fn get_active_wifi_details() -> Option<ActiveWifiDetails> {
+    if is_hotspot_active() {
+        return None;
+    }
+    let _ = get_active_wifi_ssid()?;
+
+    let mut fallback_iface = None;
+    let mut up_iface = None;
+    if let Ok(entries) = fs::read_dir("/sys/class/net") {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with("wl") {
+                let is_up = fs::read_to_string(entry.path().join("operstate"))
+                    .map(|s| s.trim() == "up")
+                    .unwrap_or(false);
+                if is_up {
+                    up_iface = Some(name);
+                    break;
+                }
+                if fallback_iface.is_none() {
+                    fallback_iface = Some(name);
+                }
+            }
+        }
+    }
+    let iface = up_iface.or(fallback_iface)?;
+
+    let out = Command::new("iw")
+        .args(["dev", &iface, "link"])
+        .output()
+        .ok()?;
+    let iw_text = String::from_utf8_lossy(&out.stdout);
+
+    let nm_text = Command::new("nmcli")
+        .args(["-t", "-f", "IP4.ADDRESS,IP4.GATEWAY", "dev", "show", &iface])
+        .output()
+        .map(|nm_out| String::from_utf8_lossy(&nm_out.stdout).into_owned())
+        .unwrap_or_default();
+
+    parse_active_wifi_details(&iw_text, &nm_text)
 }
 
 pub fn set_connection_autoconnect(uuid: &str, enable: bool) -> bool {
@@ -577,14 +595,31 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_active_wifi_details_query() {
-        if is_wifi_enabled() && get_active_wifi_ssid().is_some() {
-            let details = get_active_wifi_details();
-            assert!(details.is_some(), "Expected active wifi details when connected");
-            let d = details.unwrap();
-            assert!(!d.ip.is_empty(), "Expected non-empty IP");
-            assert!(!d.band.is_empty(), "Expected non-empty band");
-        }
+    fn test_parse_active_wifi_details() {
+        let nm_sample = "IP4.ADDRESS[1]:192.168.1.42/24\nIP4.GATEWAY:192.168.1.1\n";
+
+        let iw_5g = "Connected to aa:bb:cc:dd:ee:ff (on wlan0)\n\tSSID: Home5G\n\tfreq: 5180.0\n\tsignal: -54 dBm\n";
+        let d5 = parse_active_wifi_details(iw_5g, nm_sample).expect("expected 5 GHz details");
+        assert_eq!(d5.ip, "192.168.1.42");
+        assert_eq!(d5.gateway, "192.168.1.1");
+        assert_eq!(d5.band, "5 GHz");
+        assert_eq!(d5.freq_mhz, 5180);
+        assert_eq!(d5.signal_dbm, -54);
+
+        let iw_24g = "Connected to 11:22:33:44:55:66 (on wlan0)\n\tSSID: Home24\n\tfreq: 2437\n\tsignal: -67 dBm\n";
+        let d24 = parse_active_wifi_details(iw_24g, nm_sample).expect("expected 2.4 GHz details");
+        assert_eq!(d24.band, "2.4 GHz");
+        assert_eq!(d24.freq_mhz, 2437);
+        assert_eq!(d24.signal_dbm, -67);
+
+        let iw_6g = "Connected to 77:88:99:aa:bb:cc (on wlan0)\n\tSSID: Home6E\n\tfreq: 6115.0\n\tsignal: -48 dBm\n";
+        let d6 = parse_active_wifi_details(iw_6g, nm_sample).expect("expected 6 GHz details");
+        assert_eq!(d6.band, "6 GHz");
+        assert_eq!(d6.freq_mhz, 6115);
+        assert_eq!(d6.signal_dbm, -48);
+
+        let iw_hotspot = "Not connected.\n";
+        assert!(parse_active_wifi_details(iw_hotspot, "").is_none());
     }
 
     #[test]
