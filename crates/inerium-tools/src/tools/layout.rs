@@ -123,10 +123,9 @@ pub fn run(args: &[String]) {
     let stream_mode = waybar || args.iter().any(|a| a == "--watch" || a == "--stream");
 
     let mut current = get_current_layout();
-    println!("{}", format_output(&current, waybar));
-    std::io::stdout().flush().ok();
-
     if !stream_mode {
+        println!("{}", format_output(&current, waybar));
+        std::io::stdout().flush().ok();
         return;
     }
 
@@ -140,9 +139,19 @@ pub fn run(args: &[String]) {
         }
     };
 
+    let stdout = std::io::stdout();
+    let mut handle = stdout.lock();
+    let write_line = |handle: &mut std::io::StdoutLock<'_>, layout: &str| -> bool {
+        writeln!(handle, "{}", format_output(layout, waybar)).is_ok() && handle.flush().is_ok()
+    };
+
+    if !write_line(&mut handle, &current) {
+        return;
+    }
+
     let mut read_buf = Vec::with_capacity(1024);
 
-    loop {
+    'outer: loop {
         if let Some(s2) = get_socket2()
             && let Ok(mut stream) = UnixStream::connect(&s2)
         {
@@ -152,8 +161,9 @@ pub fn run(args: &[String]) {
             let refreshed = get_current_layout();
             if refreshed != current {
                 current = refreshed;
-                println!("{}", format_output(&current, waybar));
-                std::io::stdout().flush().ok();
+                if !write_line(&mut handle, &current) {
+                    break 'outer;
+                }
             }
 
             'inner: loop {
@@ -177,8 +187,9 @@ pub fn run(args: &[String]) {
                             self_pipe.drain();
                             inerium_i18n::Lang::reinit();
                             current = get_current_layout();
-                            println!("{}", format_output(&current, waybar));
-                            std::io::stdout().flush().ok();
+                            if !write_line(&mut handle, &current) {
+                                break 'outer;
+                            }
                         }
 
                         // Check for socket events
@@ -199,8 +210,9 @@ pub fn run(args: &[String]) {
                                             let new_layout = parse_active_layout_event(ev);
                                             if new_layout != current {
                                                 current = new_layout;
-                                                println!("{}", format_output(&current, waybar));
-                                                std::io::stdout().flush().ok();
+                                                if !write_line(&mut handle, &current) {
+                                                    break 'outer;
+                                                }
                                             }
                                         }
                                         read_buf.drain(..=pos);
@@ -216,8 +228,9 @@ pub fn run(args: &[String]) {
                         if self_pipe.drain_if_ready() {
                             inerium_i18n::Lang::reinit();
                             current = get_current_layout();
-                            println!("{}", format_output(&current, waybar));
-                            std::io::stdout().flush().ok();
+                            if !write_line(&mut handle, &current) {
+                                break 'outer;
+                            }
                         }
                     }
                     Err(_) => break 'inner,
@@ -229,8 +242,9 @@ pub fn run(args: &[String]) {
         if self_pipe.wait_event(2000) {
             inerium_i18n::Lang::reinit();
             current = get_current_layout();
-            println!("{}", format_output(&current, waybar));
-            std::io::stdout().flush().ok();
+            if !write_line(&mut handle, &current) {
+                break 'outer;
+            }
         }
     }
 }

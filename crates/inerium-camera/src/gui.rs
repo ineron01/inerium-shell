@@ -244,7 +244,13 @@ pub fn run_gui() {
         }
     });
 
-    app.connect_activate(build_ui);
+    app.connect_activate(|app| {
+        if let Some(win) = app.active_window() {
+            win.present();
+            return;
+        }
+        build_ui(app);
+    });
     app.run_with_args(&Vec::<String>::new());
 }
 

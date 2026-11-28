@@ -22,9 +22,9 @@ It utilizes standard Android Debug Bridge (`adb`) and `scrcpy` over USB or Wi-Fi
 1. Connect your smartphone to the PC with a USB cable.
 2. A prompt will appear on the phone: **"Allow USB debugging?"**.
 3. Check **"Always allow from this computer"** and tap **Allow**.
-4. Run `inerium-camera` (or click the desktop launcher **Inerium Camera**):
+4. Run `inerium-camera` (or click the desktop launcher **Webcam**):
    - Your device will be detected in the source list.
-   - Click **Start** to begin streaming.
+   - Click **Start Streaming** to begin streaming.
 
 ---
 
@@ -33,7 +33,7 @@ It utilizes standard Android Debug Bridge (`adb`) and `scrcpy` over USB or Wi-Fi
 You do not need to keep the phone tethered with a cable:
 
 1. Ensure the phone and PC are connected to the same Wi-Fi network (or connect the phone to the laptop's hotspot, e.g., `inerium-hotspot`).
-2. With the phone plugged in via USB once, click **"Enable Wi-Fi Mode"** in the `inerium-camera` GUI (or run `adb tcpip 5555` in terminal).
+2. With the phone plugged in via USB once, click **"Wi-Fi via USB"** in the `inerium-camera` GUI (or run `adb tcpip 5555` in terminal).
 3. Unplug the USB cable.
 4. `inerium-camera` will scan the local subnet / hotspot ARP table, detect the phone wirelessly, and connect automatically.
 

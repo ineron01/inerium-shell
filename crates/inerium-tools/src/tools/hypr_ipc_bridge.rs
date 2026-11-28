@@ -200,6 +200,7 @@ fn handle_client(mut client: UnixStream, real_sock: &Path) {
     let _ = client.set_read_timeout(Some(Duration::from_secs(5)));
     let _ = client.set_write_timeout(Some(Duration::from_secs(5)));
 
+    const MAX_REQUEST_BYTES: usize = 1024 * 1024;
     let mut buf = [0u8; 8192];
     let mut request_data = Vec::new();
 
@@ -213,6 +214,9 @@ fn handle_client(mut client: UnixStream, real_sock: &Path) {
                     match client.read(&mut buf) {
                         Ok(0) => break,
                         Ok(m) => {
+                            if request_data.len().saturating_add(m) > MAX_REQUEST_BYTES {
+                                return;
+                            }
                             request_data.extend_from_slice(&buf[..m]);
                             if m < buf.len() {
                                 break;

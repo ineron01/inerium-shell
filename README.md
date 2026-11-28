@@ -134,7 +134,7 @@ Inerium Shell provides optional system extensions that can be selected in the in
 - `--with-fan-regulator`: **MSI Fan Regulator** — Thermal management daemon (`msi-fan-regulator`) applying custom acoustic/cooling fan curves (requires MSI hardware).
 - `--with-novpn`: **noVPN Split-Tunneling** — Run specific applications directly through physical network interfaces bypassing any active VPN.
 - `--with-github`: **GitHub CLI Integration** — Install GitHub CLI (`gh`) and register first-login authentication step for git push and commit signing.
-- `--all-addons`: Installs all optional add-ons together.
+- `--all-addons`: Installs all optional add-ons together (`--with-gdrive`, `--with-converter`, `--with-camera`, `--with-novpn`, `--with-github`, and `--with-msi-ec` if MSI hardware).
 
 ### Configuration & Lifecycle Flags
 - `--update`: Update an existing installation (preserves installed add-on modules and configuration without repeating initial setup questions).
@@ -150,7 +150,7 @@ Inerium Shell provides optional system extensions that can be selected in the in
 - `--update-configs[=all|ui]`: Update configuration files (`ui`: UI/shell only; `all`: full update while preserving modified user files as `.bak.<timestamp>`).
 - `--restore-assets`, `--restore-defaults`: Restore missing standard wallpapers and themes (on update; by default, user-deleted wallpapers and themes are kept deleted).
 - `--check-abi`: Validate runtime dynamic library dependencies (`ldd`) for all installed binaries.
-- `--prune`: Prune obsolete files against previous install manifest.
+- `--prune`: Prune obsolete files against previous install manifest (automatic during updates).
 - `--dry-run`: Print planned actions without modifying the system.
 - `--non-interactive`, `-y`: Run unattended without interactive TUI prompts.
 - `--uninstall`: **Clean Uninstaller** — Disables registered user/system services, removes all deployed symlinks, binaries, and templates based on the installation manifest (`~/.local/state/inerium/install-manifest`), and removes `~/.local/share/inerium/shell` (and legacy `~/.local/share/inerium-shell`, leaving user configurations in `~/.config/` intact to preserve a functional Hyprland session, and keeping custom developer paths untouched).

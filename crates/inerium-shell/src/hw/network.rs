@@ -228,27 +228,36 @@ pub fn has_bluetooth() -> bool {
         .unwrap_or(false)
 }
 
-pub fn is_bluetooth_enabled() -> bool {
+pub fn is_bluetooth_rfkill_unblocked() -> bool {
     if !has_bluetooth() {
         return false;
     }
 
-    // 1. Check rfkill
     if let Ok(entries) = fs::read_dir("/sys/class/rfkill") {
         for entry in entries.flatten() {
             let tpath = entry.path().join("type");
             if let Ok(t) = fs::read_to_string(&tpath)
-                && t.trim() == "bluetooth" {
-                    let spath = entry.path().join("state");
-                    if let Ok(s) = fs::read_to_string(&spath)
-                        && s.trim() == "0" {
-                            return false;
-                        }
+                && t.trim() == "bluetooth"
+            {
+                let spath = entry.path().join("state");
+                if let Ok(s) = fs::read_to_string(&spath)
+                    && s.trim() == "0"
+                {
+                    return false;
                 }
+            }
         }
     }
 
-    // 2. Check bluetoothctl show with external timeout
+    true
+}
+
+pub fn is_bluetooth_enabled() -> bool {
+    if !is_bluetooth_rfkill_unblocked() {
+        return false;
+    }
+
+    // Check bluetoothctl show with external timeout
     if let Ok(output) = Command::new("timeout")
         .args(["2", "bluetoothctl", "show"])
         .stdin(Stdio::null())

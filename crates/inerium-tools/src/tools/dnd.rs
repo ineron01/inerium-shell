@@ -165,8 +165,9 @@ pub fn run(args: &[String]) {
 
     let current_state = is_dnd_active();
     let initial = format_output(current_state);
-    let _ = writeln!(handle, "{}", initial);
-    let _ = handle.flush();
+    if writeln!(handle, "{}", initial).is_err() || handle.flush().is_err() {
+        return;
+    }
     let mut last_output = initial;
 
     loop {
@@ -178,8 +179,9 @@ pub fn run(args: &[String]) {
         let new_state = is_dnd_active();
         let current = format_output(new_state);
         if current != last_output {
-            let _ = writeln!(handle, "{}", current);
-            let _ = handle.flush();
+            if writeln!(handle, "{}", current).is_err() || handle.flush().is_err() {
+                break;
+            }
             last_output = current;
         }
     }

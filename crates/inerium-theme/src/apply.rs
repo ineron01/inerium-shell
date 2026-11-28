@@ -2,10 +2,11 @@
 
 use std::fs;
 use std::io::Write;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::emit::*;
 use crate::loader::get_home;
@@ -57,6 +58,87 @@ pub fn atomic_write(path: &Path, content: &str) -> std::io::Result<()> {
             .open(&tmp_path)?;
         file.write_all(content.as_bytes())?;
         file.sync_all()?;
+        fs::rename(&tmp_path, path)?;
+        Ok(())
+    })();
+    if res.is_err() {
+        let _ = fs::remove_file(&tmp_path);
+    }
+    res
+}
+
+pub fn atomic_write_nofollow(path: &Path, content: &str, mode: u32) -> std::io::Result<()> {
+    static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    let parent = path.parent().ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "path has no parent")
+    })?;
+    fs::create_dir_all(parent)?;
+
+    let parent_meta = fs::symlink_metadata(parent)?;
+    if parent_meta.file_type().is_symlink() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "parent directory is a symlink",
+        ));
+    }
+    let my_uid = fs::metadata("/proc/self")?.uid();
+    let parent_uid = parent_meta.uid();
+    if parent_uid != my_uid && parent_uid != 0 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "parent directory owned by untrusted uid",
+        ));
+    }
+
+    if let Ok(meta) = fs::symlink_metadata(path)
+        && meta.file_type().is_symlink()
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "target path is a symlink",
+        ));
+    }
+
+    let pid = std::process::id();
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let filename = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("inerium");
+    let tmp_path = path.with_file_name(format!(".{filename}.tmp.{pid}.{nanos}.{seq}"));
+
+    let res = (|| -> std::io::Result<()> {
+        let mut opts = fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "x86", target_arch = "riscv64")))]
+        {
+            const O_NOFOLLOW: i32 = 0x20000;
+            opts.custom_flags(O_NOFOLLOW);
+        }
+        #[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
+        {
+            const O_NOFOLLOW: i32 = 0x10000;
+            opts.custom_flags(O_NOFOLLOW);
+        }
+        let mut file = opts.open(&tmp_path)?;
+        file.write_all(content.as_bytes())?;
+        file.sync_all()?;
+        file.set_permissions(fs::Permissions::from_mode(mode))?;
+
+        if let Ok(meta) = fs::symlink_metadata(path)
+            && meta.file_type().is_symlink()
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "target path became a symlink",
+            ));
+        }
+
         fs::rename(&tmp_path, path)?;
         Ok(())
     })();
@@ -575,21 +657,7 @@ pub fn apply_theme(theme: &ThemeConfig) {
         PathBuf::from("/var/tmp/inerium/greeter-theme.css"),
     ];
     for t in &greeter_targets {
-        // Symlink protection for world-writable paths: do not follow symlinks
-        if let Ok(meta) = fs::symlink_metadata(t)
-            && meta.file_type().is_symlink()
-        {
-            continue;
-        }
-        if let Some(parent) = t.parent()
-            && let Ok(meta) = fs::symlink_metadata(parent)
-            && meta.file_type().is_symlink()
-        {
-            continue;
-        }
-        if let Ok(()) = atomic_write(t, &greeter_css) {
-            let _ = fs::set_permissions(t, fs::Permissions::from_mode(0o644));
-        }
+        let _ = atomic_write_nofollow(t, &greeter_css, 0o644);
     }
 
     // 11. Custom User & App Hooks (~/.config/inerium/hooks.d/*)
@@ -754,5 +822,25 @@ BackgroundNormal=34,31,31
         assert!(!crate::loader::is_valid_theme_id("a/b"));
         assert!(!crate::loader::is_valid_theme_id("a\\b"));
         assert!(!crate::loader::is_valid_theme_id("a..b"));
+    }
+
+    #[test]
+    fn test_atomic_write_nofollow_rejects_symlink_and_updates_regular_file() {
+        let temp_dir = std::env::temp_dir().join(format!("test_nofollow_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&temp_dir);
+        fs::create_dir_all(&temp_dir).unwrap();
+
+        let target = temp_dir.join("greeter-theme.css");
+        fs::write(&target, "old").unwrap();
+        atomic_write_nofollow(&target, "new", 0o644).unwrap();
+        assert_eq!(fs::read_to_string(&target).unwrap(), "new");
+
+        let link = temp_dir.join("link-theme.css");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let err = atomic_write_nofollow(&link, "hacked", 0o644);
+        assert!(err.is_err());
+        assert_eq!(fs::read_to_string(&target).unwrap(), "new");
+
+        let _ = fs::remove_dir_all(&temp_dir);
     }
 }

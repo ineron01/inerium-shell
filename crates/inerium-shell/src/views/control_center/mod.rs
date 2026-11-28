@@ -30,6 +30,7 @@ struct CliStateSnapshot {
     has_envycontrol: bool,
     gpu_mode: String,
     wifi_sub: String,
+    is_bt: bool,
 }
 
 static LAST_CLI_STATE: std::sync::Mutex<Option<CliStateSnapshot>> = std::sync::Mutex::new(None);
@@ -107,6 +108,8 @@ pub enum ControlCenterMsg {
         gpu_mode: String,
         initial_wifi: bool,
         wifi_sub: String,
+        initial_bt: bool,
+        is_bt: bool,
     },
     // Header
     CheckUpdates,
@@ -1035,7 +1038,7 @@ impl SimpleComponent for ControlCenterModel {
         let updates = hw::get_updates_info();
 
         let is_wifi = hw::is_wifi_enabled();
-        let is_bt = hw::is_bluetooth_enabled();
+        let bt_rfkill_unblocked = hw::is_bluetooth_rfkill_unblocked();
         let is_dnd = hw::is_dnd_active();
         let is_mic_muted = hw::is_mic_muted();
         let is_idle_active = hw::is_hypridle_active();
@@ -1055,7 +1058,7 @@ impl SimpleComponent for ControlCenterModel {
             0
         };
 
-        let (has_ppd, current_profile, has_envycontrol, gpu_mode, wifi_sub) = {
+        let (has_ppd, current_profile, has_envycontrol, gpu_mode, wifi_sub, is_bt) = {
             let guard = LAST_CLI_STATE.lock().unwrap();
             if let Some(ref snap) = *guard {
                 let w_sub = if !is_wifi {
@@ -1069,6 +1072,7 @@ impl SimpleComponent for ControlCenterModel {
                     snap.has_envycontrol,
                     snap.gpu_mode.clone(),
                     w_sub,
+                    bt_rfkill_unblocked && snap.is_bt,
                 )
             } else {
                 (
@@ -1081,6 +1085,7 @@ impl SimpleComponent for ControlCenterModel {
                     } else {
                         tr("Disabled", "Выключен").to_string()
                     },
+                    bt_rfkill_unblocked,
                 )
             }
         };
@@ -1100,6 +1105,7 @@ impl SimpleComponent for ControlCenterModel {
                 String::new()
             };
             let wifi_sub = get_wifi_sub(is_wifi);
+            let real_bt = hw::is_bluetooth_enabled();
 
             let snap = CliStateSnapshot {
                 has_ppd,
@@ -1107,6 +1113,7 @@ impl SimpleComponent for ControlCenterModel {
                 has_envycontrol,
                 gpu_mode: gpu_mode.clone(),
                 wifi_sub: wifi_sub.clone(),
+                is_bt: real_bt,
             };
             if let Ok(mut g) = LAST_CLI_STATE.lock() {
                 *g = Some(snap);
@@ -1119,6 +1126,8 @@ impl SimpleComponent for ControlCenterModel {
                 gpu_mode,
                 initial_wifi: is_wifi,
                 wifi_sub,
+                initial_bt: is_bt,
+                is_bt: real_bt,
             });
         });
 
@@ -1277,6 +1286,8 @@ impl SimpleComponent for ControlCenterModel {
             gpu_mode,
             initial_wifi,
             wifi_sub,
+            initial_bt,
+            is_bt,
         } = msg
         {
             self.has_ppd = has_ppd;
@@ -1285,6 +1296,9 @@ impl SimpleComponent for ControlCenterModel {
             self.gpu_mode = gpu_mode;
             if self.is_wifi == initial_wifi {
                 self.wifi_sub = wifi_sub;
+            }
+            if self.is_bt == initial_bt {
+                self.is_bt = is_bt;
             }
             return;
         }

@@ -160,6 +160,8 @@ pub struct BluetoothModel {
     enabled: bool,
     scanning: bool,
     initial_loading: bool,
+    user_toggled_power: bool,
+    syncing_switch: std::rc::Rc<std::cell::Cell<bool>>,
     devices: Vec<BtDevice>,
     expanded_mac: Option<String>,
     needs_list_rebuild: std::cell::Cell<bool>,
@@ -170,7 +172,7 @@ pub struct BluetoothModel {
 
 #[derive(Debug)]
 pub enum BtMsg {
-    InitialDevicesLoaded(Vec<BtDevice>),
+    InitialDevicesLoaded(bool, Vec<BtDevice>),
     TogglePower(bool),
     StartScan,
     ScanProgress(Vec<BtDevice>),
@@ -230,7 +232,10 @@ impl SimpleComponent for BluetoothModel {
                 gtk4::Switch {
                     set_active: model.enabled,
                     set_valign: Align::Center,
-                    connect_state_set[sender] => move |_, state| {
+                    connect_state_set[sender, syncing_switch] => move |_, state| {
+                        if syncing_switch.get() {
+                            return glib::Propagation::Proceed;
+                        }
                         sender.input(BtMsg::TogglePower(state));
                         glib::Propagation::Proceed
                     },
@@ -300,13 +305,16 @@ impl SimpleComponent for BluetoothModel {
         root: Self::Root,
         sender: ComponentSender<Self>,
     ) -> ComponentParts<Self> {
-        let enabled = hw::is_bluetooth_enabled();
+        let enabled = hw::is_bluetooth_rfkill_unblocked();
         let devices = Vec::new();
+        let syncing_switch = std::rc::Rc::new(std::cell::Cell::new(false));
 
         let model = BluetoothModel {
             enabled,
             scanning: false,
             initial_loading: enabled,
+            user_toggled_power: false,
+            syncing_switch: syncing_switch.clone(),
             devices: devices.clone(),
             expanded_mac: None,
             needs_list_rebuild: std::cell::Cell::new(false),
@@ -329,8 +337,13 @@ impl SimpleComponent for BluetoothModel {
         if enabled {
             let s_init = sender.clone();
             std::thread::spawn(move || {
-                let fresh = query_devices();
-                s_init.input(BtMsg::InitialDevicesLoaded(fresh));
+                let real_enabled = hw::is_bluetooth_enabled();
+                let fresh = if real_enabled {
+                    query_devices()
+                } else {
+                    Vec::new()
+                };
+                s_init.input(BtMsg::InitialDevicesLoaded(real_enabled, fresh));
             });
         }
 
@@ -348,6 +361,11 @@ impl SimpleComponent for BluetoothModel {
     }
 
     fn post_view() {
+        if pwr_switch.is_active() != self.enabled {
+            self.syncing_switch.set(true);
+            pwr_switch.set_active(self.enabled);
+            self.syncing_switch.set(false);
+        }
         if !self.needs_list_rebuild.get() {
             return;
         }
@@ -407,12 +425,18 @@ impl SimpleComponent for BluetoothModel {
                     });
                 }
             }
-            BtMsg::InitialDevicesLoaded(fresh) => {
+            BtMsg::InitialDevicesLoaded(real_enabled, fresh) => {
+                if self.user_toggled_power {
+                    return;
+                }
                 self.initial_loading = false;
+                self.enabled = real_enabled;
                 if self.enabled {
                     self.devices = fresh;
-                    self.needs_list_rebuild.set(true);
+                } else {
+                    self.devices.clear();
                 }
+                self.needs_list_rebuild.set(true);
             }
             BtMsg::DevicesUpdated(fresh) => {
                 if !self.scanning && self.enabled && fresh != self.devices {
@@ -421,6 +445,7 @@ impl SimpleComponent for BluetoothModel {
                 }
             }
             BtMsg::TogglePower(state) => {
+                self.user_toggled_power = true;
                 self.enabled = state;
                 self.initial_loading = false;
                 self.needs_list_rebuild.set(true);

@@ -334,8 +334,9 @@ fn run_watch(waybar: bool) {
         };
 
         if current != last_output {
-            let _ = writeln!(handle, "{}", current);
-            let _ = handle.flush();
+            if writeln!(handle, "{}", current).is_err() || handle.flush().is_err() {
+                break;
+            }
             last_output = current;
         }
 

@@ -224,8 +224,9 @@ pub fn run(args: &[String]) {
         let cpu = read_cpu(&mut prev_cpu);
         let out = format_output(cpu, plain, detailed);
         if out != last_output {
-            let _ = writeln!(handle, "{}", out);
-            let _ = handle.flush();
+            if writeln!(handle, "{}", out).is_err() || handle.flush().is_err() {
+                break;
+            }
             last_output = out;
         }
 

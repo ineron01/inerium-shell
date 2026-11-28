@@ -280,6 +280,10 @@ pub use network::{
     refresh_network_connectivity, split_nmcli_escaped, ActiveWifiDetails, NetworkConnectivity,
 };
 
+pub fn is_bluetooth_rfkill_unblocked() -> bool {
+    network::is_bluetooth_rfkill_unblocked()
+}
+
 pub fn is_bluetooth_enabled() -> bool {
     network::is_bluetooth_enabled()
 }

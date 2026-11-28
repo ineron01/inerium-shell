@@ -233,14 +233,17 @@ fn watch_mode(waybar: bool) {
         }
     };
 
+    let stdout = io::stdout();
+    let mut handle = stdout.lock();
     let mut dbus_proc: Option<(Child, i32)> = spawn_dbus_monitor();
     let mut last_output = String::new();
 
     loop {
         let current = if waybar { format_json() } else { format_status() };
         if current != last_output {
-            println!("{}", current);
-            io::stdout().flush().ok();
+            if writeln!(handle, "{}", current).is_err() || handle.flush().is_err() {
+                break;
+            }
             last_output = current;
         }
 

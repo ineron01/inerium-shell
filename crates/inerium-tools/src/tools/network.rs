@@ -259,6 +259,8 @@ fn watch_mode(waybar: bool) {
         }
     };
 
+    let stdout = io::stdout();
+    let mut handle = stdout.lock();
     let mut last_output = String::new();
 
     loop {
@@ -275,8 +277,9 @@ fn watch_mode(waybar: bool) {
         };
 
         if current != last_output {
-            println!("{}", current);
-            io::stdout().flush().ok();
+            if writeln!(handle, "{}", current).is_err() || handle.flush().is_err() {
+                break;
+            }
             last_output = current;
         }
 

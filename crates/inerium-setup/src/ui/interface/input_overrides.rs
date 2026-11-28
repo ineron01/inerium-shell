@@ -550,7 +550,7 @@ pub fn build_input_overrides_card(
                 && let Some(ref sw_bat) = sw_bat_limit
             {
                 let target_th = if sw_bat.is_active() { 80 } else { 100 };
-                let _ = set_battery_charge_threshold(target_th);
+                set_battery_charge_threshold(target_th)?;
                 bat_dirty_save.set(false);
             }
 

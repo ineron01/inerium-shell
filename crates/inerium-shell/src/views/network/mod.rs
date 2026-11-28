@@ -127,6 +127,7 @@ pub enum NetworkMsg {
         networks: Vec<WifiAp>,
         saved: HashMap<String, SavedConn>,
         active_ssid: Option<String>,
+        active_details: Option<hw::ActiveWifiDetails>,
         hotspot_active: bool,
         connectivity: hw::NetworkConnectivity,
     },
@@ -386,6 +387,9 @@ impl SimpleComponent for NetworkModel {
                 if !state {
                     self.is_scanning = false;
                     self.networks.clear();
+                    self.active_ssid = None;
+                    self.connecting_ssid = None;
+                    self.active_details = None;
                     self.auth_state = None;
                     crate::set_modal_dialog_active(false);
                     self.needs_list_rebuild.set(true);
@@ -684,6 +688,11 @@ impl SimpleComponent for NetworkModel {
                             hw::get_network_connectivity()
                         };
                         let (fresh, saved, act, hs) = fetch_wifi_scan_data(false);
+                        let active_details = if act.is_some() {
+                            hw::get_active_wifi_details()
+                        } else {
+                            None
+                        };
                         s_fin.input(NetworkMsg::ConnectFinished {
                             ssid,
                             success,
@@ -691,6 +700,7 @@ impl SimpleComponent for NetworkModel {
                             networks: fresh,
                             saved,
                             active_ssid: act,
+                            active_details,
                             hotspot_active: hs,
                             connectivity,
                         });
@@ -713,6 +723,11 @@ impl SimpleComponent for NetworkModel {
                             hw::get_network_connectivity()
                         };
                         let (fresh, saved, act, hs) = fetch_wifi_scan_data(false);
+                        let active_details = if act.is_some() {
+                            hw::get_active_wifi_details()
+                        } else {
+                            None
+                        };
                         s_fin.input(NetworkMsg::ConnectFinished {
                             ssid,
                             success,
@@ -720,6 +735,7 @@ impl SimpleComponent for NetworkModel {
                             networks: fresh,
                             saved,
                             active_ssid: act,
+                            active_details,
                             hotspot_active: hs,
                             connectivity,
                         });
@@ -787,6 +803,11 @@ impl SimpleComponent for NetworkModel {
                             hw::get_network_connectivity()
                         };
                         let (fresh, saved, act, hs) = fetch_wifi_scan_data(false);
+                        let active_details = if act.is_some() {
+                            hw::get_active_wifi_details()
+                        } else {
+                            None
+                        };
                         s_fin.input(NetworkMsg::ConnectFinished {
                             ssid: ssid_task,
                             success,
@@ -794,6 +815,7 @@ impl SimpleComponent for NetworkModel {
                             networks: fresh,
                             saved,
                             active_ssid: act,
+                            active_details,
                             hotspot_active: hs,
                             connectivity,
                         });
@@ -807,6 +829,7 @@ impl SimpleComponent for NetworkModel {
                 networks,
                 saved,
                 active_ssid,
+                active_details,
                 hotspot_active,
                 connectivity,
             } => {
@@ -816,6 +839,7 @@ impl SimpleComponent for NetworkModel {
                 }
                 self.saved_connections = saved;
                 self.active_ssid = active_ssid;
+                self.active_details = active_details;
                 self.hotspot_active = hotspot_active;
                 self.connectivity = connectivity;
                 self.networks = networks;
@@ -873,6 +897,7 @@ impl SimpleComponent for NetworkModel {
             } => {
                 self.saved_connections = saved;
                 self.active_ssid = active_ssid;
+                self.active_details = None;
                 self.hotspot_active = hotspot_active;
                 self.connectivity = connectivity;
                 self.networks = networks;
