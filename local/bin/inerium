@@ -215,13 +215,15 @@ cmd_distro() {
         return 0
     fi
 
-    local icon=""
+    local icon="" distro_key=""
     if [[ "$target" == "auto" ]]; then
         local os_id=""
         [[ -f /etc/os-release ]] && os_id="$(grep -E '^ID=' /etc/os-release | cut -d= -f2 | tr -d '"' | tr '[:upper:]' '[:lower:]')"
+        distro_key="$os_id"
         icon="${icons[$os_id]:-󰣇}"
     else
-        icon="${icons[$(echo "$target" | tr '[:upper:]' '[:lower:]')]:-}"
+        distro_key="$(echo "$target" | tr '[:upper:]' '[:lower:]')"
+        icon="${icons[$distro_key]:-}"
     fi
 
     if [[ -z "$icon" ]]; then
@@ -233,8 +235,18 @@ cmd_distro() {
         return 1
     fi
 
+    local distro_pad="0 9px"
+    if [[ "$distro_key" == "cachyos" || "$distro_key" == "cachy" ]]; then
+        distro_pad="0 10px 0 7px"
+    fi
+
     if [[ -f "$cfg" ]]; then
         sed -i --follow-symlinks -E '/"custom\/launcher": \{/,/\}/ s/("format": ")[^"]*(")/\1'"$icon"'\2/' "$cfg"
+        local css="$HOME/.config/waybar/style.css"
+        [[ -f "$css" ]] || css="$(find_repo_dir)/config/waybar/style.css"
+        if [[ -f "$css" ]]; then
+            sed -i --follow-symlinks -E '/^#custom-launcher \{/,/^\}/ s/(padding: )[^;]*(;)/\1'"$distro_pad"'\2/' "$css"
+        fi
         pkill -SIGUSR2 waybar 2>/dev/null || true
         if is_ru; then
             echo "[inerium] Иконка дистрибутива на панели обновлена: $icon ($target)"
@@ -258,7 +270,7 @@ cmd_status() {
 
     if is_ru; then
         echo "=== Inerium Shell — Состояние системы ==="
-        echo "Версия репозитория: $(git -C "$repo_dir" describe --tags 2>/dev/null || echo "v0.2.2")"
+        echo "Версия репозитория: $(git -C "$repo_dir" describe --tags 2>/dev/null || echo "v0.2.3")"
         echo "Каталог:            ${repo_dir:-не найден}"
         echo "Сессия Wayland:     ${XDG_CURRENT_DESKTOP:-unknown} (${WAYLAND_DISPLAY:-no socket})"
         echo ""
@@ -272,7 +284,7 @@ cmd_status() {
         (command -v gh >/dev/null 2>&1 && ( [[ -f "$HOME/.config/inerium/first-login.d/10-github" ]] || grep -qE '^ADDON[[:space:]]+github' "$manifest_file" 2>/dev/null )) && echo "  [✓] GitHub CLI (gh)" || echo "  [ ] GitHub CLI"
     else
         echo "=== Inerium Shell — System Status ==="
-        echo "Repository version: $(git -C "$repo_dir" describe --tags 2>/dev/null || echo "v0.2.2")"
+        echo "Repository version: $(git -C "$repo_dir" describe --tags 2>/dev/null || echo "v0.2.3")"
         echo "Directory:          ${repo_dir:-not found}"
         echo "Wayland session:    ${XDG_CURRENT_DESKTOP:-unknown} (${WAYLAND_DISPLAY:-no socket})"
         echo ""

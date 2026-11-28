@@ -3,7 +3,7 @@ use std::process::{Command, Stdio};
 use std::thread;
 
 pub fn is_wifi_enabled() -> bool {
-    if let Ok(output) = Command::new("nmcli").args(["radio", "wifi"]).output() {
+    if let Ok(output) = Command::new("nmcli").env("LC_ALL", "C").args(["radio", "wifi"]).output() {
         return String::from_utf8_lossy(&output.stdout).trim() == "enabled";
     }
     true
@@ -47,6 +47,7 @@ pub fn get_wifi_connection_status() -> WifiConnStatus {
     let mut active = None;
     let mut connecting = None;
     if let Ok(out) = Command::new("nmcli")
+        .env("LC_ALL", "C")
         .args(["-t", "-f", "TYPE,NAME,STATE", "connection", "show", "--active"])
         .stdin(Stdio::null())
         .output()
@@ -157,6 +158,7 @@ pub fn toggle_wifi(enable: bool) {
 
 pub fn is_wifi_device_ready() -> bool {
     if let Ok(out) = Command::new("nmcli")
+        .env("LC_ALL", "C")
         .args(["-t", "-f", "TYPE,STATE", "dev", "status"])
         .stdin(Stdio::null())
         .output()
@@ -201,6 +203,7 @@ pub fn is_hotspot_active() -> bool {
 
     // 2. Check active hotspot connection via nmcli
     if let Ok(out) = Command::new("nmcli")
+        .env("LC_ALL", "C")
         .args(["-t", "-f", "TYPE,NAME", "connection", "show", "--active"])
         .output()
     {
@@ -294,8 +297,7 @@ pub fn set_bluetooth_enabled_sync(enable: bool) {
             .stdin(Stdio::null())
             .output();
     }
-    // Linux TASK_COMM_LEN is 15 chars: inerium-bluetooth is stored as inerium-bluetoo in comm
-    let _ = Command::new("pkill").args(["-SIGUSR1", "-x", "inerium-bluetoo"]).output();
+    let _ = inerium_tools::ipc::PidRegistry::notify_all("bluetooth", inerium_tools::sys::posix::SIGUSR1);
 }
 
 pub fn toggle_bluetooth(enable: bool) {
@@ -409,6 +411,7 @@ pub fn get_active_wifi_details() -> Option<ActiveWifiDetails> {
     let iw_text = String::from_utf8_lossy(&out.stdout);
 
     let nm_text = Command::new("nmcli")
+        .env("LC_ALL", "C")
         .args(["-t", "-f", "IP4.ADDRESS,IP4.GATEWAY", "dev", "show", &iface])
         .output()
         .map(|nm_out| String::from_utf8_lossy(&nm_out.stdout).into_owned())

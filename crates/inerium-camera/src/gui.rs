@@ -435,6 +435,14 @@ fn build_ui(app: &Application) {
     let cached_builtin = Rc::new(RefCell::new(BuiltinStatus::NotFound));
     let preview_pipeline = Rc::new(RefCell::new(LivePreviewPipeline::new()));
 
+    {
+        let preview_pipeline_close = preview_pipeline.clone();
+        window.connect_close_request(move |_| {
+            preview_pipeline_close.borrow_mut().stop();
+            gtk4::glib::Propagation::Proceed
+        });
+    }
+
     match init_session.source {
         CameraSource::Builtin => btn_src_builtin.set_active(true),
         CameraSource::ExternalBack => btn_src_back.set_active(true),

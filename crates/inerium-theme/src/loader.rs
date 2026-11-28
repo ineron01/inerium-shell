@@ -95,7 +95,18 @@ pub fn load_all_themes() -> BTreeMap<String, ThemeConfig> {
     map
 }
 
+pub fn is_valid_theme_id(id: &str) -> bool {
+    !id.is_empty()
+        && !id.contains("..")
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
 pub fn install_extra_theme(id: &str) -> Result<ThemeConfig, String> {
+    if !is_valid_theme_id(id) {
+        return Err(format!("Invalid theme ID: {id}"));
+    }
     let home = get_home();
     let dest_dir = home.join(".config/inerium/themes");
     let dest_file = dest_dir.join(format!("{id}.toml"));

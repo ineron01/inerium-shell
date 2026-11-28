@@ -1,9 +1,12 @@
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
+
+static POLL_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 
 use gtk4::prelude::*;
 use gtk4::{Align, GestureClick, Orientation};
@@ -25,12 +28,15 @@ pub struct MediaInfo {
 }
 
 pub fn query_media_info() -> Option<MediaInfo> {
-    let out = Command::new("playerctl")
+    let out = Command::new("timeout")
         .args([
+            "2",
+            "playerctl",
             "metadata",
             "--format",
             "{{title}}@|@{{artist}}@|@{{album}}@|@{{mpris:artUrl}}@|@{{duration(position)}}@|@{{duration(mpris:length)}}@|@{{status}}@|@{{playerName}}@|@{{position}}@|@{{mpris:length}}",
         ])
+        .stdin(Stdio::null())
         .output()
         .ok()?;
 
@@ -430,16 +436,19 @@ impl SimpleComponent for MediaModel {
         root: Self::Root,
         sender: ComponentSender<Self>,
     ) -> ComponentParts<Self> {
-        let initial_info = query_media_info().unwrap_or_default();
-        let (art_path, last_art_url) = resolve_art(&initial_info.art_url, &sender);
-
         let model = MediaModel {
-            info: initial_info,
-            art_path,
-            last_art_url,
+            info: MediaInfo::default(),
+            art_path: None,
+            last_art_url: String::new(),
             nav_cb: init.nav_cb,
             close_cb: init.close_cb,
         };
+
+        let s_init = sender.clone();
+        thread::spawn(move || {
+            let info = query_media_info();
+            s_init.input(MediaMsg::UpdateInfo(info));
+        });
 
         let widgets = view_output!();
 
@@ -474,11 +483,23 @@ impl SimpleComponent for MediaModel {
     fn update(&mut self, msg: Self::Input, sender: ComponentSender<Self>) {
         match msg {
             MediaMsg::PollTick => {
-                let s = sender.clone();
-                thread::spawn(move || {
-                    let info = query_media_info();
-                    s.input(MediaMsg::UpdateInfo(info));
-                });
+                if POLL_IN_FLIGHT
+                    .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                    .is_ok()
+                {
+                    let s = sender.clone();
+                    thread::spawn(move || {
+                        struct PollGuard;
+                        impl Drop for PollGuard {
+                            fn drop(&mut self) {
+                                POLL_IN_FLIGHT.store(false, Ordering::Release);
+                            }
+                        }
+                        let _guard = PollGuard;
+                        let info = query_media_info();
+                        s.input(MediaMsg::UpdateInfo(info));
+                    });
+                }
             }
             MediaMsg::UpdateInfo(opt_info) => {
                 let info = opt_info.unwrap_or_default();

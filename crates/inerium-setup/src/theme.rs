@@ -275,6 +275,24 @@ window.setup-window {
     color: @cc_fg_bright;
 }
 
+.flat-btn {
+    min-height: 30px;
+    padding: 4px 10px;
+    border-radius: 8px;
+    border: 1px solid @cc_line;
+    background-image: none;
+    background-color: transparent;
+    box-shadow: none;
+    color: @cc_fg;
+    font-size: 12px;
+    font-weight: 600;
+}
+.flat-btn:hover {
+    background-image: none;
+    background-color: @cc_surface_hover;
+    color: @cc_fg_bright;
+}
+
 .btn-danger {
     min-height: 34px;
     padding: 6px 14px;

@@ -37,7 +37,7 @@ pub fn build_auth_form(
     let is_valid_init = if is_ent {
         !cur_identity.trim().is_empty() && !cur_pass.trim().is_empty()
     } else {
-        cur_pass.trim().len() >= 8
+        cur_pass.len() >= 8
     };
     let conn_btn = Button::new();
     conn_btn.add_css_class("drawer-chip");
@@ -97,7 +97,7 @@ pub fn build_auth_form(
             let id_ok = id_entry_clone.as_ref().map(|id| !id.text().trim().is_empty()).unwrap_or(false);
             id_ok && !p.trim().is_empty()
         } else {
-            p.trim().len() >= 8
+            p.len() >= 8
         }
     };
 

@@ -14,28 +14,49 @@ enum DdcCmd {
 
 static DDC_TX: OnceLock<Sender<DdcCmd>> = OnceLock::new();
 static DDC_CACHE: Mutex<u32> = Mutex::new(50);
-static DDC_BUS: OnceLock<String> = OnceLock::new();
+static DDC_BUS: Mutex<Option<String>> = Mutex::new(None);
 
-fn get_ddc_bus() -> &'static str {
-    DDC_BUS.get_or_init(|| {
-        if let Ok(output) = Command::new("ddcutil").args(["detect", "--terse"]).output() {
-            let s = String::from_utf8_lossy(&output.stdout);
-            for line in s.lines() {
-                if let Some(pos) = line.find("/dev/i2c-") {
-                    let num: String = line[pos + 9..]
-                        .chars()
-                        .take_while(|c| c.is_ascii_digit())
-                        .collect();
-                    if !num.is_empty() {
-                        return num;
-                    }
-                }
+fn detect_ddc_bus() -> Option<String> {
+    let output = Command::new("ddcutil")
+        .args(["detect", "--terse"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let s = String::from_utf8_lossy(&output.stdout);
+    for line in s.lines() {
+        if let Some(pos) = line.find("/dev/i2c-") {
+            let num: String = line[pos + 9..]
+                .chars()
+                .take_while(|c| c.is_ascii_digit())
+                .collect();
+            if !num.is_empty() {
+                return Some(num);
             }
         }
-        "3".to_string()
-    })
+    }
+    None
 }
 
+fn get_ddc_bus() -> Option<String> {
+    if let Ok(guard) = DDC_BUS.lock()
+        && let Some(ref bus) = *guard
+    {
+        return Some(bus.clone());
+    }
+    let detected = detect_ddc_bus()?;
+    if let Ok(mut guard) = DDC_BUS.lock() {
+        *guard = Some(detected.clone());
+    }
+    Some(detected)
+}
+
+fn invalidate_ddc_bus() {
+    if let Ok(mut guard) = DDC_BUS.lock() {
+        *guard = None;
+    }
+}
 
 fn init_ddc_worker() -> Sender<DdcCmd> {
     let (tx, rx) = channel::<DdcCmd>();
@@ -46,12 +67,19 @@ fn init_ddc_worker() -> Sender<DdcCmd> {
                     while let Ok(DdcCmd::Set(newer)) = rx.try_recv() {
                         val = newer;
                     }
-                    let bus = get_ddc_bus();
-                    let _ = Command::new("ddcutil")
-                        .args(["setvcp", "10", &val.to_string(), "--bus", bus])
-                        .output();
-                    if let Ok(mut g) = DDC_CACHE.lock() {
-                        *g = val;
+                    let Some(bus) = get_ddc_bus() else {
+                        continue;
+                    };
+                    let ok = Command::new("ddcutil")
+                        .args(["setvcp", "10", &val.to_string(), "--bus", &bus])
+                        .output()
+                        .is_ok_and(|o| o.status.success());
+                    if ok {
+                        if let Ok(mut g) = DDC_CACHE.lock() {
+                            *g = val;
+                        }
+                    } else {
+                        invalidate_ddc_bus();
                     }
                 }
             }
@@ -69,22 +97,29 @@ pub fn refresh_ddc_brightness_async() {
         return;
     }
     thread::spawn(move || {
-        let bus = get_ddc_bus();
+        let Some(bus) = get_ddc_bus() else {
+            return;
+        };
         if let Ok(output) = Command::new("ddcutil")
-            .args(["getvcp", "10", "--bus", bus, "--brief"])
+            .args(["getvcp", "10", "--bus", &bus, "--brief"])
             .output()
         {
+            if !output.status.success() {
+                invalidate_ddc_bus();
+                return;
+            }
             let s = String::from_utf8_lossy(&output.stdout);
             let parts: Vec<&str> = s.split_whitespace().collect();
             if parts.len() >= 4
-                && let Ok(v) = parts[3].parse::<u32>() {
-                    if let Ok(mut g) = DDC_CACHE.lock() {
-                        *g = v;
-                    }
-                    glib::MainContext::default().invoke(move || {
-                        crate::views::control_center::on_ddc_updated(v);
-                    });
+                && let Ok(v) = parts[3].parse::<u32>()
+            {
+                if let Ok(mut g) = DDC_CACHE.lock() {
+                    *g = v;
                 }
+                glib::MainContext::default().invoke(move || {
+                    crate::views::control_center::on_ddc_updated(v);
+                });
+            }
         }
     });
 }

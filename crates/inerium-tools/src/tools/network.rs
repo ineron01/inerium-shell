@@ -64,38 +64,49 @@ enum NetState {
 }
 
 fn detect_network() -> NetState {
-    // 1. Check Ethernet interfaces dynamically (eno1, enp*, enx*, eth*)
+    let mut eth_up_with_ip: Option<String> = None;
+    let mut eth_up_no_ip: Option<String> = None;
+    let mut wifi_connected: Option<String> = None;
+    let mut wifi_iface: Option<String> = None;
+
     if let Ok(entries) = fs::read_dir("/sys/class/net") {
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
             if name.starts_with("en") || name.starts_with("eth") {
-                let carrier_path = entry.path().join("carrier");
-                if let Some(c) = read_trimmed(&carrier_path)
-                    && c == "1"
-                {
-                    return NetState::Ethernet(name);
+                let carrier = read_trimmed(&entry.path().join("carrier")).unwrap_or_default();
+                let oper = read_trimmed(&entry.path().join("operstate")).unwrap_or_default();
+                if carrier == "1" && oper == "up" {
+                    if get_interface_ipv4(&name).is_some() {
+                        if eth_up_with_ip.is_none() {
+                            eth_up_with_ip = Some(name);
+                        }
+                    } else if eth_up_no_ip.is_none() {
+                        eth_up_no_ip = Some(name);
+                    }
                 }
-            }
-        }
-    }
-
-    // 2. Check Wi-Fi interfaces
-    let mut wifi_iface: Option<String> = None;
-    if let Ok(entries) = fs::read_dir("/sys/class/net") {
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if name.starts_with("wl") {
-                let oper_path = entry.path().join("operstate");
-                if let Some(state) = read_trimmed(&oper_path)
-                    && state == "up"
-                {
-                    return NetState::WifiConnected(name);
+            } else if name.starts_with("wl") || entry.path().join("wireless").exists() {
+                let oper = read_trimmed(&entry.path().join("operstate")).unwrap_or_default();
+                let carrier = read_trimmed(&entry.path().join("carrier")).unwrap_or_default();
+                if (oper == "up" || (oper == "unknown" && carrier == "1")) && wifi_connected.is_none() {
+                    wifi_connected = Some(name.clone());
                 }
                 if wifi_iface.is_none() {
                     wifi_iface = Some(name);
                 }
             }
         }
+    }
+
+    if let Some(eth) = eth_up_with_ip {
+        return NetState::Ethernet(eth);
+    }
+
+    if let Some(wifi) = wifi_connected {
+        return NetState::WifiConnected(wifi);
+    }
+
+    if let Some(eth) = eth_up_no_ip {
+        return NetState::Ethernet(eth);
     }
 
     if let Some(iface) = wifi_iface {

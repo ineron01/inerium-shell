@@ -144,9 +144,8 @@ fn format_tooltip() -> String {
     format_tooltip_for(&get_bt_state())
 }
 
-fn format_json() -> String {
-    let state = get_bt_state();
-    let (class, text) = match &state {
+fn format_json_for(state: &BtState) -> String {
+    let (class, text) = match state {
         BtState::PoweredOff => ("off", "󰂲".to_string()),
         BtState::PoweredOnNoDev => ("on", "󰂯".to_string()),
         BtState::Connected(name) => {
@@ -155,16 +154,21 @@ fn format_json() -> String {
             } else {
                 name.clone()
             };
-            ("connected", format!("󰂱 {}", short_name))
+            ("connected", format!("󰂱 {}", escape_pango(&short_name)))
         }
     };
-    let tooltip = format_tooltip_for(&state);
+    let tooltip = format_tooltip_for(state);
     format!(
         "{{\"text\":\"{}\",\"tooltip\":\"{}\",\"class\":\"{}\"}}",
         escape_json(&text),
         escape_json(&tooltip),
         class
     )
+}
+
+fn format_json() -> String {
+    let state = get_bt_state();
+    format_json_for(&state)
 }
 
 fn spawn_dbus_monitor() -> Option<(Child, i32)> {
@@ -342,5 +346,12 @@ mod tests {
         let state = BtState::Connected("Device <A & B> \"Pro\" 'Special'".to_string());
         let tt = format_tooltip_for(&state);
         assert!(tt.contains("&lt;A &amp; B&gt; &quot;Pro&quot; &apos;Special&apos;"));
+    }
+
+    #[test]
+    fn test_format_json_escaping() {
+        let state = BtState::Connected("A & <B>".to_string());
+        let json = format_json_for(&state);
+        assert!(json.contains("A &amp; &lt;B&gt;"));
     }
 }

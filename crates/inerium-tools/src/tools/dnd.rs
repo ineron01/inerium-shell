@@ -49,7 +49,7 @@ fn set_dnd_audio_mute(mute: bool) {
         .output();
 
     // 2. Mute/unmute active notification sink-inputs via pactl if any stream with media.role:Notification is currently playing
-    if let Ok(out) = Command::new("pactl").args(["list", "sink-inputs"]).output() {
+    if let Ok(out) = Command::new("pactl").env("LC_ALL", "C").args(["list", "sink-inputs"]).output() {
         let text = String::from_utf8_lossy(&out.stdout);
         let mut cur_id: Option<String> = None;
         let mute_flag = if mute { "1" } else { "0" };

@@ -176,6 +176,7 @@ install_base_packages() {
             done
             rm -rf "$tmp_colloid"
         else
+            rm -rf "$tmp_colloid"
             warn "Git clone of Colloid-icon-theme failed; attempting AUR fallback..."
             paru -S --needed --noconfirm --skipreview --sudoloop colloid-icon-theme-git || warn "Failed to install colloid-icon-theme-git."
         fi

@@ -124,6 +124,7 @@ fn webcam_watcher() {
             let cur = webcam_state();
             if cur != prev {
                 prev = cur;
+                inerium_i18n::Lang::reinit();
                 if cur {
                     osd(tr("Webcam enabled", "Веб-камера включена"), "camera-web-symbolic");
                 } else {

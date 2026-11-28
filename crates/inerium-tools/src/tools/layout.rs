@@ -11,7 +11,48 @@ use crate::ipc::hyprland::get_socket2;
 use crate::ipc::{PidRegistry, SelfPipe};
 use crate::sys::posix::{posix_poll, PollFd, POLLERR, POLLHUP, POLLIN};
 
-fn get_current_layout() -> &'static str {
+fn keymap_to_code(km: &str) -> String {
+    let lower = km.to_ascii_lowercase();
+    if lower.contains("russian") || km.contains("RU") {
+        return "RU".to_string();
+    }
+    if lower.contains("english") || km.contains("US") || km.contains("GB") {
+        return "EN".to_string();
+    }
+    if lower.contains("ukrainian") || km.contains("UA") {
+        return "UA".to_string();
+    }
+    if lower.contains("german") || km.contains("DE") {
+        return "DE".to_string();
+    }
+    if lower.contains("french") || km.contains("FR") {
+        return "FR".to_string();
+    }
+    if lower.contains("spanish") || km.contains("ES") {
+        return "ES".to_string();
+    }
+    if lower.contains("polish") || km.contains("PL") {
+        return "PL".to_string();
+    }
+    let letters: String = km
+        .chars()
+        .filter(|c| c.is_ascii_alphabetic())
+        .take(2)
+        .map(|c| c.to_ascii_uppercase())
+        .collect();
+    if letters.len() == 2 {
+        letters
+    } else {
+        "EN".to_string()
+    }
+}
+
+fn parse_active_layout_event(ev: &str) -> String {
+    let layout_name = ev.rsplit(',').next().unwrap_or(ev);
+    keymap_to_code(layout_name)
+}
+
+fn get_current_layout() -> String {
     if let Ok(out) = Command::new("hyprctl").args(["devices", "-j"]).output()
         && let Ok(val) = serde_json::from_slice::<serde_json::Value>(&out.stdout)
         && let Some(keyboards) = val.get("keyboards").and_then(|v| v.as_array())
@@ -23,25 +64,17 @@ fn get_current_layout() -> &'static str {
                 continue;
             }
             if kb.get("main").and_then(|v| v.as_bool()) == Some(true) {
-                return if km.contains("Russian") || km.contains("RU") {
-                    "RU"
-                } else {
-                    "EN"
-                };
+                return keymap_to_code(km);
             }
             if fallback_km.is_none() {
                 fallback_km = Some(km);
             }
         }
         if let Some(km) = fallback_km {
-            return if km.contains("Russian") || km.contains("RU") {
-                "RU"
-            } else {
-                "EN"
-            };
+            return keymap_to_code(km);
         }
     }
-    "EN"
+    "EN".to_string()
 }
 
 fn switch_keyboards() {
@@ -52,16 +85,21 @@ fn switch_keyboards() {
 
 fn format_output(layout: &str, waybar: bool) -> String {
     if waybar {
-        let long_name = if layout == "RU" {
-            tr("Russian (RU)", "Русская (RU)")
-        } else {
-            tr("English (EN)", "English (EN)")
+        let long_name = match layout {
+            "RU" => tr("Russian (RU)", "Русская (RU)").to_string(),
+            "EN" => "English (EN)".to_string(),
+            "UA" => tr("Ukrainian (UA)", "Украинская (UA)").to_string(),
+            "DE" => tr("German (DE)", "Немецкая (DE)").to_string(),
+            "FR" => tr("French (FR)", "Французская (FR)").to_string(),
+            "ES" => tr("Spanish (ES)", "Испанская (ES)").to_string(),
+            "PL" => tr("Polish (PL)", "Польская (PL)").to_string(),
+            other => other.to_string(),
         };
         let tooltip = format!(
             "{}: {}\n{}",
             tr("Keyboard layout", "Раскладка"),
             long_name,
-            tr("LMB: Switch (RU/EN)", "ЛКМ: Переключить (RU/EN)")
+            tr("LMB: Switch", "ЛКМ: Переключить")
         );
         format!(
             "{{\"text\":\"{}\",\"tooltip\":\"{}\",\"class\":\"{}\"}}",
@@ -85,7 +123,7 @@ pub fn run(args: &[String]) {
     let stream_mode = waybar || args.iter().any(|a| a == "--watch" || a == "--stream");
 
     let mut current = get_current_layout();
-    println!("{}", format_output(current, waybar));
+    println!("{}", format_output(&current, waybar));
     std::io::stdout().flush().ok();
 
     if !stream_mode {
@@ -114,7 +152,7 @@ pub fn run(args: &[String]) {
             let refreshed = get_current_layout();
             if refreshed != current {
                 current = refreshed;
-                println!("{}", format_output(current, waybar));
+                println!("{}", format_output(&current, waybar));
                 std::io::stdout().flush().ok();
             }
 
@@ -139,7 +177,7 @@ pub fn run(args: &[String]) {
                             self_pipe.drain();
                             inerium_i18n::Lang::reinit();
                             current = get_current_layout();
-                            println!("{}", format_output(current, waybar));
+                            println!("{}", format_output(&current, waybar));
                             std::io::stdout().flush().ok();
                         }
 
@@ -158,14 +196,10 @@ pub fn run(args: &[String]) {
                                     while let Some(pos) = read_buf.iter().position(|&b| b == b'\n') {
                                         let line = String::from_utf8_lossy(&read_buf[..pos]);
                                         if let Some(ev) = line.strip_prefix("activelayout>>") {
-                                            let new_layout = if ev.contains("Russian") || ev.contains("RU") {
-                                                "RU"
-                                            } else {
-                                                "EN"
-                                            };
+                                            let new_layout = parse_active_layout_event(ev);
                                             if new_layout != current {
                                                 current = new_layout;
-                                                println!("{}", format_output(current, waybar));
+                                                println!("{}", format_output(&current, waybar));
                                                 std::io::stdout().flush().ok();
                                             }
                                         }
@@ -182,7 +216,7 @@ pub fn run(args: &[String]) {
                         if self_pipe.drain_if_ready() {
                             inerium_i18n::Lang::reinit();
                             current = get_current_layout();
-                            println!("{}", format_output(current, waybar));
+                            println!("{}", format_output(&current, waybar));
                             std::io::stdout().flush().ok();
                         }
                     }
@@ -195,8 +229,21 @@ pub fn run(args: &[String]) {
         if self_pipe.wait_event(2000) {
             inerium_i18n::Lang::reinit();
             current = get_current_layout();
-            println!("{}", format_output(current, waybar));
+            println!("{}", format_output(&current, waybar));
             std::io::stdout().flush().ok();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn active_layout_event_ignores_device_name_with_ru() {
+        assert_eq!(parse_active_layout_event("custom-RU-keyboard,English (US)"), "EN");
+        assert_eq!(parse_active_layout_event("corne-ru,Russian"), "RU");
+        assert_eq!(parse_active_layout_event("kbd,Russian (legacy)"), "RU");
+        assert_eq!(parse_active_layout_event("kbd,Ukrainian"), "UA");
     }
 }

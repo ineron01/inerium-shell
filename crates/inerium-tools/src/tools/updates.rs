@@ -91,7 +91,10 @@ pub fn perform_check() -> UpdatesCache {
 
     let cache_path = get_cache_path();
     if let Ok(serialized) = serde_json::to_string(&cache) {
-        let _ = fs::write(&cache_path, serialized);
+        let tmp = cache_path.with_extension(format!("json.tmp.{}", std::process::id()));
+        if fs::write(&tmp, serialized).is_ok() && fs::rename(&tmp, &cache_path).is_err() {
+            let _ = fs::remove_file(&tmp);
+        }
     }
 
     let _ = PidRegistry::notify_all("updates", SIGUSR1);

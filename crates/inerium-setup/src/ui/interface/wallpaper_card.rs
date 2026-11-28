@@ -118,7 +118,12 @@ pub fn build_wallpaper_card(
                             && let Some(filename) = src_path.file_name()
                         {
                             let target = dest_dir.join(filename);
-                            if std::fs::copy(&src_path, &target).is_ok() {
+                            let same_file = src_path == target
+                                || matches!(
+                                    (src_path.canonicalize(), target.canonicalize()),
+                                    (Ok(a), Ok(b)) if a == b
+                                );
+                            if !same_file && std::fs::copy(&src_path, &target).is_ok() {
                                 copied += 1;
                             }
                         }

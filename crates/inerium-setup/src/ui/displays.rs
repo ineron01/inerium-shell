@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
@@ -402,6 +402,7 @@ pub fn build_displays_tab(
         }
     };
 
+    let displays_dirty = Rc::new(Cell::new(false));
     let win_populate = win.clone();
     let populate = {
         let list_box = list_box.clone();
@@ -411,6 +412,7 @@ pub fn build_displays_tab(
         let status_cb = status_cb.clone();
         let rebuild_preview = rebuild_preview.clone();
         let read_current_configs = read_current_configs.clone();
+        let displays_dirty = displays_dirty.clone();
         let win = win_populate;
 
         Rc::new(move || {
@@ -551,7 +553,9 @@ pub fn build_displays_tab(
                     let current_hz_options = current_hz_options.clone();
                     let rebuild_preview_c = rebuild_preview.clone();
                     let read_c = read_current_configs.clone();
+                    let dirty_c = displays_dirty.clone();
                     res_dd.connect_selected_notify(move |dd| {
+                        dirty_c.set(true);
                         let sel_res_idx = dd.selected() as usize;
                         let mapping = mode_mappings.get(sel_res_idx);
                         let new_hzs = mapping.map(|m| m.refresh_rates.clone()).unwrap_or_else(|| vec!["Auto".to_string()]);
@@ -610,19 +614,35 @@ pub fn build_displays_tab(
                 // Keep preview live when editing
                 let rebuild_preview_c = rebuild_preview.clone();
                 let read_c = read_current_configs.clone();
-                hz_dd.connect_selected_notify(move |_| rebuild_preview_c(&read_c()));
+                let dirty_c = displays_dirty.clone();
+                hz_dd.connect_selected_notify(move |_| {
+                    dirty_c.set(true);
+                    rebuild_preview_c(&read_c());
+                });
 
                 let rebuild_preview_c = rebuild_preview.clone();
                 let read_c = read_current_configs.clone();
                 let win_c = win.clone();
+                let dirty_c = displays_dirty.clone();
                 scale_dd.connect_selected_notify(move |_| {
+                    dirty_c.set(true);
                     rebuild_preview_c(&read_c());
                     clamp_window_to_screen(&win_c);
                 });
 
                 let rebuild_preview_c = rebuild_preview.clone();
                 let read_c = read_current_configs.clone();
-                pos_entry.connect_changed(move |_| rebuild_preview_c(&read_c()));
+                let dirty_c = displays_dirty.clone();
+                pos_entry.connect_changed(move |_| {
+                    dirty_c.set(true);
+                    rebuild_preview_c(&read_c());
+                });
+
+                let dirty_c = displays_dirty.clone();
+                vrr_switch.connect_state_set(move |_, _| {
+                    dirty_c.set(true);
+                    glib::Propagation::Proceed
+                });
 
                 row_widgets.borrow_mut().push(MonitorRowWidgets {
                     output: cfg.output.clone(),
@@ -654,7 +674,9 @@ pub fn build_displays_tab(
         let live_monitors = live_monitors.clone();
         let row_widgets = row_widgets.clone();
         let rebuild_preview = rebuild_preview.clone();
+        let dirty_c = displays_dirty.clone();
         btn.connect_clicked(move |_| {
+            dirty_c.set(true);
             let mut configs = read_current_configs();
             apply_layout_preset(&mut configs, &live_monitors.borrow(), preset);
             for (w, cfg) in row_widgets.borrow().iter().zip(configs.iter()) {
@@ -668,7 +690,9 @@ pub fn build_displays_tab(
     {
         let populate = populate.clone();
         let status_cb = status_cb.clone();
+        let displays_dirty = displays_dirty.clone();
         refresh_btn.connect_clicked(move |_| {
+            displays_dirty.set(false);
             populate();
             status_cb.ok(tr(lang, "Display list refreshed", "Список мониторов обновлён"));
         });
@@ -680,8 +704,9 @@ pub fn build_displays_tab(
         let paths = paths.clone();
         let populate = populate.clone();
         let win_c = win.clone();
+        let displays_dirty = displays_dirty.clone();
         Rc::new(move || {
-            if is_managed_monitors_overlay(&paths) {
+            if is_managed_monitors_overlay(&paths) || !displays_dirty.get() {
                 return Ok(());
             }
             let configs = read_current_configs();
@@ -689,6 +714,7 @@ pub fn build_displays_tab(
                 return Ok(());
             }
             save_and_reload_monitors(&paths, &configs)?;
+            displays_dirty.set(false);
             clamp_window_to_screen(&win_c);
             populate();
             Ok(())
@@ -701,8 +727,10 @@ pub fn build_displays_tab(
         let status_cb = status_cb.clone();
         let populate = populate.clone();
         let win_c = win.clone();
+        let displays_dirty = displays_dirty.clone();
         reset_btn.connect_clicked(move |_| match reset_monitors_to_auto(&paths) {
             Ok(()) => {
+                displays_dirty.set(false);
                 clamp_window_to_screen(&win_c);
                 status_cb.ok(tr(
                     lang,

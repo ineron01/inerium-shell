@@ -277,7 +277,7 @@ fn process_text_item(content: &str) -> (String, &'static str) {
                 clean.push(' ');
                 last_was_space = true;
             }
-        } else {
+        } else if !c.is_control() {
             clean.push(c);
             last_was_space = false;
         }

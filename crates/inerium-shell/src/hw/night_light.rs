@@ -3,6 +3,9 @@
 use std::fs;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::sync::mpsc::{channel, Sender};
+use std::sync::{Mutex, OnceLock};
+use std::thread;
 
 use serde::{Deserialize, Serialize};
 
@@ -47,11 +50,14 @@ impl Default for NightLightConfig {
     }
 }
 
+static CONFIG_CACHE: Mutex<Option<NightLightConfig>> = Mutex::new(None);
+static NL_TX: OnceLock<Sender<NightLightConfig>> = OnceLock::new();
+
 fn config_path() -> PathBuf {
     super::home_dir().join(".config/inerium/night_light.json")
 }
 
-pub fn load_config() -> NightLightConfig {
+fn read_config_from_disk() -> NightLightConfig {
     let path = config_path();
     let Ok(raw) = fs::read_to_string(&path) else {
         return NightLightConfig::default();
@@ -66,6 +72,19 @@ pub fn load_config() -> NightLightConfig {
     cfg
 }
 
+pub fn load_config() -> NightLightConfig {
+    if let Ok(guard) = CONFIG_CACHE.lock()
+        && let Some(ref cfg) = *guard
+    {
+        return cfg.clone();
+    }
+    let cfg = read_config_from_disk();
+    if let Ok(mut guard) = CONFIG_CACHE.lock() {
+        *guard = Some(cfg.clone());
+    }
+    cfg
+}
+
 pub fn save_config(cfg: &NightLightConfig) {
     let path = config_path();
     if let Some(parent) = path.parent() {
@@ -74,8 +93,15 @@ pub fn save_config(cfg: &NightLightConfig) {
     if let Ok(json) = serde_json::to_string_pretty(cfg) {
         let tmp = path.with_extension("json.tmp");
         if fs::write(&tmp, json).is_ok() {
-            let _ = fs::rename(&tmp, &path);
+            if fs::rename(&tmp, &path).is_err() {
+                let _ = fs::remove_file(&tmp);
+            }
+        } else {
+            let _ = fs::remove_file(&tmp);
         }
+    }
+    if let Ok(mut guard) = CONFIG_CACHE.lock() {
+        *guard = Some(cfg.clone());
     }
 }
 
@@ -137,6 +163,15 @@ pub fn active_temperature(cfg: &NightLightConfig) -> u32 {
     }
 }
 
+fn is_hyprsunset_running() -> bool {
+    Command::new("pgrep")
+        .args(["-x", "hyprsunset"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
 /// Applies the effective color temperature via `hyprsunset` IPC,
 /// spawning the daemon lazily if a non-identity temperature is needed.
 pub fn apply_config(cfg: &NightLightConfig) {
@@ -150,30 +185,67 @@ pub fn apply_config(cfg: &NightLightConfig) {
             .is_ok_and(|s| s.success());
 
         if !ok {
-            eprintln!("[night_light] hyprctl IPC failed for {target}K, spawning hyprsunset");
-            if let Err(e) = Command::new("setsid")
-                .args(["hyprsunset", "-t", &target.to_string()])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-            {
-                eprintln!("[night_light] failed to spawn hyprsunset: {e}");
+            if is_hyprsunset_running() {
+                thread::sleep(std::time::Duration::from_millis(150));
+                let retry_ok = Command::new("hyprctl")
+                    .args(["hyprsunset", "temperature", &target.to_string()])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .is_ok_and(|s| s.success());
+                if !retry_ok {
+                    eprintln!("[night_light] hyprctl IPC retry failed for {target}K");
+                }
+            } else {
+                eprintln!("[night_light] hyprctl IPC failed for {target}K, spawning hyprsunset");
+                if let Err(e) = Command::new("setsid")
+                    .args(["hyprsunset", "-t", &target.to_string()])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                {
+                    eprintln!("[night_light] failed to spawn hyprsunset: {e}");
+                } else {
+                    thread::sleep(std::time::Duration::from_millis(150));
+                }
             }
         }
-    } else {
+    } else if is_hyprsunset_running() {
         let out = Command::new("hyprctl")
             .args(["hyprsunset", "identity"])
             .output();
         if let Ok(o) = out
             && !o.status.success()
         {
-            eprintln!(
-                "[night_light] hyprctl identity failed: {}",
-                String::from_utf8_lossy(&o.stderr).trim()
-            );
+            let stdout = String::from_utf8_lossy(&o.stdout);
+            let stderr = String::from_utf8_lossy(&o.stderr);
+            let msg = [stdout.trim(), stderr.trim()]
+                .into_iter()
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join(" | ");
+            eprintln!("[night_light] hyprctl identity failed: {msg}");
         }
     }
+}
+
+fn init_nl_worker() -> Sender<NightLightConfig> {
+    let (tx, rx) = channel::<NightLightConfig>();
+    thread::spawn(move || {
+        while let Ok(mut cfg) = rx.recv() {
+            while let Ok(newer) = rx.try_recv() {
+                cfg = newer;
+            }
+            apply_config(&cfg);
+        }
+    });
+    tx
+}
+
+pub fn apply_config_async(cfg: &NightLightConfig) {
+    let tx = NL_TX.get_or_init(init_nl_worker);
+    let _ = tx.send(cfg.clone());
 }
 
 /// Reconciles `cfg` against `(hour, minute)`. Returns `true` if `cfg` changed.
@@ -205,11 +277,22 @@ pub fn init_on_startup() {
     {
         save_config(&cfg);
     }
-    apply_config(&cfg);
+    apply_config_async(&cfg);
+}
+
+pub fn sync_from_disk() {
+    if let Ok(mut guard) = CONFIG_CACHE.lock() {
+        *guard = None;
+    }
+    let cfg = load_config();
+    apply_config_async(&cfg);
 }
 
 pub fn sync_schedule_tick() {
     let mut cfg = load_config();
+    if !cfg.schedule_enabled {
+        return;
+    }
     let Some((h, m)) = current_local_hm() else {
         return;
     };
@@ -217,7 +300,7 @@ pub fn sync_schedule_tick() {
     if reconcile_schedule_at(&mut cfg, h, m) {
         save_config(&cfg);
         if cfg.enabled != was_enabled {
-            apply_config(&cfg);
+            apply_config_async(&cfg);
         }
     }
 }
@@ -226,7 +309,7 @@ fn update_and_apply(mutate: impl FnOnce(&mut NightLightConfig)) -> NightLightCon
     let mut cfg = load_config();
     mutate(&mut cfg);
     save_config(&cfg);
-    apply_config(&cfg);
+    apply_config_async(&cfg);
     cfg
 }
 

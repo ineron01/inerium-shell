@@ -3,9 +3,31 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::mpsc::{channel, Sender};
+use std::sync::OnceLock;
 use std::thread;
 
 use crate::sysfs::read_sysfs_u32;
+
+static BACKLIGHT_TX: OnceLock<Sender<(Option<String>, u32)>> = OnceLock::new();
+
+fn init_backlight_worker() -> Sender<(Option<String>, u32)> {
+    let (tx, rx) = channel::<(Option<String>, u32)>();
+    thread::spawn(move || {
+        while let Ok(mut item) = rx.recv() {
+            while let Ok(newer) = rx.try_recv() {
+                item = newer;
+            }
+            let (dev_arg, clamped) = item;
+            let mut cmd = Command::new("brightnessctl");
+            if let Some(ref dev) = dev_arg {
+                cmd.args(["-d", dev]);
+            }
+            let _ = cmd.args(["-q", "s", &format!("{}%", clamped)]).output();
+        }
+    });
+    tx
+}
 
 pub struct BacklightBackend {
     pub brightness_path: Option<PathBuf>,
@@ -80,14 +102,8 @@ impl BacklightBackend {
 
     pub fn set_brightness(&self, pct: u32) {
         let clamped = pct.clamp(5, 100);
-        let dev_arg = self.dev_name.clone();
-        thread::spawn(move || {
-            let mut cmd = Command::new("brightnessctl");
-            if let Some(ref dev) = dev_arg {
-                cmd.args(["-d", dev]);
-            }
-            let _ = cmd.args(["-q", "s", &format!("{}%", clamped)]).output();
-        });
+        let tx = BACKLIGHT_TX.get_or_init(init_backlight_worker);
+        let _ = tx.send((self.dev_name.clone(), clamped));
     }
 }
 

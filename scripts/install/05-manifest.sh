@@ -332,7 +332,7 @@ prune_obsolete_and_save_manifest() {
     # Save new manifest atomically
     local commit version now
     commit="$(git -C "$REPO_DIR" rev-parse --short HEAD 2>/dev/null || echo "unknown")"
-    version="$(git -C "$REPO_DIR" describe --tags --always 2>/dev/null || echo "v0.2.2")"
+    version="$(git -C "$REPO_DIR" describe --tags --always 2>/dev/null || echo "v0.2.3")"
     now="$(date -u +'%Y-%m-%dT%H:%M:%SZ')"
 
     {
@@ -414,11 +414,13 @@ run_uninstall() {
                         local u_dest
                         u_dest="$(readlink -f "$u_path" 2>/dev/null || true)"
                         if [[ "$u_dest" == *inerium* || "$u_dest" == *kanagawa* || ( -n "$installed_repo" && "$u_dest" == "$installed_repo"* ) ]]; then
-                            log "Removing Inerium unit symlink: $u_path"
+                            log "Disabling and removing Inerium unit symlink: $u_path"
                             if [[ "$DRY_RUN" -eq 1 ]]; then
-                                printf '[DRY-RUN] rm -f %s\n' "$u_path"
+                                printf '[DRY-RUN] systemctl --user disable %s\n' "$target"
+                                printf '[DRY-RUN] rm -f %s/.config/systemd/user/*.wants/%s %s\n' "$HOME" "$target" "$u_path"
                             else
-                                rm -f "$u_path"
+                                systemctl --user disable "$target" 2>/dev/null || true
+                                rm -f "$HOME"/.config/systemd/user/*.wants/"$target" "$u_path" 2>/dev/null || true
                             fi
                         fi
                     fi

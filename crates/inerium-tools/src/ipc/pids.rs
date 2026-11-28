@@ -73,6 +73,7 @@ impl PidRegistry {
 
     /// Register current PID in the registry. Returns a guard that removes the file on drop.
     pub fn register(&self) -> PidRegistrationGuard {
+        self.cleanup_stale();
         let dir = self.pids_dir();
         let _ = fs::create_dir_all(&dir);
         let pid = unsafe { libc::getpid() };

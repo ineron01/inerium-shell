@@ -158,15 +158,36 @@ pub fn build_input_overrides_card(
     opt_lbl.set_xalign(0.0);
     opt_box.append(&opt_lbl);
 
-    let opt_labels: Vec<&str> = KB_TOGGLE_OPTIONS
+    let inputs_dirty = std::rc::Rc::new(std::cell::Cell::new(false));
+    let bat_dirty = std::rc::Rc::new(std::cell::Cell::new(false));
+
+    let mut kb_opt_values: Vec<String> = KB_TOGGLE_OPTIONS
         .iter()
-        .map(|(_, en, ru)| tr(lang, en, ru))
+        .map(|(val, _, _)| (*val).to_string())
         .collect();
-    let opt_dd = DropDown::new(Some(StringList::new(&opt_labels)), gtk4::Expression::NONE);
-    opt_dd.add_css_class("setup-dropdown");
-    let opt_idx = KB_TOGGLE_OPTIONS
+    let mut opt_labels: Vec<String> = KB_TOGGLE_OPTIONS
         .iter()
-        .position(|(val, _, _)| *val == saved_inputs.kb_options)
+        .map(|(_, en, ru)| tr(lang, en, ru).to_string())
+        .collect();
+    if !saved_inputs.kb_options.is_empty()
+        && !KB_TOGGLE_OPTIONS
+            .iter()
+            .any(|(val, _, _)| *val == saved_inputs.kb_options)
+    {
+        opt_labels.push(format!(
+            "{} ({})",
+            tr(lang, "Custom", "Другое"),
+            saved_inputs.kb_options
+        ));
+        kb_opt_values.push(saved_inputs.kb_options.clone());
+    }
+    let kb_opt_values = Rc::new(kb_opt_values);
+    let opt_label_refs: Vec<&str> = opt_labels.iter().map(|s| s.as_str()).collect();
+    let opt_dd = DropDown::new(Some(StringList::new(&opt_label_refs)), gtk4::Expression::NONE);
+    opt_dd.add_css_class("setup-dropdown");
+    let opt_idx = kb_opt_values
+        .iter()
+        .position(|val| val == &saved_inputs.kb_options)
         .unwrap_or(0);
     opt_dd.set_selected(opt_idx as u32);
     opt_box.append(&opt_dd);
@@ -213,11 +234,28 @@ pub fn build_input_overrides_card(
     conflict_box.set_visible(saved_inputs.kb_options == "grp:win_space_toggle");
 
     {
+        let inputs_dirty_c = inputs_dirty.clone();
+        kb_entry.connect_changed(move |_| {
+            inputs_dirty_c.set(true);
+        });
+    }
+
+    {
         let conflict_box_c = conflict_box.clone();
+        let kb_opt_values_c = kb_opt_values.clone();
+        let inputs_dirty_c = inputs_dirty.clone();
         opt_dd.connect_selected_notify(move |dd| {
+            inputs_dirty_c.set(true);
             let idx = dd.selected() as usize;
-            let opt = KB_TOGGLE_OPTIONS.get(idx).map(|(v, _, _)| *v).unwrap_or("");
+            let opt = kb_opt_values_c.get(idx).map(|s| s.as_str()).unwrap_or("");
             conflict_box_c.set_visible(opt == "grp:win_space_toggle");
+        });
+    }
+
+    {
+        let inputs_dirty_c = inputs_dirty.clone();
+        launcher_dd.connect_selected_notify(move |_| {
+            inputs_dirty_c.set(true);
         });
     }
 
@@ -266,7 +304,9 @@ pub fn build_input_overrides_card(
 
     {
         let sens_val_lbl_c = sens_val_lbl.clone();
+        let inputs_dirty_c = inputs_dirty.clone();
         sens_scale.connect_value_changed(move |sc| {
+            inputs_dirty_c.set(true);
             sens_val_lbl_c.set_text(&format!("{:.2}", sc.value()));
         });
     }
@@ -282,6 +322,13 @@ pub fn build_input_overrides_card(
         ),
         saved_inputs.accel_profile == "flat",
     );
+    {
+        let inputs_dirty_c = inputs_dirty.clone();
+        sw_flat.connect_state_set(move |_, _| {
+            inputs_dirty_c.set(true);
+            gtk4::glib::Propagation::Proceed
+        });
+    }
 
     // Scroll speed slider [0.2 .. 3.0]
     let scroll_row = Box::new(Orientation::Horizontal, 10);
@@ -316,7 +363,9 @@ pub fn build_input_overrides_card(
 
     {
         let scroll_val_lbl_c = scroll_val_lbl.clone();
+        let inputs_dirty_c = inputs_dirty.clone();
         scroll_scale.connect_value_changed(move |sc| {
+            inputs_dirty_c.set(true);
             scroll_val_lbl_c.set_text(&format!("{:.1}", sc.value()));
         });
     }
@@ -352,6 +401,13 @@ pub fn build_input_overrides_card(
         tr(lang, "Disable while typing", "Отключать при наборе текста (Disable while typing)"),
         saved_inputs.disable_while_typing,
     );
+    for sw in [&sw_natural, &sw_tap, &sw_dwt] {
+        let inputs_dirty_c = inputs_dirty.clone();
+        sw.connect_state_set(move |_, _| {
+            inputs_dirty_c.set(true);
+            gtk4::glib::Propagation::Proceed
+        });
+    }
     ovr_card.append(&tp_section);
 
     // --- Section: Screen & Power ---
@@ -449,6 +505,13 @@ pub fn build_input_overrides_card(
             ),
             current_th <= 85,
         );
+        {
+            let bat_dirty_c = bat_dirty.clone();
+            sw.connect_state_set(move |_, _| {
+                bat_dirty_c.set(true);
+                gtk4::glib::Propagation::Proceed
+            });
+        }
         Some(sw)
     } else {
         None
@@ -478,57 +541,67 @@ pub fn build_input_overrides_card(
         let idle_dirty = idle_dirty.clone();
         let idle_options_save = idle_options.clone();
         let sw_bat_limit = sw_bat_limit.clone();
+        let kb_opt_values_save = kb_opt_values.clone();
+        let inputs_dirty_save = inputs_dirty.clone();
+        let bat_dirty_save = bat_dirty.clone();
 
         Rc::new(move || {
-            let layout = kb_entry.text().trim().to_string();
-            if layout.is_empty() {
-                return Err(match lang {
-                    Lang::En => "kb_layout cannot be empty".to_string(),
-                    Lang::Ru => "Поле kb_layout не может быть пустым".to_string(),
-                });
-            }
-            let opt_idx = opt_dd.selected() as usize;
-            let kb_options = KB_TOGGLE_OPTIONS
-                .get(opt_idx)
-                .map(|(v, _, _)| *v)
-                .unwrap_or("grp:alt_shift_toggle")
-                .to_string();
-
-            let launcher_bind = if kb_options == "grp:win_space_toggle" {
-                let l_idx = launcher_dd.selected() as usize;
-                LAUNCHER_BIND_OPTIONS
-                    .get(l_idx)
-                    .map(|(v, _, _)| v.to_string())
-            } else {
-                None
-            };
-
-            let input_cfg = InputOverrides {
-                kb_layout: layout,
-                kb_options,
-                natural_scroll: sw_natural.is_active(),
-                tap_to_click: sw_tap.is_active(),
-                disable_while_typing: sw_dwt.is_active(),
-                sensitivity: sens_scale.value(),
-                accel_profile: if sw_flat.is_active() {
-                    "flat".to_string()
-                } else {
-                    "adaptive".to_string()
-                },
-                scroll_factor: scroll_scale.value(),
-                launcher_bind,
-            };
-
-            if let Some(ref sw_bat) = sw_bat_limit {
+            if bat_dirty_save.get()
+                && let Some(ref sw_bat) = sw_bat_limit
+            {
                 let target_th = if sw_bat.is_active() { 80 } else { 100 };
                 let _ = set_battery_charge_threshold(target_th);
+                bat_dirty_save.set(false);
             }
 
-            save_inputs_and_reload(&paths, &input_cfg)?;
+            if inputs_dirty_save.get() {
+                let layout = kb_entry.text().trim().to_string();
+                if layout.is_empty() {
+                    return Err(match lang {
+                        Lang::En => "kb_layout cannot be empty".to_string(),
+                        Lang::Ru => "Поле kb_layout не может быть пустым".to_string(),
+                    });
+                }
+                let opt_idx = opt_dd.selected() as usize;
+                let kb_options = kb_opt_values_save
+                    .get(opt_idx)
+                    .cloned()
+                    .unwrap_or_else(|| "grp:alt_shift_toggle".to_string());
+
+                let launcher_bind = if kb_options == "grp:win_space_toggle" {
+                    let l_idx = launcher_dd.selected() as usize;
+                    LAUNCHER_BIND_OPTIONS
+                        .get(l_idx)
+                        .map(|(v, _, _)| v.to_string())
+                } else {
+                    None
+                };
+
+                let input_cfg = InputOverrides {
+                    kb_layout: layout,
+                    kb_options,
+                    natural_scroll: sw_natural.is_active(),
+                    tap_to_click: sw_tap.is_active(),
+                    disable_while_typing: sw_dwt.is_active(),
+                    sensitivity: sens_scale.value(),
+                    accel_profile: if sw_flat.is_active() {
+                        "flat".to_string()
+                    } else {
+                        "adaptive".to_string()
+                    },
+                    scroll_factor: scroll_scale.value(),
+                    launcher_bind,
+                };
+
+                save_inputs_and_reload(&paths, &input_cfg)?;
+                inputs_dirty_save.set(false);
+            }
+
             if idle_dirty.get() {
                 let idle_idx = idle_dd.selected() as usize;
                 if let Some((_, idle_cfg)) = idle_options_save.get(idle_idx) {
                     apply_hypridle(&paths, idle_cfg)?;
+                    idle_dirty.set(false);
                 }
             }
             Ok(())
@@ -541,6 +614,7 @@ pub fn build_input_overrides_card(
         let status_cb = status_cb.clone();
         let kb_entry = kb_entry.clone();
         let opt_dd = opt_dd.clone();
+        let kb_opt_values_reset = kb_opt_values.clone();
         let sens_scale = sens_scale.clone();
         let sw_flat = sw_flat.clone();
         let scroll_scale = scroll_scale.clone();
@@ -549,6 +623,8 @@ pub fn build_input_overrides_card(
         let sw_dwt = sw_dwt.clone();
         let idle_dd = idle_dd.clone();
         let idle_dirty = idle_dirty.clone();
+        let inputs_dirty_reset = inputs_dirty.clone();
+        let bat_dirty_reset = bat_dirty.clone();
         let idle_options_reset = idle_options.clone();
         let sw_bat_limit = sw_bat_limit.clone();
 
@@ -556,9 +632,9 @@ pub fn build_input_overrides_card(
             Ok(()) => {
                 let def_in = query_live_inputs();
                 kb_entry.set_text(&def_in.kb_layout);
-                let opt_idx = KB_TOGGLE_OPTIONS
+                let opt_idx = kb_opt_values_reset
                     .iter()
-                    .position(|(val, _, _)| *val == def_in.kb_options)
+                    .position(|val| val == &def_in.kb_options)
                     .unwrap_or(0);
                 opt_dd.set_selected(opt_idx as u32);
                 sens_scale.set_value(def_in.sensitivity);
@@ -577,6 +653,8 @@ pub fn build_input_overrides_card(
                     sw_bat.set_active(true);
                     let _ = set_battery_charge_threshold(80);
                 }
+                inputs_dirty_reset.set(false);
+                bat_dirty_reset.set(false);
                 status_cb.ok(tr(
                     lang,
                     "Local overrides reset to base config",

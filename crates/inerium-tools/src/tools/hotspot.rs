@@ -11,7 +11,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use inerium_i18n::tr;
-use inerium_tools::format::escape_json;
+use inerium_tools::format::{escape_json, escape_pango};
 
 fn state_file_path() -> PathBuf {
     crate::sys::runtime_dir().join("inerium-hotspot.state")
@@ -43,6 +43,7 @@ fn find_hotspot_connection() -> Option<String> {
     }
 
     if let Ok(out) = Command::new("nmcli")
+        .env("LC_ALL", "C")
         .args(["-t", "-f", "NAME,TYPE", "connection", "show"])
         .output()
     {
@@ -63,6 +64,7 @@ fn find_hotspot_connection() -> Option<String> {
         }
         for name in wifi_names {
             if let Ok(m_out) = Command::new("nmcli")
+                .env("LC_ALL", "C")
                 .args(["-g", "802-11-wireless.mode", "connection", "show", &name])
                 .output()
                 && String::from_utf8_lossy(&m_out.stdout).trim() == "ap"
@@ -192,7 +194,12 @@ fn print_status() {
 
     if is_hotspot_active() {
         let conn = find_hotspot_connection().unwrap_or_else(|| "Hotspot".to_string());
-        let tt = format!("{}\nSSID: {}\n\n{}", tr("Hotspot: Enabled", "Точка доступа: Включена"), conn, tr("LMB: Disable", "ЛКМ: Выключить"));
+        let tt = format!(
+            "{}\nSSID: {}\n\n{}",
+            tr("Hotspot: Enabled", "Точка доступа: Включена"),
+            escape_pango(&conn),
+            tr("LMB: Disable", "ЛКМ: Выключить")
+        );
         emit_json("󱜠", "active", "active", &tt);
     } else {
         emit_json(
@@ -253,6 +260,7 @@ fn notify(urgency_critical: bool, summary: &str, body: &str) {
 
 fn is_wifi_radio_enabled() -> bool {
     Command::new("nmcli")
+        .env("LC_ALL", "C")
         .args(["-t", "-f", "WIFI", "general"])
         .output()
         .ok()
@@ -263,6 +271,7 @@ fn is_wifi_radio_enabled() -> bool {
 fn wait_wifi_device_ready(iface: &str) {
     for _ in 0..60 {
         if let Ok(out) = Command::new("nmcli")
+            .env("LC_ALL", "C")
             .args(["-g", "GENERAL.STATE", "device", "show", iface])
             .output()
         {

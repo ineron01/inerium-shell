@@ -68,6 +68,22 @@ try:
         data = dict(list(data.items())[-100:])
     with open(meta_file, 'w', encoding='utf-8') as f:
         json.dump(data, f, ensure_ascii=False, indent=2)
+
+    shot_dir = os.path.dirname(filepath)
+    shots = [
+        os.path.join(shot_dir, fn)
+        for fn in os.listdir(shot_dir)
+        if fn.startswith('screenshot_') and fn.endswith('.png')
+    ]
+    if len(shots) > 100:
+        shots.sort(key=os.path.getmtime)
+        cur_real = os.path.realpath(filepath)
+        for old_shot in shots[:-100]:
+            if os.path.realpath(old_shot) != cur_real:
+                try:
+                    os.remove(old_shot)
+                except Exception:
+                    pass
 except Exception:
     pass
 PYEOF

@@ -123,8 +123,28 @@ pub fn query_live_inputs() -> InputOverrides {
 }
 
 pub fn validate_lua_syntax(content: &str) -> Result<(), String> {
-    let tmp = std::env::temp_dir().join(format!("inerium_setup_check_{}.lua", std::process::id()));
-    fs::write(&tmp, content).map_err(|e| format!("Failed writing temp Lua file: {e}"))?;
+    use std::io::Write;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let base_dir = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(std::path::PathBuf::from)
+        .filter(|p| p.is_dir())
+        .unwrap_or_else(std::env::temp_dir);
+    let tmp = base_dir.join(format!("inerium_setup_check_{}_{}.lua", std::process::id(), seq));
+
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)
+        .map_err(|e| format!("Failed creating temp Lua file: {e}"))?;
+    if let Err(e) = file.write_all(content.as_bytes()) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("Failed writing temp Lua file: {e}"));
+    }
+    drop(file);
+
     let output = match Command::new("luac").arg("-p").arg(&tmp).output() {
         Ok(out) => out,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {

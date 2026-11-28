@@ -50,14 +50,20 @@ pub fn atomic_write(path: &Path, content: &str) -> std::io::Result<()> {
     let tmp_path = path.with_file_name(tmp_name);
     let _ = fs::remove_file(&tmp_path);
 
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&tmp_path)?;
-    file.write_all(content.as_bytes())?;
-    file.sync_all()?;
-    fs::rename(&tmp_path, path)?;
-    Ok(())
+    let res = (|| -> std::io::Result<()> {
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp_path)?;
+        file.write_all(content.as_bytes())?;
+        file.sync_all()?;
+        fs::rename(&tmp_path, path)?;
+        Ok(())
+    })();
+    if res.is_err() {
+        let _ = fs::remove_file(&tmp_path);
+    }
+    res
 }
 
 pub fn update_kdeglobals(path: &Path, scheme_name: &str, theme_name: &str, icon_theme: &str, kde_colors: &str) {
@@ -244,6 +250,41 @@ pub fn run_theme_hooks(theme: &ThemeConfig) {
     }
 }
 
+fn update_dolphinrc_content(content: &str, kde_scheme_name: &str) -> String {
+    let mut lines = Vec::new();
+    let mut has_ui = false;
+    let mut in_ui = false;
+    let mut color_written = false;
+    for line in content.lines() {
+        if line.trim() == "[UiSettings]" {
+            in_ui = true;
+            has_ui = true;
+            lines.push(line.to_string());
+            continue;
+        }
+        if in_ui && line.starts_with('[') {
+            if !color_written {
+                lines.push(format!("ColorScheme={}", kde_scheme_name));
+                color_written = true;
+            }
+            in_ui = false;
+        }
+        if in_ui && line.starts_with("ColorScheme=") {
+            lines.push(format!("ColorScheme={}", kde_scheme_name));
+            color_written = true;
+            continue;
+        }
+        lines.push(line.to_string());
+    }
+    if !has_ui {
+        lines.push("[UiSettings]".to_string());
+        lines.push(format!("ColorScheme={}", kde_scheme_name));
+    } else if in_ui && !color_written {
+        lines.push(format!("ColorScheme={}", kde_scheme_name));
+    }
+    lines.join("\n") + "\n"
+}
+
 fn get_runtime_dir() -> PathBuf {
     if let Ok(rt) = std::env::var("XDG_RUNTIME_DIR") {
         PathBuf::from(rt)
@@ -264,7 +305,24 @@ fn get_runtime_dir() -> PathBuf {
 pub fn apply_theme(theme: &ThemeConfig) {
     let home = get_home();
     let is_dark = theme.theme.variant == "dark";
-    let kde_scheme_name = format!("Inerium-{}", theme.theme.id);
+    let safe_id: String = theme
+        .theme
+        .id
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let safe_id = if safe_id.is_empty() {
+        "custom".to_string()
+    } else {
+        safe_id
+    };
+    let kde_scheme_name = format!("Inerium-{}", safe_id);
 
     // 0. Ensure target directories exist
     let inerium_cfg_dir = home.join(".config/inerium");
@@ -386,30 +444,8 @@ pub fn apply_theme(theme: &ThemeConfig) {
 
     let dolphinrc_path = home.join(".config/dolphinrc");
     if let Ok(content) = fs::read_to_string(&dolphinrc_path) {
-        let mut lines = Vec::new();
-        let mut has_ui = false;
-        let mut in_ui = false;
-        for line in content.lines() {
-            if line.trim() == "[UiSettings]" {
-                in_ui = true;
-                has_ui = true;
-                lines.push(line.to_string());
-                continue;
-            }
-            if in_ui && line.starts_with('[') {
-                in_ui = false;
-            }
-            if in_ui && line.starts_with("ColorScheme=") {
-                lines.push(format!("ColorScheme={}", kde_scheme_name));
-                continue;
-            }
-            lines.push(line.to_string());
-        }
-        if !has_ui {
-            lines.push("[UiSettings]".to_string());
-            lines.push(format!("ColorScheme={}", kde_scheme_name));
-        }
-        let _ = atomic_write(&dolphinrc_path, &(lines.join("\n") + "\n"));
+        let updated = update_dolphinrc_content(&content, &kde_scheme_name);
+        let _ = atomic_write(&dolphinrc_path, &updated);
     }
 
     let _ = Command::new("plasma-apply-colorscheme")
@@ -559,8 +595,78 @@ pub fn apply_theme(theme: &ThemeConfig) {
     // 11. Custom User & App Hooks (~/.config/inerium/hooks.d/*)
     run_theme_hooks(theme);
 
+    // 11b. Display temperature harmonization (update day_temperature in night_light.json)
+    let mut nl_sync_needed = false;
+    let mut nl_enabled = false;
+    let mut nl_day_temp = 6500u32;
+    if let Some(ref disp) = theme.display
+        && let Some(temp) = disp.temperature
+    {
+        nl_day_temp = temp.clamp(4000, 6500);
+        let nl_path = inerium_cfg_dir.join("night_light.json");
+        let mut obj = fs::read_to_string(&nl_path)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+            .and_then(|v| v.as_object().cloned())
+            .unwrap_or_else(|| {
+                let mut m = serde_json::Map::new();
+                m.insert("enabled".into(), serde_json::json!(false));
+                m.insert("day_temperature".into(), serde_json::json!(6500));
+                m.insert("temperature".into(), serde_json::json!(4000));
+                m.insert("schedule_enabled".into(), serde_json::json!(false));
+                m.insert("start_hour".into(), serde_json::json!(22));
+                m.insert("start_minute".into(), serde_json::json!(0));
+                m.insert("end_hour".into(), serde_json::json!(7));
+                m.insert("end_minute".into(), serde_json::json!(0));
+                m
+            });
+        nl_enabled = obj.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false);
+        obj.insert("day_temperature".into(), serde_json::json!(nl_day_temp));
+        if let Ok(json_str) = serde_json::to_string_pretty(&serde_json::Value::Object(obj)) {
+            let _ = atomic_write(&nl_path, &(json_str + "\n"));
+            nl_sync_needed = true;
+        }
+    }
+
     // 12. Inerium Shell Daemon Hot-Reload via UNIX domain socket
+    // Sync Night Light cache BEFORE `theme <variant>` so Appearance UI reads the new day_temperature.
     let sock_path = get_runtime_dir().join("inerium-popups.sock");
+    if nl_sync_needed {
+        if let Ok(mut stream) = UnixStream::connect(&sock_path) {
+            let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(500)));
+            let _ = stream.set_write_timeout(Some(std::time::Duration::from_millis(500)));
+            let _ = stream.write_all(b"night-light-sync\n");
+        } else if !nl_enabled && std::env::var_os("WAYLAND_DISPLAY").is_some() {
+            if nl_day_temp < 6500 {
+                let ok = Command::new("hyprctl")
+                    .args(["hyprsunset", "temperature", &nl_day_temp.to_string()])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .is_ok_and(|s| s.success());
+                if !ok {
+                    let _ = Command::new("setsid")
+                        .args(["hyprsunset", "-t", &nl_day_temp.to_string()])
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .spawn();
+                }
+            } else if Command::new("pgrep")
+                .args(["-x", "hyprsunset"])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success())
+            {
+                let _ = Command::new("hyprctl")
+                    .args(["hyprsunset", "identity"])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+            }
+        }
+    }
     if let Ok(mut stream) = UnixStream::connect(&sock_path) {
         let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(500)));
         let _ = stream.set_write_timeout(Some(std::time::Duration::from_millis(500)));
@@ -624,5 +730,29 @@ BackgroundNormal=34,31,31
         assert!(first_run.contains("ColorScheme=Inerium-Test"));
         assert!(first_run.contains("Name=TestTheme"));
         assert!(first_run.contains("Theme=Colloid-Dark"));
+    }
+
+    #[test]
+    fn test_update_dolphinrc_inserts_missing_color_scheme_in_ui_settings() {
+        let input = "[General]\nVersion=200\n\n[UiSettings]\nMenuBar=Disabled\n\n[MainWindow]\nHeight 1080=900\n";
+        let out = update_dolphinrc_content(input, "Inerium-kanagawa-dragon");
+        assert!(out.contains("ColorScheme=Inerium-kanagawa-dragon\n[MainWindow]"));
+
+        let eof_input = "[UiSettings]\nMenuBar=Disabled\n";
+        let eof_out = update_dolphinrc_content(eof_input, "Inerium-kanagawa-dragon");
+        assert_eq!(
+            eof_out,
+            "[UiSettings]\nMenuBar=Disabled\nColorScheme=Inerium-kanagawa-dragon\n"
+        );
+    }
+
+    #[test]
+    fn test_is_valid_theme_id_rejects_traversal() {
+        assert!(crate::loader::is_valid_theme_id("kanagawa-dragon_1"));
+        assert!(!crate::loader::is_valid_theme_id(""));
+        assert!(!crate::loader::is_valid_theme_id("../evil"));
+        assert!(!crate::loader::is_valid_theme_id("a/b"));
+        assert!(!crate::loader::is_valid_theme_id("a\\b"));
+        assert!(!crate::loader::is_valid_theme_id("a..b"));
     }
 }

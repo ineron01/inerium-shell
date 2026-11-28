@@ -7,6 +7,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Theme Display Temperature Sync**: Restored `[display] temperature` harmonization in `inerium-theme` (atomically updating `day_temperature` in `~/.config/inerium/night_light.json` and notifying `inerium-shell` via `night-light-sync`).
+- **Base Package Completeness**: Added `xdg-utils` to `pkglist-base.txt`.
+
+### Changed
+- **Coalescing Background Workers & Non-Blocking UI**: Moved `wpctl` volume sliders, `brightnessctl` backlight sliders, and `hyprsunset` IPC calls to coalescing `mpsc` worker threads; cached `NightLightConfig` in memory to eliminate idle 5s disk I/O; added `AtomicBool` in-flight guards to `network` and `bluetooth` pollers; made `ToggleWifi` tile update optimistically with async refresh; replaced `pkill` in `set_bluetooth_enabled_sync` with `PidRegistry::notify_all`.
+- **Setup Wizard Reliability**: Added `displays_dirty` tracking in `inerium-setup` to avoid unnecessary `monitors.lua` writes and `hyprctl reload`, surfaced save errors in `Finish Setup`, and added `.flat-btn` CSS styling.
+
+### Fixed
+- **Locale-Invariant CLI Parsing (`LC_ALL=C`) & Wi-Fi Operstate**: Forced `LC_ALL=C` on parsed `nmcli`, `pactl`, `wpctl`, and `localectl` invocations (fixing Wi-Fi/DND status and toggles under non-English locales), and treated `operstate == "unknown"` with `carrier == "1"` as connected Wi-Fi in `inerium-network`.
+- **Setup Input Overrides & Theme Hardening**: Added `inputs_dirty`/`bat_dirty` tracking and custom `kb_options` preservation in `inerium-setup`, sanitized multi-line metadata in `inerium-theme` emitters, enforced strict theme ID validation against path traversal, inserted missing `ColorScheme=` in `dolphinrc` `[UiSettings]`, and gated `hyprsunset` fallback on `WAYLAND_DISPLAY`.
+- **Audio, Media & Race Conditions**: Anchored `wpctl status` section parsing to root headings with `wpctl set-mute` fallback when `swayosd-client` is unavailable, added `timeout 2` + `POLL_IN_FLIGHT` guard + async init to `MediaModel`, guarded `StatusPolled`/`ConnectFinished`/`BtMsg::ConnectFinished` when Wi-Fi/BT is disabled, fixed `modal_dialog_active` and password length checks, and ordered `inerium-popups.service` after `hypr-ipc-bridge.service`.
+- **Waybar, Hyprland Bridge & Tools Polish**: Escaped Pango markup in `inerium-bluetooth` and `inerium-hotspot` JSON outputs, passed special/relative workspace targets without `name:` prefix in `hypr-ipc-bridge`, supported multi-language codes in `inerium-layout`, stripped control chars in `inerium-clipboard`, made `inerium-battery` cache writes atomic and idle-safe, cleaned stale PIDs on `PidRegistry::register`, re-read `hw` state in `power_cooling`, and cleaned `tmp_colloid` on clone failure.
+- **Wallpaper Self-Copy & Async Import**: Moved `AddWallpapersDialog` file copies off the GTK thread in `inerium-shell`, ensured `dest_dir` creation, and skipped `std::fs::copy` when source and destination canonicalize to the same file in both `inerium-shell` and `inerium-setup`.
+- **Night Light `hyprsunset` Race & Logging**: Prevented duplicate `hyprsunset` spawns when already running, added 150ms IPC settle waits, and logged both `stdout` and `stderr` on `hyprctl hyprsunset identity` failures.
+- **DDC/CI Bus Recovery & GTK4 A11y**: Replaced `OnceLock` in `DDC_BUS` with `Mutex<Option<String>>` (without hardcoded `"3"` fallback) and invalidated cached bus on `ddcutil` errors; added `GTK_A11Y="none"` to `uwsm/env` and `environment.d/10-theme.conf`.
+- **Control Center `wifi_sub` & Setup/Camera/Uninstall Fixes**: Guarded `CliStateLoaded` and `WifiSubUpdated` against stale Wi-Fi toggle races, disabled and pruned `.wants/` symlinks during `--uninstall`, unified `bootstrap.sh` repo updates across `--from-source`, reset `displays_dirty` on display refresh, stopped `inerium-camera` preview on window close, and synced `#custom-launcher` padding in `inerium distro`.
+- **Daemon Single-Instance & Re-activation Guard**: Moved `inerium-popups.sock` existence check before `Application::builder()` and guarded `connect_activate` with `AtomicBool` in `inerium-shell`.
+- **Bootstrap Worktree Protection**: Restricted `git reset --hard origin/main` fallback in `bootstrap.sh` strictly to clean managed XDG directories.
+- **Layout & Network Detection Accuracy**: Parsed `activelayout>>` from the trailing layout segment in `inerium-layout`, and required `carrier == 1` + `operstate == up` (with IPv4 priority over active Wi-Fi) in `inerium-network`.
+- **Installer & Atomic Temp File Hardening**: Used `create_new(true)` in `XDG_RUNTIME_DIR` for `validate_lua_syntax`, cleaned up temp files on `atomic_write` errors, and checked `tar`/`install` exit codes in `40-binaries.sh`.
+
+## [0.2.3] - 2026-11-26
+
+### Added
+- **Night Light & Display Temperature**: Added Night Light controller with schedule window support, manual override tracking, and Appearance controls in `inerium-shell`.
+- **Network Connectivity & Captive Portal**: Added connectivity checks, captive portal detection, and `novpn` NetworkManager dispatcher activation when default route is ready.
+
+### Changed
+- **Waybar & Installer Refinements**: Balanced Waybar launcher padding across distro icons, refined `inerium-camera` bridge/scrcpy/preview lifecycle, and preserved addons on `--update-ui`.
+
+### Fixed
+- **Installer & Network**: Fixed `RETURN` trap and `dl_tmp` unbound variable under `set -u` in `install.sh`, and made Wi-Fi details parsing deterministic while ignoring hotspot interfaces.
+
 ## [0.2.2] - 2026-11-22
 
 ### Added

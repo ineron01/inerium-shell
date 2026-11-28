@@ -299,7 +299,7 @@ fn run_watch(waybar: bool) {
     let offset_path = month_offset_path();
 
     let mut cached_tooltip = String::new();
-    let mut last_tooltip_key = (-1, -1, Lang::Ru);
+    let mut last_tooltip_key = (-1, -1, -1, -1, Lang::Ru);
 
     loop {
         // Auto-reset month offset after 15 seconds of inactivity
@@ -322,9 +322,11 @@ fn run_watch(waybar: bool) {
         let current = if waybar {
             let offset = get_month_offset();
             let lang = Lang::get();
-            if last_tooltip_key != (tm.tm_mday, offset, lang) || cached_tooltip.is_empty() {
+            if last_tooltip_key != (tm.tm_year, tm.tm_mon, tm.tm_mday, offset, lang)
+                || cached_tooltip.is_empty()
+            {
                 cached_tooltip = format_tooltip();
-                last_tooltip_key = (tm.tm_mday, offset, lang);
+                last_tooltip_key = (tm.tm_year, tm.tm_mon, tm.tm_mday, offset, lang);
             }
             format_json(&cached_tooltip)
         } else {

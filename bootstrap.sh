@@ -123,16 +123,31 @@ print_banner
 if [[ "$DRY_RUN" -eq 0 ]]; then
     mkdir -p "$(dirname "$TARGET_DIR")"
 fi
-if [[ -d "$TARGET_DIR/.git" ]]; then
-    if [[ "$FROM_SOURCE" -eq 0 ]]; then
-        run_quiet_step "Updating repository at $TARGET_DIR..." bash -c '
-            git -C "$1" pull --ff-only || {
-                git -C "$1" fetch --depth 1 origin main && git -C "$1" reset --hard origin/main
-            }
-        ' _ "$TARGET_DIR"
+is_managed_xdg_target() {
+    local dir="$1"
+    local xdg_data="${XDG_DATA_HOME:-$HOME/.local/share}"
+    [[ "$dir" == "$xdg_data/inerium/shell" || "$dir" == "$xdg_data/inerium-shell" ]]
+}
+
+update_existing_repo() {
+    local dir="$1"
+    local dirty
+    dirty="$(git -C "$dir" status --porcelain 2>/dev/null || true)"
+
+    if [[ -n "$dirty" ]]; then
+        printf '[bootstrap] Warning: local changes detected in %s; skipping git pull.\n' "$dir" >&2
+    elif is_managed_xdg_target "$dir"; then
+        git -C "$dir" pull --ff-only || {
+            git -C "$dir" fetch --depth 1 origin main && git -C "$dir" reset --hard origin/main
+        }
     else
-        run_quiet_step "Updating repository at $TARGET_DIR..." git -C "$TARGET_DIR" pull --ff-only
+        git -C "$dir" pull --ff-only
     fi
+}
+export -f is_managed_xdg_target update_existing_repo
+
+if [[ -d "$TARGET_DIR/.git" ]]; then
+    run_quiet_step "Updating repository at $TARGET_DIR..." update_existing_repo "$TARGET_DIR"
 else
     declare -a clone_opts=()
     if [[ "$FROM_SOURCE" -eq 0 ]]; then

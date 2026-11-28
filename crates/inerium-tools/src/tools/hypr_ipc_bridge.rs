@@ -30,7 +30,6 @@ fn restore_sockets() {
     if !pub_ptr.is_null() && !real_ptr.is_null() {
         let pub_cstr = unsafe { std::ffi::CStr::from_ptr(pub_ptr) };
         let real_cstr = unsafe { std::ffi::CStr::from_ptr(real_ptr) };
-        let _ = posix_unlink(pub_cstr);
         let _ = posix_rename(real_cstr, pub_cstr);
     }
 }
@@ -145,11 +144,25 @@ pub fn translate(cmd: &str) -> Option<String> {
                 ));
             }
 
-            // Named special targets: previous, empty, etc.
+            // Named special targets: previous, empty, special, relative tilde targets, etc.
             if matches!(
                 first_word,
-                "previous" | "previous_per_monitor" | "empty" | "empty_per_monitor" | "current"
-            ) {
+                "previous"
+                    | "previous_per_monitor"
+                    | "prev"
+                    | "prev_per_monitor"
+                    | "empty"
+                    | "empty_per_monitor"
+                    | "emptym"
+                    | "emptyn"
+                    | "emptynm"
+                    | "current"
+                    | "special"
+            ) || first_word.starts_with("special:")
+                || first_word.starts_with("m~")
+                || first_word.starts_with("r~")
+                || first_word.starts_with("e~")
+            {
                 return Some(format!(
                     "dispatch hl.dsp.focus({{ workspace = \"{}\"{} }})",
                     escape_lua_str(first_word),
@@ -533,5 +546,14 @@ mod tests {
             "dispatch hl.dsp.focus({ workspace = 2 })"
         );
         let _ = std::fs::remove_file(&mock_hypr_sock);
+    }
+
+    #[test]
+    fn test_translate_special_workspace_targets_without_name_prefix() {
+        for target in ["special", "special:scratch", "emptym", "emptyn", "emptynm", "prev", "prev_per_monitor", "m~1", "r~2", "e~3"] {
+            let cmd = format!("dispatch workspace {target}");
+            let out = translate(&cmd).expect("translated");
+            assert_eq!(out, format!("dispatch hl.dsp.focus({{ workspace = \"{target}\" }})"));
+        }
     }
 }

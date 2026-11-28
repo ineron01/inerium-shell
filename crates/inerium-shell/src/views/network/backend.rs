@@ -23,6 +23,7 @@ pub struct SavedConn {
 pub fn query_saved_wifi_connections() -> HashMap<String, SavedConn> {
     let mut saved = HashMap::new();
     if let Ok(out) = Command::new("nmcli")
+        .env("LC_ALL", "C")
         .args(["-t", "-f", "UUID,TYPE,AUTOCONNECT,NAME", "connection", "show"])
         .output()
     {
@@ -58,6 +59,7 @@ pub fn query_wifi_networks(rescan: bool) -> Vec<WifiAp> {
 
     let rescan_arg = if rescan { "yes" } else { "no" };
     if let Ok(out) = Command::new("timeout")
+        .env("LC_ALL", "C")
         .args([
             "10",
             "nmcli",

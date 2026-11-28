@@ -174,7 +174,11 @@ fn save_smoothed_cache(rate: f64, power: f64, status: &str) {
         timestamp: now,
     };
     if let Ok(data) = serde_json::to_string(&cache) {
-        let _ = std::fs::write(cache_path(), data);
+        let path = cache_path();
+        let tmp = path.with_extension(format!("json.tmp.{}", std::process::id()));
+        if std::fs::write(&tmp, data).is_ok() && std::fs::rename(&tmp, &path).is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
     }
 }
 
@@ -586,7 +590,10 @@ fn run_watch(waybar: bool) {
             let rate_changed = rate_diff_pct > 2.0;
             let time_elapsed = last_saved_time.elapsed() >= Duration::from_secs(10);
 
-            if status_changed || rate_changed || time_elapsed {
+            if status_changed
+                || rate_changed
+                || (time_elapsed && !(smoothed_rate == 0.0 && last_saved_rate == 0.0))
+            {
                 save_smoothed_cache(smoothed_rate, smoothed_power, &info.status);
                 last_saved_rate = smoothed_rate;
                 last_saved_status = info.status.clone();

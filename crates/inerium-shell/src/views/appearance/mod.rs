@@ -708,16 +708,32 @@ impl SimpleComponent for AppearanceModel {
                         crate::set_modal_dialog_active(false);
                         if let Ok(files) = res {
                             let dest_dir = hw::inerium_wallpapers_dir();
+                            let mut src_paths = Vec::new();
                             for i in 0..files.n_items() {
                                 if let Some(file) = files.item(i).and_downcast::<gio::File>()
                                     && let Some(src_path) = file.path()
-                                    && let Some(file_name) = src_path.file_name()
                                 {
-                                    let dest_path = dest_dir.join(file_name);
-                                    let _ = std::fs::copy(&src_path, &dest_path);
+                                    src_paths.push(src_path);
                                 }
                             }
-                            s.input(AppearanceMsg::WallpapersAdded);
+                            std::thread::spawn(move || {
+                                let _ = std::fs::create_dir_all(&dest_dir);
+                                for src_path in src_paths {
+                                    if let Some(file_name) = src_path.file_name() {
+                                        let dest_path = dest_dir.join(file_name);
+                                        let same_file = src_path == dest_path
+                                            || matches!(
+                                                (src_path.canonicalize(), dest_path.canonicalize()),
+                                                (Ok(a), Ok(b)) if a == b
+                                            );
+                                        if same_file {
+                                            continue;
+                                        }
+                                        let _ = std::fs::copy(&src_path, &dest_path);
+                                    }
+                                }
+                                s.input(AppearanceMsg::WallpapersAdded);
+                            });
                         }
                     },
                 );

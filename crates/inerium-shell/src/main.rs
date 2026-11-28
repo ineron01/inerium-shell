@@ -4,6 +4,7 @@ use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::thread;
 use std::time::Duration;
@@ -112,7 +113,17 @@ fn main() {
         }
     }
 
-    // Daemon mode: start GTK layer-shell application
+    // Daemon mode: check if already running before initializing GTK Application
+    let sock_path = get_sock_path();
+    if sock_path.exists() {
+        if UnixStream::connect(&sock_path).is_ok() {
+            eprintln!("inerium-shell daemon is already running on {}", sock_path.display());
+            std::process::exit(0);
+        }
+        let _ = fs::remove_file(&sock_path);
+    }
+
+    // Start GTK layer-shell application
     // Isolate shell styling from external GTK_THEME overrides
     unsafe { env::remove_var("GTK_THEME"); }
 
@@ -144,6 +155,11 @@ fn main() {
     });
 
     app.connect_activate(move |app| {
+        static ACTIVATED: AtomicBool = AtomicBool::new(false);
+        if ACTIVATED.swap(true, Ordering::SeqCst) {
+            return;
+        }
+
         let guard = app.hold();
         Box::leak(Box::new(guard)); // Keep daemon held permanently
 
@@ -195,13 +211,6 @@ fn main() {
         }
 
         let sock_path = get_sock_path();
-        if sock_path.exists() {
-            if UnixStream::connect(&sock_path).is_ok() {
-                eprintln!("inerium-shell daemon is already running on {}", sock_path.display());
-                std::process::exit(0);
-            }
-            let _ = fs::remove_file(&sock_path);
-        }
 
         // Start Unix domain socket listener thread
         thread::spawn(move || {
@@ -283,6 +292,11 @@ fn handle_command(cmd: &str) {
 
     if target == "close" {
         hide_window_and_cleanup();
+        return;
+    }
+
+    if target == "night-light-sync" {
+        hw::night_light::sync_from_disk();
         return;
     }
 

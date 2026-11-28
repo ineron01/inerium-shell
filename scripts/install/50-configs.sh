@@ -15,7 +15,7 @@ is_russian_env() {
     fi
     if command -v localectl >/dev/null 2>&1; then
         local x11_layout
-        x11_layout="$(localectl status 2>/dev/null | awk -F: '/X11 Layout/ {gsub(/^[ \t]+|[ \t]+$/, "", $2); print $2; exit}' || true)"
+        x11_layout="$(LC_ALL=C localectl status 2>/dev/null | awk -F: '/X11 Layout/ {gsub(/^[ \t]+|[ \t]+$/, "", $2); print $2; exit}' || true)"
         if [[ "$x11_layout" == *"ru"* ]]; then
             return 0
         fi
@@ -428,7 +428,7 @@ EOF
     local kb_options="grp:alt_shift_toggle"
     if command -v localectl >/dev/null 2>&1; then
         local x11_layout x11_options
-        x11_layout="$(localectl status 2>/dev/null | awk -F: '/X11 Layout/ {gsub(/^[ \t]+|[ \t]+$/, "", $2); print $2; exit}' || true)"
+        x11_layout="$(LC_ALL=C localectl status 2>/dev/null | awk -F: '/X11 Layout/ {gsub(/^[ \t]+|[ \t]+$/, "", $2); print $2; exit}' || true)"
         if [[ -n "$x11_layout" && "$x11_layout" != "n/a" && "$x11_layout" != "us" ]]; then
             if [[ "$x11_layout" == *","* ]]; then
                 kb_layout="$x11_layout"
@@ -436,7 +436,7 @@ EOF
                 kb_layout="us,$x11_layout"
             fi
         fi
-        x11_options="$(localectl status 2>/dev/null | awk -F: '/X11 Options/ {gsub(/^[ \t]+|[ \t]+$/, "", $2); print $2; exit}' || true)"
+        x11_options="$(LC_ALL=C localectl status 2>/dev/null | awk -F: '/X11 Options/ {gsub(/^[ \t]+|[ \t]+$/, "", $2); print $2; exit}' || true)"
         if [[ -n "$x11_options" && "$x11_options" != "n/a" && "$x11_options" == *"grp:"* ]]; then
             kb_options="$x11_options"
         fi

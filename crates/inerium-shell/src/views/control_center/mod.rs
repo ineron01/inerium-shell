@@ -105,6 +105,7 @@ pub enum ControlCenterMsg {
         current_profile: String,
         has_envycontrol: bool,
         gpu_mode: String,
+        initial_wifi: bool,
         wifi_sub: String,
     },
     // Header
@@ -125,6 +126,7 @@ pub enum ControlCenterMsg {
 
     // Quick Tiles
     ToggleWifi,
+    WifiSubUpdated(bool, String),
     ToggleBt,
     ToggleDnd,
     ToggleMic,
@@ -1115,6 +1117,7 @@ impl SimpleComponent for ControlCenterModel {
                 current_profile,
                 has_envycontrol,
                 gpu_mode,
+                initial_wifi: is_wifi,
                 wifi_sub,
             });
         });
@@ -1272,6 +1275,7 @@ impl SimpleComponent for ControlCenterModel {
             current_profile,
             has_envycontrol,
             gpu_mode,
+            initial_wifi,
             wifi_sub,
         } = msg
         {
@@ -1279,13 +1283,21 @@ impl SimpleComponent for ControlCenterModel {
             self.current_profile = current_profile;
             self.has_envycontrol = has_envycontrol;
             self.gpu_mode = gpu_mode;
-            self.wifi_sub = wifi_sub;
+            if self.is_wifi == initial_wifi {
+                self.wifi_sub = wifi_sub;
+            }
+            return;
+        }
+        if let ControlCenterMsg::WifiSubUpdated(expected_wifi, sub) = msg {
+            if self.is_wifi == expected_wifi {
+                self.wifi_sub = sub;
+            }
             return;
         }
         if header::handle_header_msg(self, &msg, &sender) {
             return;
         }
-        if tiles::handle_tiles_msg(self, &msg) {
+        if tiles::handle_tiles_msg(self, &msg, &sender) {
             return;
         }
         if sliders::handle_sliders_msg(self, &msg) {

@@ -73,6 +73,7 @@ pub fn handle_power_cooling_msg(model: &mut ControlCenterModel, msg: &ControlCen
         ControlCenterMsg::ToggleCoolerBoost => {
             model.cooler_boost = !model.cooler_boost;
             hw::set_cooler_boost(model.cooler_boost);
+            model.cooler_boost = hw::get_cooler_boost();
             if model.has_fan_telem {
                 model.fan_str = compute_fan_string(model.cooler_boost);
             }
@@ -80,8 +81,8 @@ pub fn handle_power_cooling_msg(model: &mut ControlCenterModel, msg: &ControlCen
         }
         ControlCenterMsg::ToggleBatteryThreshold => {
             let next = if model.battery_threshold < 100 { 100 } else { 80 };
-            model.battery_threshold = next;
             hw::set_battery_threshold(next);
+            model.battery_threshold = hw::get_battery_threshold();
             true
         }
         _ => false,

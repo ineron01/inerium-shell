@@ -23,12 +23,12 @@ fn simple_time() -> String {
 
 fn cmd_new(id: &str) {
     let clean_id = id.trim().to_lowercase().replace(' ', "-");
-    if clean_id.is_empty() {
+    if !inerium_theme::loader::is_valid_theme_id(&clean_id) {
         eprintln!(
             "{}",
             tr(
-                "󰅖 Error: Theme ID cannot be empty.",
-                "󰅖 Ошибка: ID темы не может быть пустым."
+                "󰅖 Error: Invalid theme ID (use only ASCII letters, digits, '-' or '_').",
+                "󰅖 Ошибка: недопустимый ID темы (допустимы только латиница, цифры, '-' и '_')."
             )
         );
         eprintln!(

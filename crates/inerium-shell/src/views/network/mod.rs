@@ -8,6 +8,7 @@ pub use backend::{query_saved_wifi_connections, query_wifi_networks, SavedConn, 
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -458,8 +459,19 @@ impl SimpleComponent for NetworkModel {
                 });
             }
             NetworkMsg::PollStatus => {
+                static POLL_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+                if POLL_IN_FLIGHT.swap(true, Ordering::SeqCst) {
+                    return;
+                }
+                struct PollGuard;
+                impl Drop for PollGuard {
+                    fn drop(&mut self) {
+                        POLL_IN_FLIGHT.store(false, Ordering::SeqCst);
+                    }
+                }
                 let s_poll = sender.clone();
                 thread::spawn(move || {
+                    let _guard = PollGuard;
                     let status = hw::get_wifi_connection_status();
                     let hotspot = hw::is_hotspot_active();
                     let details = hw::get_active_wifi_details();
@@ -480,6 +492,10 @@ impl SimpleComponent for NetworkModel {
                 details,
                 connectivity,
             } => {
+                if !self.wifi_enabled {
+                    crate::set_modal_dialog_active(false);
+                    return;
+                }
                 let ssid_changed = ssid != self.active_ssid;
                 let connecting_changed = connecting_ssid != self.connecting_ssid;
                 let hotspot_changed = hotspot != self.hotspot_active;
@@ -522,7 +538,11 @@ impl SimpleComponent for NetworkModel {
                     }
                 }
                 self.needs_list_rebuild.set(true);
-                crate::set_modal_dialog_active(self.auth_state.is_some());
+                crate::set_modal_dialog_active(
+                    self.auth_state
+                        .as_ref()
+                        .is_some_and(|a| !self.saved_connections.contains_key(&a.ssid)),
+                );
             }
             NetworkMsg::ToggleAutoconnect(uuid, enable) => {
                 let s = sender.clone();
@@ -790,6 +810,10 @@ impl SimpleComponent for NetworkModel {
                 hotspot_active,
                 connectivity,
             } => {
+                if !self.wifi_enabled {
+                    crate::set_modal_dialog_active(false);
+                    return;
+                }
                 self.saved_connections = saved;
                 self.active_ssid = active_ssid;
                 self.hotspot_active = hotspot_active;
@@ -834,7 +858,11 @@ impl SimpleComponent for NetworkModel {
                     }
                 }
                 self.needs_list_rebuild.set(true);
-                crate::set_modal_dialog_active(self.auth_state.is_some());
+                crate::set_modal_dialog_active(
+                    self.auth_state
+                        .as_ref()
+                        .is_some_and(|a| !self.saved_connections.contains_key(&a.ssid)),
+                );
             }
             NetworkMsg::DisconnectFinished {
                 networks,

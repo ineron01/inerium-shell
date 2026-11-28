@@ -370,9 +370,16 @@ fn build_shell(
         let paths_c = paths.clone();
         let save_displays = save_displays.clone();
         let save_interface = save_interface.clone();
+        let status_cb = status_cb.clone();
         finish_btn.connect_clicked(move |_| {
-            let _ = save_displays();
-            let _ = save_interface();
+            if let Err(e) = save_displays() {
+                status_cb.error(&e);
+                return;
+            }
+            if let Err(e) = save_interface() {
+                status_cb.error(&e);
+                return;
+            }
             let _ = apply_system_language(&paths_c, lang);
             let _ = mark_setup_done(&paths_c);
             win_c.close();

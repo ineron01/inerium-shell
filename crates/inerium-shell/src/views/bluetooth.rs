@@ -1,4 +1,5 @@
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
@@ -387,9 +388,20 @@ impl SimpleComponent for BluetoothModel {
     fn update(&mut self, msg: Self::Input, sender: ComponentSender<Self>) {
         match msg {
             BtMsg::PollStatus => {
+                static POLL_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
                 if !self.scanning && self.enabled {
+                    if POLL_IN_FLIGHT.swap(true, Ordering::SeqCst) {
+                        return;
+                    }
+                    struct PollGuard;
+                    impl Drop for PollGuard {
+                        fn drop(&mut self) {
+                            POLL_IN_FLIGHT.store(false, Ordering::SeqCst);
+                        }
+                    }
                     let s_poll = sender.clone();
                     std::thread::spawn(move || {
+                        let _guard = PollGuard;
                         let fresh = query_devices();
                         s_poll.input(BtMsg::DevicesUpdated(fresh));
                     });
@@ -543,6 +555,10 @@ impl SimpleComponent for BluetoothModel {
                 });
             }
             BtMsg::ConnectFinished(fresh) => {
+                if !self.enabled {
+                    self.devices.clear();
+                    return;
+                }
                 self.devices = fresh;
                 self.needs_list_rebuild.set(true);
             }

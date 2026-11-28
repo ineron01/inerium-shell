@@ -39,7 +39,7 @@ install_from_binaries() {
         return 1
     fi
 
-    tar -xzf "${dl_tmp}/${BIN_ARCHIVE}" -C "$RELEASE_DIST_DIR"
+    tar -xzf "${dl_tmp}/${BIN_ARCHIVE}" -C "$RELEASE_DIST_DIR" || return 1
 
     # Smoke-test shared library dependencies via ldd for core binaries and active optional modules
     local -a test_bins=("${user_bins[@]}")
@@ -63,7 +63,7 @@ install_from_binaries() {
 
     mkdir -p "$HOME/.local/bin"
     for bin in "${user_bins[@]}"; do
-        install -m 755 "${RELEASE_DIST_DIR}/${bin}" "$HOME/.local/bin/${bin}"
+        install -m 755 "${RELEASE_DIST_DIR}/${bin}" "$HOME/.local/bin/${bin}" || return 1
         manifest_record_binary "$HOME/.local/bin/${bin}"
     done
 

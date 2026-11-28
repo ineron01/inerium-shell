@@ -78,4 +78,5 @@ git
 curl
 pacman-contrib
 xdg-user-dirs
+xdg-utils
 xorg-xhost

@@ -4,9 +4,9 @@ High-performance native Rust micro-utilities and telemetry data providers for Wa
 
 ## Binaries
 - `msi-fan-regulator`: EC RAM cooling manager for MSI Bravo 15 C7VE.
-- `inerium-battery`: BAT1/ADP1 battery monitor & toggle (`--waybar`, `--toggle`, `--tooltip`).
+- `inerium-battery`: Hardware-agnostic sysfs battery & AC adapter monitor & toggle (`--waybar`, `--toggle`, `--tooltip`).
 - `inerium-clock`: Clock & interactive calendar (`--waybar`, `--toggle`, `--next-month`, `--prev-month`).
-- `inerium-hwmon`: AMD `k10temp` CPU & RAM monitor (`--plain`, `--waybar`).
+- `inerium-hwmon`: Dynamic hwmon CPU temperature & RAM monitor (`--plain`, `--waybar`).
 - `inerium-layout`: Hyprland keyboard layout tracker & switcher (`--waybar`, `--switch`).
 - `inerium-network`: Direct kernel `getifaddrs()` network status (`--waybar`).
 - `inerium-bluetooth`: Bluetooth status & toggle (`--waybar`).
@@ -22,8 +22,20 @@ High-performance native Rust micro-utilities and telemetry data providers for Wa
 
 ## Build & Install
 ```bash
-cargo build --release
-cp target/release/hypr-ipc-bridge target/release/inerium-* ~/.local/bin/
-sudo cp target/release/msi-fan-regulator /usr/local/bin/
+cargo build --release -p inerium-tools
+install -Dm755 target/release/inerium-ctl ~/.local/bin/inerium-ctl
+
+# Multicall symlinks to inerium-ctl
+for tool in hypr-ipc-bridge inerium-battery inerium-bluetooth inerium-clipboard \
+    inerium-clock inerium-dnd inerium-hotspot inerium-hwmon inerium-layout \
+    inerium-network inerium-osd-watcher inerium-popup inerium-updates \
+    inerium-wallpaper inerium-theme; do
+    ln -sfn inerium-ctl ~/.local/bin/"$tool"
+done
+ln -sfn inerium-wallpaper ~/.local/bin/set-wallpaper
+
+# Optional MSI EC fan regulator (requires --features msi-ec)
+cargo build --release -p inerium-tools --features msi-ec --bin msi-fan-regulator
+sudo install -Dm755 target/release/msi-fan-regulator /usr/local/bin/msi-fan-regulator
 sudo systemctl restart msi-fan-regulator.service
 ```

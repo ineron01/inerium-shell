@@ -1,7 +1,7 @@
 [Unit]
 Description=Inerium Dragon GTK4 Popups Daemon (Native Rust)
 PartOf=graphical-session.target
-After=graphical-session.target
+After=graphical-session.target hypr-ipc-bridge.service
 
 [Service]
 Type=simple
