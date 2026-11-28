@@ -407,7 +407,7 @@ impl SimpleComponent for BluetoothModel {
         match msg {
             BtMsg::PollStatus => {
                 static POLL_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
-                if !self.scanning && self.enabled {
+                if !self.scanning && !self.initial_loading && self.enabled {
                     if POLL_IN_FLIGHT.swap(true, Ordering::SeqCst) {
                         return;
                     }

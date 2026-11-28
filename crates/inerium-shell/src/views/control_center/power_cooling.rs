@@ -61,6 +61,7 @@ pub fn handle_power_cooling_msg(model: &mut ControlCenterModel, msg: &ControlCen
     match msg {
         ControlCenterMsg::SetProfile(profile) => {
             model.current_profile = profile.clone();
+            super::update_cached_profile(profile);
             hw::set_power_profile(profile);
             true
         }

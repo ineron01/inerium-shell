@@ -45,6 +45,7 @@ pub fn handle_tiles_msg(
         }
         ControlCenterMsg::ToggleBt => {
             model.is_bt = !model.is_bt;
+            super::update_cached_bt(model.is_bt);
             hw::toggle_bluetooth(model.is_bt);
             true
         }

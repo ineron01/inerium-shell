@@ -122,7 +122,7 @@ pub fn atomic_write_nofollow(path: &Path, content: &str, mode: u32) -> std::io::
         }
         #[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
         {
-            const O_NOFOLLOW: i32 = 0x10000;
+            const O_NOFOLLOW: i32 = 0x8000;
             opts.custom_flags(O_NOFOLLOW);
         }
         let mut file = opts.open(&tmp_path)?;

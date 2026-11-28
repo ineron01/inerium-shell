@@ -35,6 +35,22 @@ struct CliStateSnapshot {
 
 static LAST_CLI_STATE: std::sync::Mutex<Option<CliStateSnapshot>> = std::sync::Mutex::new(None);
 
+pub(super) fn update_cached_bt(is_bt: bool) {
+    if let Ok(mut g) = LAST_CLI_STATE.lock()
+        && let Some(ref mut snap) = *g
+    {
+        snap.is_bt = is_bt;
+    }
+}
+
+pub(super) fn update_cached_profile(profile: &str) {
+    if let Ok(mut g) = LAST_CLI_STATE.lock()
+        && let Some(ref mut snap) = *g
+    {
+        snap.current_profile = profile.to_string();
+    }
+}
+
 pub fn on_ddc_updated(val: u32) {
     DDC_SENDER.with(|s| {
         if let Some((_, ref sender)) = *s.borrow() {

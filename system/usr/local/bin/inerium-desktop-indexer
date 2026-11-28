@@ -303,13 +303,13 @@ def process_desktop_file(src_path: str, dst_path: str, use_existing_keywords: bo
         owner = (st.st_uid, st.st_gid)
     except FileNotFoundError:
         pass
-    os.replace(tmp_path, dst_path)
-    os.chmod(dst_path, 0o644)
+    os.chmod(tmp_path, 0o644)
     if owner:
         try:
-            os.chown(dst_path, *owner)  # не отдаём пользовательские файлы root-у при запуске через sudo
+            os.chown(tmp_path, *owner)  # не отдаём пользовательские файлы root-у при запуске через sudo
         except Exception:
             pass
+    os.replace(tmp_path, dst_path)
     return True
 
 def update_desktop_database(path: str) -> None:

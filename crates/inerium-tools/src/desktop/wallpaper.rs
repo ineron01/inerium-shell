@@ -103,13 +103,19 @@ pub fn write_hyprpaper_conf(path: &Path, mon_map: &BTreeMap<String, String>, fal
         fs::create_dir_all(parent)?;
     }
     let content = serialize_hyprpaper_conf(mon_map, fallback);
-    let tmp_path = path.with_extension("tmp");
-    let mut file = fs::File::create(&tmp_path)?;
-    file.write_all(content.as_bytes())?;
-    file.sync_all()?;
-    drop(file);
-    fs::rename(tmp_path, path)?;
-    Ok(())
+    let tmp_path = path.with_extension(format!("tmp.{}", std::process::id()));
+    let res = (|| -> io::Result<()> {
+        let mut file = fs::File::create(&tmp_path)?;
+        file.write_all(content.as_bytes())?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&tmp_path, path)?;
+        Ok(())
+    })();
+    if res.is_err() {
+        let _ = fs::remove_file(&tmp_path);
+    }
+    res
 }
 
 pub fn apply_wallpaper(image_path: &Path, target_monitor: Option<&str>, notify: bool) -> Result<(), String> {

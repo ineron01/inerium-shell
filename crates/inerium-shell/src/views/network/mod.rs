@@ -389,6 +389,7 @@ impl SimpleComponent for NetworkModel {
                     self.networks.clear();
                     self.active_ssid = None;
                     self.connecting_ssid = None;
+                    self.expanded_ssid = None;
                     self.active_details = None;
                     self.auth_state = None;
                     crate::set_modal_dialog_active(false);
@@ -843,6 +844,7 @@ impl SimpleComponent for NetworkModel {
                 self.hotspot_active = hotspot_active;
                 self.connectivity = connectivity;
                 self.networks = networks;
+                self.connecting_ssid = None;
                 self.sync_active_network();
                 hw::notify_network_changed();
                 if success {
@@ -895,12 +897,16 @@ impl SimpleComponent for NetworkModel {
                 hotspot_active,
                 connectivity,
             } => {
+                if !self.wifi_enabled {
+                    return;
+                }
                 self.saved_connections = saved;
                 self.active_ssid = active_ssid;
                 self.active_details = None;
                 self.hotspot_active = hotspot_active;
                 self.connectivity = connectivity;
                 self.networks = networks;
+                self.connecting_ssid = None;
                 self.sync_active_network();
                 hw::notify_network_changed();
             }
