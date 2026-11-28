@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.4] - 2026-11-28
+
 ### Added
 - **Theme Display Temperature Sync**: Restored `[display] temperature` harmonization in `inerium-theme` (atomically updating `day_temperature` in `~/.config/inerium/night_light.json` and notifying `inerium-shell` via `night-light-sync`).
 - **Base Package Completeness**: Added `xdg-utils` to `pkglist-base.txt`.
