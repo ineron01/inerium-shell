@@ -12,8 +12,21 @@ is_ru() {
     [[ "$loc" == ru* || "$loc" == RU* ]]
 }
 
-configured() { gh auth status >/dev/null 2>&1 && git config --global user.email >/dev/null; }
+configured() {
+    command -v gh >/dev/null 2>&1 && command -v git >/dev/null 2>&1 &&
+        timeout 3 gh auth status >/dev/null 2>&1 &&
+        git config --global user.email >/dev/null 2>&1
+}
 if [[ "${1:-}" == --check ]]; then configured; exit; fi
+
+if ! command -v gh >/dev/null 2>&1 || ! command -v git >/dev/null 2>&1; then
+    if is_ru; then
+        echo "Требуются пакеты gh (github-cli) и git." >&2
+    else
+        echo "Both gh (github-cli) and git are required." >&2
+    fi
+    exit 1
+fi
 
 if ! gh auth status >/dev/null 2>&1; then
     if is_ru; then

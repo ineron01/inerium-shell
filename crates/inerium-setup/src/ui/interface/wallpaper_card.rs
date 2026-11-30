@@ -1,11 +1,11 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
 
 use gtk4::prelude::*;
 use gtk4::{
-    Box, Button, ContentFit, FileDialog, FileFilter, Label, Orientation, Picture, PolicyType,
-    ScrolledWindow, glib,
+    ApplicationWindow, Box, Button, ContentFit, FileDialog, FileFilter, Label, Orientation,
+    Picture, PolicyType, ScrolledWindow, glib,
 };
 
 use crate::i18n::{Lang, tr};
@@ -14,6 +14,7 @@ use crate::system::apply_wallpaper;
 use crate::ui::StatusCallback;
 
 pub fn build_wallpaper_card(
+    win: &ApplicationWindow,
     paths: &SetupPaths,
     status_cb: &StatusCallback,
     lang: Lang,
@@ -35,8 +36,8 @@ pub fn build_wallpaper_card(
 
     let wall_sub = Label::new(Some(tr(
         lang,
-        "Source: ~/.local/share/inerium/wallpapers (applied via set-wallpaper)",
-        "Источник: ~/.local/share/inerium/wallpapers (применяется через set-wallpaper)",
+        "Source: ~/.local/share/inerium/wallpapers (applied via inerium-wallpaper)",
+        "Источник: ~/.local/share/inerium/wallpapers (применяется через inerium-wallpaper)",
     )));
     wall_sub.add_css_class("card-muted");
     wall_sub.set_xalign(0.0);
@@ -48,10 +49,14 @@ pub fn build_wallpaper_card(
         .tooltip_text(tr(lang, "Open wallpapers directory", "Открыть папку с обоями"))
         .build();
     open_wall_btn.add_css_class("flat-btn");
-    open_wall_btn.connect_clicked(|_| {
-        let path = inerium_hw::sysfs::home_dir().join(".local/share/inerium/wallpapers");
+    let paths_open = paths.clone();
+    open_wall_btn.connect_clicked(move |_| {
+        let path = paths_open.inerium_wallpapers_dir();
         std::thread::spawn(move || {
-            let _ = std::process::Command::new("xdg-open").arg(&path).spawn();
+            let _ = std::fs::create_dir_all(&path);
+            if let Ok(mut ch) = std::process::Command::new("xdg-open").arg(&path).spawn() {
+                let _ = ch.wait();
+            }
         });
     });
     wall_head.append(&open_wall_btn);
@@ -77,6 +82,7 @@ pub fn build_wallpaper_card(
     let paths_add = paths.clone();
     let status_cb_add = status_cb.clone();
     let wall_strip_add = wall_strip.clone();
+    let win_add = win.clone();
     add_btn.connect_clicked(move |_| {
         let filter = FileFilter::new();
         filter.set_name(Some(tr(
@@ -104,37 +110,56 @@ pub fn build_wallpaper_card(
         let paths_dlg = paths_add.clone();
 
         dialog.open_multiple(
-            Option::<&gtk4::Window>::None,
+            Some(&win_add),
             gio::Cancellable::NONE,
             move |res| {
                 if let Ok(files) = res {
-                    let _ = std::fs::create_dir_all(&dest_dir);
+                    let mut src_paths = Vec::new();
                     let n = files.n_items();
-                    let mut copied = 0;
                     for i in 0..n {
                         if let Some(item) = files.item(i)
                             && let Ok(file) = item.downcast::<gio::File>()
                             && let Some(src_path) = file.path()
-                            && let Some(filename) = src_path.file_name()
                         {
-                            let target = dest_dir.join(filename);
-                            let same_file = src_path == target
-                                || matches!(
-                                    (src_path.canonicalize(), target.canonicalize()),
-                                    (Ok(a), Ok(b)) if a == b
-                                );
-                            if !same_file && std::fs::copy(&src_path, &target).is_ok() {
-                                copied += 1;
-                            }
+                            src_paths.push(src_path);
                         }
                     }
-                    if copied > 0 {
-                        status_cb_dlg.ok(&match lang {
-                            Lang::En => format!("Added {copied} wallpaper(s)"),
-                            Lang::Ru => format!("Добавлено обоев: {copied}"),
-                        });
-                        populate_wallpaper_strip(&strip, &paths_dlg, &status_cb_dlg, lang);
+                    if src_paths.is_empty() {
+                        return;
                     }
+                    let dest_dir_bg = dest_dir.clone();
+                    let status_cb_bg = status_cb_dlg.clone();
+                    let strip_bg = strip.clone();
+                    let paths_bg = paths_dlg.clone();
+                    glib::MainContext::default().spawn_local(async move {
+                        let copied = gio::spawn_blocking(move || {
+                            let _ = std::fs::create_dir_all(&dest_dir_bg);
+                            let mut copied = 0usize;
+                            for src_path in src_paths {
+                                if let Some(filename) = src_path.file_name() {
+                                    let target = dest_dir_bg.join(filename);
+                                    let same_file = src_path == target
+                                        || matches!(
+                                            (src_path.canonicalize(), target.canonicalize()),
+                                            (Ok(a), Ok(b)) if a == b
+                                        );
+                                    if !same_file && std::fs::copy(&src_path, &target).is_ok() {
+                                        copied += 1;
+                                    }
+                                }
+                            }
+                            copied
+                        })
+                        .await
+                        .unwrap_or(0);
+                        if copied > 0 {
+                            status_cb_bg.ok(&match lang {
+                                Lang::En => format!("Added {copied} wallpaper(s)"),
+                                Lang::Ru => format!("Добавлено обоев: {copied}"),
+                            });
+                            populate_wallpaper_strip(&strip_bg, &paths_bg, &status_cb_bg, lang);
+                        }
+                    });
                 }
             },
         );
@@ -161,6 +186,8 @@ fn populate_wallpaper_strip(
         .and_then(|s| parse_active_wallpaper(&s));
 
     let wall_buttons: Rc<RefCell<Vec<(PathBuf, Button)>>> = Rc::new(RefCell::new(Vec::new()));
+    let is_applying = Rc::new(Cell::new(false));
+    let active_wall_rc = Rc::new(RefCell::new(active_wall.clone()));
 
     if wallpapers.is_empty() {
         let empty = Label::new(Some(tr(
@@ -180,17 +207,63 @@ fn populate_wallpaper_strip(
             }
 
             let inner = Box::new(Orientation::Vertical, 4);
-            let file = gtk4::gio::File::for_path(&wpath);
-            let pic = if let Ok(tex) = gdk4::Texture::from_file(&file) {
-                Picture::for_paintable(&tex)
-            } else {
-                Picture::for_filename(&wpath)
-            };
+            let pic = Picture::new();
             pic.set_content_fit(ContentFit::Cover);
             pic.set_can_shrink(true);
             pic.set_size_request(144, 82);
             pic.add_css_class("wall-thumb");
             inner.append(&pic);
+
+            // Load downscaled thumbnail asynchronously to avoid blocking the GTK main thread
+            let pic_weak = pic.downgrade();
+            let wpath_thumb = wpath.clone();
+            let wpath_fallback = wpath.clone();
+            glib::MainContext::default().spawn_local(async move {
+                let raw = gio::spawn_blocking(move || {
+                    let pb = gtk4::gdk_pixbuf::Pixbuf::from_file_at_scale(
+                        &wpath_thumb,
+                        288,
+                        164,
+                        true,
+                    )
+                    .ok()?;
+                    let pixels = pb.read_pixel_bytes().to_vec();
+                    Some((
+                        pixels,
+                        pb.has_alpha(),
+                        pb.bits_per_sample(),
+                        pb.width(),
+                        pb.height(),
+                        pb.rowstride(),
+                    ))
+                })
+                .await
+                .ok()
+                .flatten();
+                let Some(pic) = pic_weak.upgrade() else {
+                    return;
+                };
+                if let Some((pixels, has_alpha, bits, w, h, rowstride)) = raw {
+                    let pb = gtk4::gdk_pixbuf::Pixbuf::from_bytes(
+                        &glib::Bytes::from_owned(pixels),
+                        gtk4::gdk_pixbuf::Colorspace::Rgb,
+                        has_alpha,
+                        bits,
+                        w,
+                        h,
+                        rowstride,
+                    );
+                    let tex = gdk4::Texture::for_pixbuf(&pb);
+                    pic.set_paintable(Some(&tex));
+                } else {
+                    let file = gio::File::for_path(&wpath_fallback);
+                    if let Ok(tex) = gdk4::Texture::from_file(&file) {
+                        pic.set_paintable(Some(&tex));
+                    } else {
+                        pic.set_filename(Some(&wpath_fallback));
+                    }
+                }
+            });
 
             let active_dir = paths.inerium_wallpapers_dir();
             let is_extra = !wpath.starts_with(&active_dir)
@@ -223,7 +296,15 @@ fn populate_wallpaper_strip(
         let wall_buttons = wall_buttons.clone();
         let status_cb = status_cb.clone();
         let paths = paths_click.clone();
+        let is_applying = is_applying.clone();
+        let active_wall_rc = active_wall_rc.clone();
+        let wall_strip = wall_strip.clone();
         btn.connect_clicked(move |_| {
+            if is_applying.get() {
+                return;
+            }
+            is_applying.set(true);
+            let prev_active = active_wall_rc.borrow().clone();
             for (p, b) in wall_buttons.borrow().iter() {
                 if p == &wpath {
                     b.add_css_class("active");
@@ -234,6 +315,12 @@ fn populate_wallpaper_strip(
             let wpath_orig = wpath.clone();
             let status_cb = status_cb.clone();
             let active_dir = paths.inerium_wallpapers_dir();
+            let is_applying_c = is_applying.clone();
+            let wall_buttons_c = wall_buttons.clone();
+            let active_wall_c = active_wall_rc.clone();
+            let strip_c = wall_strip.clone();
+            let paths_c = paths.clone();
+
             status_cb.warn(tr(lang, "Applying wallpaper...", "Применение обоев..."));
             glib::MainContext::default().spawn_local(async move {
                 let fname = wpath_orig
@@ -244,24 +331,45 @@ fn populate_wallpaper_strip(
                 let is_extra = !wpath_orig.starts_with(&active_dir)
                     || wpath_orig.parent() != Some(&active_dir);
 
-                let wpath_bg = if is_extra {
-                    let _ = std::fs::create_dir_all(&active_dir);
-                    let target = active_dir.join(&fname);
-                    let _ = std::fs::copy(&wpath_orig, &target);
-                    target
-                } else {
-                    wpath_orig
-                };
+                let fname_bg = fname.clone();
+                let res = gio::spawn_blocking(move || {
+                    let wpath_bg = if is_extra {
+                        std::fs::create_dir_all(&active_dir)
+                            .map_err(|e| format!("Failed creating {}: {e}", active_dir.display()))?;
+                        let target = active_dir.join(&fname_bg);
+                        std::fs::copy(&wpath_orig, &target)
+                            .map_err(|e| format!("Failed copying wallpaper: {e}"))?;
+                        target
+                    } else {
+                        wpath_orig
+                    };
+                    apply_wallpaper(&wpath_bg).map(|()| wpath_bg)
+                })
+                .await
+                .unwrap_or_else(|e| Err(format!("Task panicked: {e:?}")));
 
-                let res = gio::spawn_blocking(move || apply_wallpaper(&wpath_bg))
-                    .await
-                    .unwrap_or_else(|e| Err(format!("Task panicked: {e:?}")));
+                is_applying_c.set(false);
                 match res {
-                    Ok(()) => status_cb.ok(&match lang {
-                        Lang::En => format!("Wallpaper '{fname}' applied"),
-                        Lang::Ru => format!("Обои '{fname}' применены"),
-                    }),
-                    Err(e) => status_cb.error(&e),
+                    Ok(applied_path) => {
+                        *active_wall_c.borrow_mut() = Some(applied_path);
+                        status_cb.ok(&match lang {
+                            Lang::En => format!("Wallpaper '{fname}' applied"),
+                            Lang::Ru => format!("Обои '{fname}' применены"),
+                        });
+                        if is_extra {
+                            populate_wallpaper_strip(&strip_c, &paths_c, &status_cb, lang);
+                        }
+                    }
+                    Err(e) => {
+                        for (p, b) in wall_buttons_c.borrow().iter() {
+                            if prev_active.as_ref().is_some_and(|a| a == p) {
+                                b.add_css_class("active");
+                            } else {
+                                b.remove_css_class("active");
+                            }
+                        }
+                        status_cb.error(&e);
+                    }
                 }
             });
         });

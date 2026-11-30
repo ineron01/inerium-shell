@@ -8,6 +8,19 @@ thread_local! {
     static CSS_PROVIDER: RefCell<Option<gtk4::CssProvider>> = const { RefCell::new(None) };
     static LISTENERS: RefCell<Vec<Box<dyn Fn() -> bool>>> = const { RefCell::new(Vec::new()) };
     static FILE_MONITOR: RefCell<Option<gio::FileMonitor>> = const { RefCell::new(None) };
+    static DEBOUNCE_SOURCE: RefCell<Option<glib::SourceId>> = const { RefCell::new(None) };
+}
+
+fn config_inerium_dir() -> std::path::PathBuf {
+    if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME")
+        && !xdg.is_empty()
+    {
+        return std::path::PathBuf::from(xdg).join("inerium");
+    }
+    let home = std::env::var("HOME")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_default();
+    home.join(".config/inerium")
 }
 
 pub use inerium_theme::{
@@ -34,8 +47,7 @@ pub fn update_terminal_palette(terminal: &vte4::Terminal) {
 }
 
 pub fn get_setup_css() -> String {
-    let home = std::env::var("HOME").map(std::path::PathBuf::from).unwrap_or_default();
-    let vars_path = home.join(".config/inerium/theme-vars.css");
+    let vars_path = config_inerium_dir().join("theme-vars.css");
     let is_dark = is_dark_theme();
     let vars = if let Ok(s) = std::fs::read_to_string(&vars_path) {
         if !s.trim().is_empty() {
@@ -59,8 +71,7 @@ pub fn init_theme(provider: &gtk4::CssProvider) {
     });
     apply_theme(provider);
 
-    let home = std::env::var("HOME").map(std::path::PathBuf::from).unwrap_or_default();
-    let cfg_dir = gio::File::for_path(home.join(".config/inerium"));
+    let cfg_dir = gio::File::for_path(config_inerium_dir());
     if let Ok(mon) = cfg_dir.monitor_directory(gio::FileMonitorFlags::WATCH_MOVES, gio::Cancellable::NONE) {
         mon.connect_changed(move |_, file, _, event| {
             if matches!(
@@ -73,7 +84,21 @@ pub fn init_theme(provider: &gtk4::CssProvider) {
             ) && let Some(name) = file.basename() {
                 let s = name.to_string_lossy();
                 if s == "theme-vars.css" || s == "current.json" {
-                    reload_theme();
+                    DEBOUNCE_SOURCE.with(|cell| {
+                        if let Some(id) = cell.borrow_mut().take() {
+                            id.remove();
+                        }
+                        let new_id = glib::timeout_add_local_once(
+                            std::time::Duration::from_millis(120),
+                            || {
+                                DEBOUNCE_SOURCE.with(|c| {
+                                    *c.borrow_mut() = None;
+                                });
+                                reload_theme();
+                            },
+                        );
+                        *cell.borrow_mut() = Some(new_id);
+                    });
                 }
             }
         });

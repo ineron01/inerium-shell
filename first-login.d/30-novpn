@@ -13,7 +13,7 @@ is_ru() {
 }
 
 configured() {
-    compgen -G "$HOME/.local/share/applications/*-direct.desktop" >/dev/null 2>&1
+    compgen -G "${XDG_DATA_HOME:-$HOME/.local/share}/applications/*-direct.desktop" >/dev/null 2>&1
 }
 
 if [[ "${1:-}" == --check ]]; then

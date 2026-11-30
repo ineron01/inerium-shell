@@ -23,6 +23,8 @@ pub fn build_generic_step_card(
     deferred_ids: &Rc<RefCell<HashSet<String>>>,
     render_steps_ref: &RenderStepsCb,
     active_step: &Rc<RefCell<Option<FirstLoginStep>>>,
+    active_pid: &Rc<RefCell<Option<glib::Pid>>>,
+    sync_vte_controls: &Rc<dyn Fn()>,
     terminal: &Terminal,
     vte_box: &Box,
     vte_title: &Label,
@@ -138,6 +140,8 @@ pub fn build_generic_step_card(
     {
         let step_c = step.clone();
         let active_step = active_step.clone();
+        let active_pid = active_pid.clone();
+        let sync_vte_controls = sync_vte_controls.clone();
         let terminal = terminal.clone();
         let vte_box = vte_box.clone();
         let vte_title = vte_title.clone();
@@ -145,7 +149,7 @@ pub fn build_generic_step_card(
         let paths = paths.clone();
         let render_steps_c = render_steps_ref.clone();
 
-        run_btn.connect_clicked(move |_| {
+        run_btn.connect_clicked(move |btn| {
             if active_step.borrow().is_some() {
                 status_cb.warn(tr(
                     lang,
@@ -156,6 +160,8 @@ pub fn build_generic_step_card(
             }
             match step_c.mode {
                 StepMode::Gui => {
+                    btn.set_sensitive(false);
+                    let btn_c = btn.clone();
                     let path = step_c.path.clone();
                     let step_id = step_c.id.clone();
                     let title = step_c.title(lang).to_string();
@@ -177,6 +183,7 @@ pub fn build_generic_step_card(
                         })
                         .await
                         .unwrap_or(false);
+                        btn_c.set_sensitive(true);
                         if ok {
                             let _ = mark_step_done(&state_dir, &step_id);
                             status_cb.ok(&match lang {
@@ -196,16 +203,20 @@ pub fn build_generic_step_card(
                 }
                 StepMode::Terminal => {
                     *active_step.borrow_mut() = Some(step_c.clone());
+                    *active_pid.borrow_mut() = None;
                     vte_title.set_text(&match lang {
                         Lang::En => format!("Running: {}", step_c.title(lang)),
                         Lang::Ru => format!("Выполняется: {}", step_c.title(lang)),
                     });
                     vte_box.set_visible(true);
+                    sync_vte_controls();
                     terminal.reset(true, true);
                     terminal.grab_focus();
 
                     let step_str = step_c.path.to_string_lossy().to_string();
-                    let active_step_err = active_step.clone();
+                    let active_step_spawn = active_step.clone();
+                    let active_pid_spawn = active_pid.clone();
+                    let sync_vte_spawn = sync_vte_controls.clone();
                     let status_cb_err = status_cb.clone();
                     let step_title_err = step_c.title(lang).to_string();
                     let step_path_fallback = step_c.path.clone();
@@ -219,22 +230,32 @@ pub fn build_generic_step_card(
                         || {},
                         -1,
                         gio::Cancellable::NONE,
-                        move |res| {
-                            if let Err(e) = res {
-                                *active_step_err.borrow_mut() = None;
+                        move |res| match res {
+                            Ok(pid) => {
+                                *active_pid_spawn.borrow_mut() = Some(pid);
+                            }
+                            Err(e) => {
+                                *active_step_spawn.borrow_mut() = None;
+                                *active_pid_spawn.borrow_mut() = None;
+                                sync_vte_spawn();
                                 status_cb_err.warn(&match lang {
                                     Lang::En => format!("VTE error ({e}), opening kitty..."),
                                     Lang::Ru => format!("VTE ошибка ({e}), открываю kitty..."),
                                 });
-                                let _ = Command::new("kitty")
-                                    .args([
-                                        "--class",
-                                        "inerium-first-login",
-                                        "--title",
-                                        &step_title_err,
-                                    ])
-                                    .arg(&step_path_fallback)
-                                    .spawn();
+                                std::thread::spawn(move || {
+                                    if let Ok(mut ch) = Command::new("kitty")
+                                        .args([
+                                            "--class",
+                                            "inerium-first-login",
+                                            "--title",
+                                            &step_title_err,
+                                        ])
+                                        .arg(&step_path_fallback)
+                                        .spawn()
+                                    {
+                                        let _ = ch.wait();
+                                    }
+                                });
                             }
                         },
                     );

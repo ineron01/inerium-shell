@@ -171,12 +171,20 @@ pub fn atomic_write(path: &Path, content: &str) -> Result<(), String> {
     let tmp_path = path.with_file_name(tmp_name);
     let mut file = fs::File::create(&tmp_path)
         .map_err(|e| format!("Failed creating {}: {e}", tmp_path.display()))?;
-    file.write_all(content.as_bytes())
-        .map_err(|e| format!("Failed writing {}: {e}", tmp_path.display()))?;
-    file.sync_all()
-        .map_err(|e| format!("Failed syncing {}: {e}", tmp_path.display()))?;
-    fs::rename(&tmp_path, path)
-        .map_err(|e| format!("Failed renaming to {}: {e}", path.display()))
+    if let Err(e) = file.write_all(content.as_bytes()) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!("Failed writing {}: {e}", tmp_path.display()));
+    }
+    if let Err(e) = file.sync_all() {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!("Failed syncing {}: {e}", tmp_path.display()));
+    }
+    drop(file);
+    if let Err(e) = fs::rename(&tmp_path, path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!("Failed renaming to {}: {e}", path.display()));
+    }
+    Ok(())
 }
 
 pub(crate) fn escape_lua_string(s: &str) -> String {
@@ -193,9 +201,62 @@ pub(crate) fn escape_lua_string(s: &str) -> String {
     out
 }
 
+fn strip_lua_comment(line: &str) -> &str {
+    let mut in_quote: Option<char> = None;
+    let mut escaped = false;
+    let bytes = line.as_bytes();
+    let mut idx = 0;
+    for (pos, ch) in line.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if in_quote.is_some() {
+            if ch == '\\' {
+                escaped = true;
+            } else if Some(ch) == in_quote {
+                in_quote = None;
+            }
+            continue;
+        }
+        if ch == '"' || ch == '\'' {
+            in_quote = Some(ch);
+        } else if ch == '-' && bytes.get(pos + 1) == Some(&b'-') {
+            return &line[..pos];
+        }
+        idx = pos + ch.len_utf8();
+    }
+    let _ = idx;
+    line
+}
+
+fn unescape_lua_string(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            match chars.next() {
+                Some('\\') => out.push('\\'),
+                Some('"') => out.push('"'),
+                Some('n') => out.push('\n'),
+                Some('r') => out.push('\r'),
+                Some('t') => out.push('\t'),
+                Some(other) => {
+                    out.push('\\');
+                    out.push(other);
+                }
+                None => out.push('\\'),
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
 pub(crate) fn extract_lua_field(block: &str, key: &str) -> Option<String> {
     for line in block.lines() {
-        let code = line.split("--").next().unwrap_or("").trim();
+        let code = strip_lua_comment(line).trim();
         let Some((lhs, rhs)) = code.split_once('=') else {
             continue;
         };
@@ -205,7 +266,7 @@ pub(crate) fn extract_lua_field(block: &str, key: &str) -> Option<String> {
         }
         let val = rhs.trim().trim_end_matches(',').trim();
         if val.starts_with('"') && val.ends_with('"') && val.len() >= 2 {
-            return Some(val[1..val.len() - 1].replace("\\\"", "\""));
+            return Some(unescape_lua_string(&val[1..val.len() - 1]));
         }
         return Some(val.to_string());
     }
@@ -513,5 +574,77 @@ hl.gesture({
         let generated = generate_inputs_lua_with_gestures(&inputs, &gestures);
         assert!(generated.contains("action    = \"special:custom\""));
         assert!(!generated.contains("action    = \"workspace\""));
+    }
+
+    #[test]
+    fn extract_lua_field_handles_escapes_and_comments_in_strings() {
+        let block = r#"
+    output = "eDP-1 -- primary", -- trailing comment
+    path   = "C:\\Users\\test\nline",
+    note   = "quoted \"val\" -- keep"
+"#;
+        assert_eq!(
+            extract_lua_field(block, "output"),
+            Some("eDP-1 -- primary".to_string())
+        );
+        assert_eq!(
+            extract_lua_field(block, "path"),
+            Some("C:\\Users\\test\nline".to_string())
+        );
+        assert_eq!(
+            extract_lua_field(block, "note"),
+            Some("quoted \"val\" -- keep".to_string())
+        );
+    }
+
+    #[test]
+    fn launcher_bind_ignores_lua_comments() {
+        let content = "-- hl.bind(\"SUPER + X\", hl.dsp.exec_cmd(launchPrefix .. \"rofi -show drun\"))\n\
+                       hl.bind(mainMod .. \" + Space\", hl.dsp.exec_cmd(launchPrefix .. \"rofi -show drun\"))\n";
+        assert_eq!(
+            parse_launcher_bind(content),
+            Some("SUPER + Space".to_string())
+        );
+        let updated = replace_launcher_bind(content, "ALT + Space");
+        assert!(updated.starts_with("-- hl.bind(\"SUPER + X\""));
+        assert!(updated.contains("hl.bind(\"ALT + Space\", hl.dsp.exec_cmd(launchPrefix .. \"rofi -show drun\"))"));
+        assert_eq!(parse_launcher_bind(&updated), Some("ALT + Space".to_string()));
+    }
+
+    #[test]
+    fn merge_for_save_preserves_disconnected_monitor_and_hz_tolerance() {
+        let live = vec![HyprMonitor {
+            name: "eDP-2".to_string(),
+            description: "Panel".to_string(),
+            width: 1920,
+            height: 1080,
+            refresh_rate: 144.03,
+            x: 0,
+            y: 0,
+            scale: 1.0,
+            focused: true,
+            vrr: false,
+            disabled: false,
+            available_modes: vec!["1920x1080@144.00Hz".to_string()],
+        }];
+        let active = merge_monitors(&live, &[]);
+        assert_eq!(active[0].mode, "1920x1080@144.00Hz");
+
+        let saved = vec![
+            active[0].clone(),
+            MonitorConfig {
+                output: "HDMI-A-1".to_string(),
+                mode: "2560x1440@75.00Hz".to_string(),
+                position: "1920x0".to_string(),
+                scale: 1.0,
+                vrr: true,
+            },
+        ];
+        let for_save = merge_for_save(&active, &saved);
+        assert_eq!(for_save.len(), 2);
+        assert_eq!(for_save[1].output, "HDMI-A-1");
+        let lua = generate_monitors_lua(&for_save);
+        let reparsed = parse_monitors_lua(&lua);
+        assert_eq!(reparsed, for_save);
     }
 }

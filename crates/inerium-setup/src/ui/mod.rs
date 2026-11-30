@@ -3,16 +3,19 @@ pub mod integrations;
 pub mod interface;
 
 use std::cell::RefCell;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use gtk4::prelude::*;
 use gtk4::{
     Align, Application, ApplicationWindow, Box, Button, Label, Orientation, Stack,
-    StackTransitionType,
+    StackTransitionType, glib,
 };
 
 use crate::i18n::{Lang, tr};
-use crate::model::{SetupPaths, StepStatus, apply_system_language, mark_setup_done};
+use crate::model::{
+    FirstLoginStep, SetupPaths, StepStatus, apply_system_language, list_executable_steps,
+    mark_setup_done,
+};
 use crate::system::evaluate_steps;
 
 #[derive(Clone)]
@@ -74,12 +77,16 @@ pub fn build_main_window(
     let initial_tab = Rc::new(RefCell::new(tab_name.to_string()));
 
     let rebuild: RebuildCb = Rc::new(RefCell::new(None));
+    let rebuild_weak: RebuildWeakCb = Rc::downgrade(&rebuild);
+    let win_weak = win.downgrade();
     let rebuild_fn: RebuildFn = {
-        let win = win.clone();
         let paths = paths.clone();
         let active_tab = initial_tab.clone();
-        let rebuild_ref = rebuild.clone();
+        let rebuild_ref = rebuild_weak;
         Rc::new(move |new_lang: Lang, init_status: InitialStatus| {
+            let Some(win) = win_weak.upgrade() else {
+                return;
+            };
             win.set_title(Some(tr(new_lang, "Inerium Setup", "Настройка Inerium")));
             let (shell, status_cb) = build_shell(
                 &win,
@@ -102,12 +109,18 @@ pub fn build_main_window(
     *rebuild.borrow_mut() = Some(rebuild_fn.clone());
     rebuild_fn(lang, None);
 
+    let rebuild_cleanup = rebuild;
+    win.connect_destroy(move |_| {
+        *rebuild_cleanup.borrow_mut() = None;
+    });
+
     win
 }
 
 type InitialStatus = Option<Result<Option<String>, String>>;
 type RebuildFn = Rc<dyn Fn(Lang, InitialStatus)>;
 type RebuildCb = Rc<RefCell<Option<RebuildFn>>>;
+type RebuildWeakCb = Weak<RefCell<Option<RebuildFn>>>;
 
 fn build_shell(
     win: &ApplicationWindow,
@@ -115,7 +128,7 @@ fn build_shell(
     autostart_mode: bool,
     active_tab: Rc<RefCell<String>>,
     lang: Lang,
-    rebuild_ref: RebuildCb,
+    rebuild_ref: RebuildWeakCb,
 ) -> (Box, StatusCallback) {
     let shell = Box::new(Orientation::Vertical, 12);
     shell.add_css_class("setup-shell");
@@ -162,11 +175,6 @@ fn build_shell(
     update_btn.add_css_class("update-btn");
     update_btn.set_valign(Align::Center);
     update_btn.set_visible(false);
-    update_btn.connect_clicked(|_| {
-        let _ = std::process::Command::new("inerium")
-            .arg("update")
-            .spawn();
-    });
     header.append(&update_btn);
 
     // Initial check from fast cache, or schedule background check
@@ -209,10 +217,14 @@ fn build_shell(
         b.add_css_class("setup-tab-btn");
     }
 
-    let initial_steps = evaluate_steps(paths);
+    let initial_steps = list_executable_steps(&paths.first_login_steps_dir());
     let initial_pending = initial_steps
         .iter()
-        .filter(|s| s.status == StepStatus::Pending)
+        .filter(|s| {
+            let is_optional =
+                s.id.contains("gdrive") || s.id.contains("rclone") || s.id.contains("novpn");
+            s.status == StepStatus::Pending && !is_optional
+        })
         .count();
     let has_steps = !initial_steps.is_empty();
 
@@ -249,6 +261,28 @@ fn build_shell(
 
     let status_cb = StatusCallback::new(status_lbl);
 
+    {
+        let status_cb_upd = status_cb.clone();
+        update_btn.connect_clicked(move |_| {
+            match std::process::Command::new("kitty")
+                .args(["--title", "Inerium Update", "-e", "inerium", "update"])
+                .spawn()
+            {
+                Ok(mut child) => {
+                    std::thread::spawn(move || {
+                        let _ = child.wait();
+                    });
+                }
+                Err(e) => {
+                    status_cb_upd.error(&match lang {
+                        Lang::En => format!("Failed to launch kitty for update: {e}"),
+                        Lang::Ru => format!("Не удалось запустить kitty для обновления: {e}"),
+                    });
+                }
+            }
+        });
+    }
+
     // Content Stack
     let stack = Stack::builder()
         .transition_type(StackTransitionType::Crossfade)
@@ -258,23 +292,39 @@ fn build_shell(
         .build();
 
     let (displays_page, save_displays) = displays::build_displays_tab(win.clone(), paths.clone(), status_cb.clone(), lang);
-    let (interface_page, save_interface) = interface::build_interface_tab(paths.clone(), status_cb.clone(), lang);
+    let (interface_page, save_interface) = interface::build_interface_tab(win.clone(), paths.clone(), status_cb.clone(), lang);
+
+    let active_vte_step: Rc<RefCell<Option<FirstLoginStep>>> = Rc::new(RefCell::new(None));
 
     for (btn, target_lang) in [(btn_en, Lang::En), (btn_ru, Lang::Ru)] {
         let rebuild_ref = rebuild_ref.clone();
         let paths_l = paths.clone();
+        let active_vte_c = active_vte_step.clone();
+        let status_cb_l = status_cb.clone();
         btn.connect_clicked(move |_| {
-            if target_lang != lang
-                && let Some(ref f) = *rebuild_ref.borrow()
+            if target_lang == lang {
+                return;
+            }
+            if active_vte_c.borrow().is_some() {
+                status_cb_l.warn(tr(
+                    lang,
+                    "Stop or finish the running terminal step before switching language",
+                    "Остановите или завершите шаг в терминале перед сменой языка",
+                ));
+                return;
+            }
+            if let Some(rc_cb) = rebuild_ref.upgrade()
+                && let Some(ref f) = *rc_cb.borrow()
             {
                 let res = apply_system_language(&paths_l, target_lang);
                 f(target_lang, Some(res));
             }
         });
     }
-    let integrations_page = integrations::build_integrations_tab(
+    let (integrations_page, update_steps_cb) = integrations::build_integrations_tab(
         paths.clone(),
         initial_steps,
+        active_vte_step.clone(),
         status_cb.clone(),
         lang,
         {
@@ -285,6 +335,20 @@ fn build_shell(
             }
         },
     );
+
+    // Evaluate first-login step statuses asynchronously without blocking UI startup
+    if has_steps {
+        let paths_bg = paths.clone();
+        let tab_int_btn_c = tab_int_btn.clone();
+        let update_steps_c = update_steps_cb.clone();
+        glib::MainContext::default().spawn_local(async move {
+            let evaluated = gio::spawn_blocking(move || evaluate_steps(&paths_bg))
+                .await
+                .unwrap_or_default();
+            tab_int_btn_c.set_visible(!evaluated.is_empty());
+            update_steps_c(evaluated);
+        });
+    }
 
     stack.add_named(&displays_page, Some("displays"));
     stack.add_named(&interface_page, Some("interface"));
@@ -380,8 +444,13 @@ fn build_shell(
                 status_cb.error(&e);
                 return;
             }
-            let _ = apply_system_language(&paths_c, lang);
-            let _ = mark_setup_done(&paths_c);
+            if !paths_c.locale_conf_path().exists() {
+                let _ = apply_system_language(&paths_c, lang);
+            }
+            if let Err(e) = mark_setup_done(&paths_c) {
+                status_cb.error(&e);
+                return;
+            }
             win_c.close();
         });
         footer.append(&finish_btn);

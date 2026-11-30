@@ -6,8 +6,8 @@ use crate::model::{
     FirstLoginStep, HyprMonitor, IdleConfig, InputOverrides, MonitorConfig, SetupPaths, StepStatus,
     atomic_write, extract_gestures_lua, generate_hypridle_conf, generate_hypridle_dropin,
     generate_inputs_lua, generate_inputs_lua_with_gestures, generate_monitors_lua,
-    list_executable_steps, mark_step_done, parse_hypr_monitors_json, replace_launcher_bind,
-    step_done_marker,
+    list_executable_steps, mark_step_done, merge_for_save, parse_hypr_monitors_json,
+    parse_monitors_lua, replace_launcher_bind, step_done_marker,
 };
 
 pub fn query_hypr_monitors() -> Result<Vec<HyprMonitor>, String> {
@@ -39,8 +39,73 @@ pub fn hyprctl_reload() -> Result<(), String> {
     Ok(())
 }
 
-pub fn query_live_inputs() -> InputOverrides {
+pub fn parse_live_inputs_json(text: &str) -> InputOverrides {
     let mut cfg = InputOverrides::default();
+    let get_bool_or_int = |val: &serde_json::Value| -> Option<bool> {
+        val.get("bool")
+            .and_then(|v| v.as_bool())
+            .or_else(|| val.get("int").and_then(|v| v.as_i64()).map(|n| n != 0))
+    };
+
+    let stream = serde_json::Deserializer::from_str(text).into_iter::<serde_json::Value>();
+    for item in stream.flatten() {
+        let Some(opt) = item.get("option").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        match opt {
+            "input:kb_layout" => {
+                if let Some(s) = item.get("str").and_then(|v| v.as_str())
+                    && !s.trim().is_empty()
+                {
+                    cfg.kb_layout = s.trim().to_string();
+                }
+            }
+            "input:kb_options" => {
+                if let Some(s) = item.get("str").and_then(|v| v.as_str())
+                    && !s.trim().is_empty()
+                {
+                    cfg.kb_options = s.trim().to_string();
+                }
+            }
+            "input:sensitivity" => {
+                if let Some(f) = item.get("float").and_then(|v| v.as_f64()) {
+                    cfg.sensitivity = f.clamp(-1.0, 1.0);
+                }
+            }
+            "input:accel_profile" => {
+                if let Some(s) = item.get("str").and_then(|v| v.as_str())
+                    && !s.trim().is_empty()
+                {
+                    cfg.accel_profile = s.trim().to_string();
+                }
+            }
+            "input:scroll_factor" => {
+                if let Some(f) = item.get("float").and_then(|v| v.as_f64()) {
+                    cfg.scroll_factor = f.clamp(0.1, 5.0);
+                }
+            }
+            "input:touchpad:natural_scroll" => {
+                if let Some(b) = get_bool_or_int(&item) {
+                    cfg.natural_scroll = b;
+                }
+            }
+            "input:touchpad:tap_to_click" | "input:touchpad:tap-to-click" => {
+                if let Some(b) = get_bool_or_int(&item) {
+                    cfg.tap_to_click = b;
+                }
+            }
+            "input:touchpad:disable_while_typing" => {
+                if let Some(b) = get_bool_or_int(&item) {
+                    cfg.disable_while_typing = b;
+                }
+            }
+            _ => {}
+        }
+    }
+    cfg
+}
+
+pub fn query_live_inputs() -> InputOverrides {
     let batch_cmd = "getoption input:kb_layout; \
                      getoption input:kb_options; \
                      getoption input:sensitivity; \
@@ -53,73 +118,13 @@ pub fn query_live_inputs() -> InputOverrides {
         .args(["-j", "--batch", batch_cmd])
         .output()
     else {
-        return cfg;
+        return InputOverrides::default();
     };
     if !output.status.success() {
-        return cfg;
+        return InputOverrides::default();
     }
     let text = String::from_utf8_lossy(&output.stdout);
-    for line in text.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        if let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) {
-            let Some(opt) = val.get("option").and_then(|v| v.as_str()) else {
-                continue;
-            };
-            match opt {
-                "input:kb_layout" => {
-                    if let Some(s) = val.get("str").and_then(|v| v.as_str())
-                        && !s.trim().is_empty()
-                    {
-                        cfg.kb_layout = s.trim().to_string();
-                    }
-                }
-                "input:kb_options" => {
-                    if let Some(s) = val.get("str").and_then(|v| v.as_str())
-                        && !s.trim().is_empty()
-                    {
-                        cfg.kb_options = s.trim().to_string();
-                    }
-                }
-                "input:sensitivity" => {
-                    if let Some(f) = val.get("float").and_then(|v| v.as_f64()) {
-                        cfg.sensitivity = f.clamp(-1.0, 1.0);
-                    }
-                }
-                "input:accel_profile" => {
-                    if let Some(s) = val.get("str").and_then(|v| v.as_str())
-                        && !s.trim().is_empty()
-                    {
-                        cfg.accel_profile = s.trim().to_string();
-                    }
-                }
-                "input:scroll_factor" => {
-                    if let Some(f) = val.get("float").and_then(|v| v.as_f64()) {
-                        cfg.scroll_factor = f.clamp(0.1, 5.0);
-                    }
-                }
-                "input:touchpad:natural_scroll" => {
-                    if let Some(b) = val.get("bool").and_then(|v| v.as_bool()) {
-                        cfg.natural_scroll = b;
-                    }
-                }
-                "input:touchpad:tap_to_click" | "input:touchpad:tap-to-click" => {
-                    if let Some(b) = val.get("bool").and_then(|v| v.as_bool()) {
-                        cfg.tap_to_click = b;
-                    }
-                }
-                "input:touchpad:disable_while_typing" => {
-                    if let Some(b) = val.get("bool").and_then(|v| v.as_bool()) {
-                        cfg.disable_while_typing = b;
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-    cfg
+    parse_live_inputs_json(&text)
 }
 
 pub fn validate_lua_syntax(content: &str) -> Result<(), String> {
@@ -194,7 +199,12 @@ pub fn save_and_reload_monitors(
         )
         .to_string());
     }
-    let lua = generate_monitors_lua(monitors);
+    let saved = fs::read_to_string(paths.monitors_lua_path())
+        .or_else(|_| fs::read_to_string(paths.monitors_local_path()))
+        .map(|s| parse_monitors_lua(&s))
+        .unwrap_or_default();
+    let merged = merge_for_save(monitors, &saved);
+    let lua = generate_monitors_lua(&merged);
     validate_lua_syntax(&lua)?;
     atomic_write(&paths.monitors_lua_path(), &lua)?;
 
@@ -310,7 +320,7 @@ pub fn apply_hypridle(paths: &SetupPaths, cfg: &IdleConfig) -> Result<(), String
             let _ = fs::remove_file(&dropin_path);
         }
         let _ = run_systemctl_user(&["daemon-reload"]);
-        let _ = run_systemctl_user(&["disable", "--now", "hypridle.service"]);
+        run_systemctl_user(&["disable", "--now", "hypridle.service"])?;
     }
     Ok(())
 }
@@ -327,15 +337,17 @@ pub fn reset_interface_overrides(paths: &SetupPaths) -> Result<(), String> {
         }
     }
 
-    // Reset input.lua to defaults if present
+    // Reset input.lua to defaults
     let in_lua = generate_inputs_lua(&InputOverrides::default());
-    let _ = atomic_write(&paths.input_lua_path(), &in_lua);
+    validate_lua_syntax(&in_lua)?;
+    atomic_write(&paths.input_lua_path(), &in_lua)?;
 
     // Reset launcher in keybinds.lua to SUPER + Space
     let kb_path = paths.keybinds_lua_path();
     if let Ok(content) = fs::read_to_string(&kb_path) {
         let reset_kb = replace_launcher_bind(&content, "SUPER + Space");
-        let _ = atomic_write(&kb_path, &reset_kb);
+        validate_lua_syntax(&reset_kb)?;
+        atomic_write(&kb_path, &reset_kb)?;
     }
 
     let _ = run_systemctl_user(&["daemon-reload"]);
@@ -345,14 +357,35 @@ pub fn reset_interface_overrides(paths: &SetupPaths) -> Result<(), String> {
 }
 
 pub fn run_step_check(step_path: &Path) -> bool {
-    Command::new(step_path)
+    let Ok(mut child) = Command::new(step_path)
         .arg("--check")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
+        .spawn()
+    else {
+        return false;
+    };
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.success(),
+            Ok(None) => {
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return false;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return false;
+            }
+        }
+    }
 }
 
 pub fn evaluate_steps(paths: &SetupPaths) -> Vec<FirstLoginStep> {
@@ -414,5 +447,28 @@ mod tests {
         assert_eq!(should_open_autostart(&paths), (false, false));
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn parse_live_inputs_streaming_bool_and_int_fallback() {
+        let json_stream = r#"
+{"option":"input:kb_layout","str":"us,ru"}
+{"option":"input:kb_options","str":"grp:win_space_toggle"}
+{"option":"input:sensitivity","float":-0.25}
+{"option":"input:accel_profile","str":"adaptive"}
+{"option":"input:scroll_factor","float":1.5}
+{"option":"input:touchpad:natural_scroll","bool":true}
+{"option":"input:touchpad:tap_to_click","int":0}
+{"option":"input:touchpad:disable_while_typing","int":1}
+"#;
+        let parsed = parse_live_inputs_json(json_stream);
+        assert_eq!(parsed.kb_layout, "us,ru");
+        assert_eq!(parsed.kb_options, "grp:win_space_toggle");
+        assert!((parsed.sensitivity - (-0.25)).abs() < 1e-6);
+        assert_eq!(parsed.accel_profile, "adaptive");
+        assert!((parsed.scroll_factor - 1.5).abs() < 1e-6);
+        assert!(parsed.natural_scroll);
+        assert!(!parsed.tap_to_click);
+        assert!(parsed.disable_while_typing);
     }
 }

@@ -85,7 +85,11 @@ pub fn build_input_overrides_card(
         open_binds_btn.connect_clicked(move |_| {
             let p = paths_clone.keybinds_lua_path();
             if p.exists() {
-                let _ = std::process::Command::new("xdg-open").arg(&p).spawn();
+                std::thread::spawn(move || {
+                    if let Ok(mut child) = std::process::Command::new("xdg-open").arg(&p).spawn() {
+                        let _ = child.wait();
+                    }
+                });
             }
         });
     }
@@ -106,6 +110,7 @@ pub fn build_input_overrides_card(
                 .and_then(|s| parse_launcher_bind(&s))
         });
     let saved_idle = std::fs::read_to_string(paths.hypridle_local_conf_path())
+        .or_else(|_| std::fs::read_to_string(paths.hypr_dir().join("hypridle.conf")))
         .map(|s| parse_hypridle_conf(&s))
         .unwrap_or_default();
 
@@ -574,7 +579,16 @@ pub fn build_input_overrides_card(
                         .get(l_idx)
                         .map(|(v, _, _)| v.to_string())
                 } else {
-                    None
+                    let current_bind = std::fs::read_to_string(paths.keybinds_lua_path())
+                        .ok()
+                        .and_then(|s| parse_launcher_bind(&s));
+                    if let Some(cur) = current_bind
+                        && LAUNCHER_BIND_OPTIONS.iter().any(|(v, _, _)| *v == cur)
+                    {
+                        Some("SUPER + Space".to_string())
+                    } else {
+                        None
+                    }
                 };
 
                 let input_cfg = InputOverrides {
@@ -649,17 +663,24 @@ pub fn build_input_overrides_card(
                     .unwrap_or(1);
                 idle_dd.set_selected(def_idle_idx as u32);
                 idle_dirty.set(false);
+                let mut bat_err = None;
                 if let Some(ref sw_bat) = sw_bat_limit {
-                    sw_bat.set_active(true);
-                    let _ = set_battery_charge_threshold(80);
+                    match set_battery_charge_threshold(80) {
+                        Ok(()) => sw_bat.set_active(true),
+                        Err(e) => bat_err = Some(e),
+                    }
                 }
                 inputs_dirty_reset.set(false);
                 bat_dirty_reset.set(false);
-                status_cb.ok(tr(
-                    lang,
-                    "Local overrides reset to base config",
-                    "Локальные overrides сброшены на базовый конфиг",
-                ));
+                if let Some(e) = bat_err {
+                    status_cb.warn(&e);
+                } else {
+                    status_cb.ok(tr(
+                        lang,
+                        "Local overrides reset to base config",
+                        "Локальные overrides сброшены на базовый конфиг",
+                    ));
+                }
             }
             Err(e) => status_cb.error(&e),
         });

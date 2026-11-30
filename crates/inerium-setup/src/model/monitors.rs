@@ -219,6 +219,23 @@ pub fn parse_monitors_lua(content: &str) -> Vec<MonitorConfig> {
     result
 }
 
+pub fn is_valid_monitor_position(pos: &str) -> bool {
+    let trimmed = pos.trim();
+    if trimmed == "auto" {
+        return true;
+    }
+    if let Some(rest) = trimmed.strip_prefix("auto-") {
+        return !rest.is_empty()
+            && rest
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-');
+    }
+    if let Some((x, y)) = trimmed.split_once('x') {
+        return x.parse::<i32>().is_ok() && y.parse::<i32>().is_ok();
+    }
+    false
+}
+
 pub fn merge_monitors(live: &[HyprMonitor], saved: &[MonitorConfig]) -> Vec<MonitorConfig> {
     live.iter()
         .filter(|m| !m.disabled)
@@ -227,12 +244,18 @@ pub fn merge_monitors(live: &[HyprMonitor], saved: &[MonitorConfig]) -> Vec<Moni
                 s.clone()
             } else {
                 let current_mode = if m.width > 0 && m.height > 0 && m.refresh_rate > 1.0 {
-                    let candidate = format!("{}x{}@{:.2}Hz", m.width, m.height, m.refresh_rate);
-                    if m.available_modes.contains(&candidate) {
-                        candidate
-                    } else {
-                        "preferred".to_string()
-                    }
+                    let prefix = format!("{}x{}@", m.width, m.height);
+                    m.available_modes
+                        .iter()
+                        .filter_map(|mode| {
+                            let hz_str = mode.strip_prefix(&prefix)?.trim_end_matches("Hz");
+                            let hz = hz_str.parse::<f64>().ok()?;
+                            let diff = (hz - m.refresh_rate).abs();
+                            (diff <= 0.05).then_some((diff, mode))
+                        })
+                        .min_by(|a, b| a.0.total_cmp(&b.0))
+                        .map(|(_, mode)| mode.clone())
+                        .unwrap_or_else(|| "preferred".to_string())
                 } else {
                     "preferred".to_string()
                 };
@@ -246,4 +269,16 @@ pub fn merge_monitors(live: &[HyprMonitor], saved: &[MonitorConfig]) -> Vec<Moni
             }
         })
         .collect()
+}
+
+/// Preserves saved configurations for temporarily disconnected/disabled monitors
+/// when writing `monitors.lua`.
+pub fn merge_for_save(active: &[MonitorConfig], saved: &[MonitorConfig]) -> Vec<MonitorConfig> {
+    let mut merged = active.to_vec();
+    for s in saved {
+        if !s.output.trim().is_empty() && !merged.iter().any(|a| a.output == s.output) {
+            merged.push(s.clone());
+        }
+    }
+    merged
 }

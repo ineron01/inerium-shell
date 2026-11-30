@@ -148,6 +148,9 @@ pub fn parse_inputs_lua(content: &str) -> InputOverrides {
 
 pub fn parse_launcher_bind(content: &str) -> Option<String> {
     for line in content.lines() {
+        if line.trim_start().starts_with("--") {
+            continue;
+        }
         if line.contains("rofi -show drun") && line.contains("hl.bind(") {
             let start = line.find("hl.bind(")?;
             let rem = &line[start + 8..];
@@ -171,21 +174,31 @@ pub fn parse_launcher_bind(content: &str) -> Option<String> {
 pub fn replace_launcher_bind(content: &str, new_key: &str) -> String {
     let mut lines = Vec::new();
     let mut replaced = false;
+    let escaped_key = escape_lua_string(new_key);
     for line in content.lines() {
-        if line.contains("rofi -show drun") && line.contains("hl.bind(") && !replaced {
+        if !line.trim_start().starts_with("--")
+            && line.contains("rofi -show drun")
+            && line.contains("hl.bind(")
+            && !replaced
+        {
             let bind_str = if new_key == "SUPER + Space" {
                 "hl.bind(mainMod .. \" + Space\", hl.dsp.exec_cmd(launchPrefix .. \"rofi -show drun\"))"
+                    .to_string()
             } else {
-                &format!("hl.bind(\"{new_key}\", hl.dsp.exec_cmd(launchPrefix .. \"rofi -show drun\"))")
+                format!(
+                    "hl.bind(\"{escaped_key}\", hl.dsp.exec_cmd(launchPrefix .. \"rofi -show drun\"))"
+                )
             };
-            lines.push(bind_str.to_string());
+            lines.push(bind_str);
             replaced = true;
         } else {
             lines.push(line.to_string());
         }
     }
     if !replaced {
-        lines.push(format!("hl.bind(\"{new_key}\", hl.dsp.exec_cmd(launchPrefix .. \"rofi -show drun\"))"));
+        lines.push(format!(
+            "hl.bind(\"{escaped_key}\", hl.dsp.exec_cmd(launchPrefix .. \"rofi -show drun\"))"
+        ));
     }
     lines.join("\n") + "\n"
 }
@@ -347,8 +360,10 @@ pub fn parse_hypridle_conf(content: &str) -> IdleConfig {
 }
 
 pub fn generate_hypridle_dropin(conf_path: &Path) -> String {
-    format!(
-        "[Service]\nExecStart=\nExecStart=/usr/bin/hypridle -c {}\n",
-        conf_path.display()
-    )
+    let escaped = conf_path
+        .display()
+        .to_string()
+        .replace('%', "%%")
+        .replace('"', "\\\"");
+    format!("[Service]\nExecStart=\nExecStart=/usr/bin/hypridle -c \"{escaped}\"\n")
 }

@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gtk4::prelude::*;
@@ -36,6 +36,14 @@ pub fn build_theme_card(status_cb: &StatusCallback, lang: Lang) -> Box {
     let selected_theme_name = Rc::new(RefCell::new(String::new()));
     let watch_child: Rc<RefCell<Option<std::process::Child>>> =
         Rc::new(RefCell::new(None));
+    let watch_poll_id: Rc<RefCell<Option<glib::SourceId>>> = Rc::new(RefCell::new(None));
+    let is_applying = Rc::new(Cell::new(false));
+
+    let watch_toggle_btn = gtk4::ToggleButton::builder()
+        .label(tr(lang, "󰈈 Live Watch", "󰈈 Авто-просмотр"))
+        .tooltip_text(tr(lang, "Hot-reload theme on every Ctrl+S save", "Автоматически применять тему при сохранении файла (Ctrl+S)"))
+        .build();
+    watch_toggle_btn.add_css_class("flat-btn");
 
     let themes_flow = gtk4::FlowBox::new();
     themes_flow.set_valign(gtk4::Align::Start);
@@ -45,7 +53,98 @@ pub fn build_theme_card(status_cb: &StatusCallback, lang: Lang) -> Box {
     themes_flow.set_row_spacing(8);
     themes_flow.set_column_spacing(8);
 
-    populate_setup_themes(&themes_flow, &selected_theme, &selected_theme_name, status_cb, lang);
+    let restart_watch: Rc<dyn Fn(&str)> = {
+        let watch_child = watch_child.clone();
+        let watch_poll_id = watch_poll_id.clone();
+        let watch_toggle_btn = watch_toggle_btn.clone();
+        let status_cb = status_cb.clone();
+        Rc::new(move |theme_id: &str| {
+            if let Some(id) = watch_poll_id.borrow_mut().take() {
+                id.remove();
+            }
+            if let Some(mut child) = watch_child.borrow_mut().take() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            let id = if theme_id.is_empty() { "current" } else { theme_id };
+            match std::process::Command::new("inerium-theme")
+                .arg("watch")
+                .arg(id)
+                .spawn()
+            {
+                Ok(child) => {
+                    watch_child.replace(Some(child));
+                    let watch_child_poll = watch_child.clone();
+                    let watch_poll_id_c = watch_poll_id.clone();
+                    let btn_weak = watch_toggle_btn.downgrade();
+                    let status_poll = status_cb.clone();
+                    let sid = glib::timeout_add_local(
+                        std::time::Duration::from_millis(500),
+                        move || {
+                            let exited = {
+                                let mut guard = watch_child_poll.borrow_mut();
+                                if let Some(ref mut ch) = *guard {
+                                    match ch.try_wait() {
+                                        Ok(Some(st)) => {
+                                            *guard = None;
+                                            Some(Ok(st))
+                                        }
+                                        Ok(None) => None,
+                                        Err(e) => {
+                                            *guard = None;
+                                            Some(Err(e))
+                                        }
+                                    }
+                                } else {
+                                    *watch_poll_id_c.borrow_mut() = None;
+                                    return glib::ControlFlow::Break;
+                                }
+                            };
+                            if let Some(res) = exited {
+                                *watch_poll_id_c.borrow_mut() = None;
+                                if let Some(b) = btn_weak.upgrade()
+                                    && b.is_active()
+                                {
+                                    b.set_active(false);
+                                }
+                                let msg = match res {
+                                    Ok(st) => match lang {
+                                        Lang::En => format!("Live watch exited ({st})"),
+                                        Lang::Ru => format!("Live-просмотр завершился ({st})"),
+                                    },
+                                    Err(e) => format!("Watch error: {e}"),
+                                };
+                                status_poll.warn(&msg);
+                                glib::ControlFlow::Break
+                            } else {
+                                glib::ControlFlow::Continue
+                            }
+                        },
+                    );
+                    *watch_poll_id.borrow_mut() = Some(sid);
+                    status_cb.ok(&match lang {
+                        Lang::En => format!("Live watch started for '{id}'"),
+                        Lang::Ru => format!("Live-просмотр запущен для '{id}'"),
+                    });
+                }
+                Err(e) => {
+                    watch_toggle_btn.set_active(false);
+                    status_cb.warn(&format!("Watch error: {e}"));
+                }
+            }
+        })
+    };
+
+    populate_setup_themes(
+        &themes_flow,
+        &selected_theme,
+        &selected_theme_name,
+        &is_applying,
+        &watch_toggle_btn,
+        &restart_watch,
+        status_cb,
+        lang,
+    );
 
     let new_theme_btn = Button::builder()
         .label(tr(lang, "󰐕 New", "󰐕 Новая"))
@@ -56,44 +155,74 @@ pub fn build_theme_card(status_cb: &StatusCallback, lang: Lang) -> Box {
         let flow_c = themes_flow.clone();
         let sel_id_c = selected_theme.clone();
         let sel_name_c = selected_theme_name.clone();
+        let is_applying_c = is_applying.clone();
+        let watch_btn_c = watch_toggle_btn.clone();
+        let restart_watch_c = restart_watch.clone();
         let status_c = status_cb.clone();
-        new_theme_btn.connect_clicked(move |_| {
-            let home = inerium_hw::sysfs::home_dir();
-            let themes_dir = home.join(".config/inerium/themes");
-            let _ = std::fs::create_dir_all(&themes_dir);
-
-            let mut id = "my-theme".to_string();
-            let mut counter = 2;
-            while themes_dir.join(format!("{}.toml", id)).exists() {
-                id = format!("my-theme-{}", counter);
-                counter += 1;
-            }
-
+        new_theme_btn.connect_clicked(move |btn| {
+            btn.set_sensitive(false);
+            let btn_c = btn.clone();
             let status_local = status_c.clone();
             let flow_local = flow_c.clone();
             let sel_id_local = sel_id_c.clone();
             let sel_name_local = sel_name_c.clone();
-            let id_clone = id.clone();
+            let is_applying_local = is_applying_c.clone();
+            let watch_btn_local = watch_btn_c.clone();
+            let restart_watch_local = restart_watch_c.clone();
 
-            let out = std::process::Command::new("inerium-theme")
-                .arg("new")
-                .arg(&id_clone)
-                .output();
+            glib::MainContext::default().spawn_local(async move {
+                let res = gio::spawn_blocking(move || {
+                    let home = inerium_hw::sysfs::home_dir();
+                    let themes_dir = home.join(".config/inerium/themes");
+                    let _ = std::fs::create_dir_all(&themes_dir);
 
-            if let Ok(out) = out && out.status.success() {
-                let file_path = themes_dir.join(format!("{}.toml", id_clone));
-                let _ = std::process::Command::new("xdg-open").arg(&file_path).spawn();
-                populate_setup_themes(&flow_local, &sel_id_local, &sel_name_local, &status_local, lang);
-                status_local.ok(&match lang {
-                    Lang::En => format!("Theme '{}' created and opened in editor", id_clone),
-                    Lang::Ru => format!("Тема '{}' создана и открыта в редакторе", id_clone),
-                });
-            } else {
-                status_local.warn(&match lang {
-                    Lang::En => "Failed to create theme".to_string(),
-                    Lang::Ru => "Не удалось создать тему".to_string(),
-                });
-            }
+                    let mut id = "my-theme".to_string();
+                    let mut counter = 2;
+                    while themes_dir.join(format!("{id}.toml")).exists() {
+                        id = format!("my-theme-{counter}");
+                        counter += 1;
+                    }
+
+                    let out = std::process::Command::new("inerium-theme")
+                        .arg("new")
+                        .arg(&id)
+                        .output();
+                    (id, themes_dir, out)
+                })
+                .await;
+
+                btn_c.set_sensitive(true);
+                if let Ok((id_clone, themes_dir, Ok(out))) = res
+                    && out.status.success()
+                {
+                    let file_path = themes_dir.join(format!("{id_clone}.toml"));
+                    std::thread::spawn(move || {
+                        if let Ok(mut ch) = std::process::Command::new("xdg-open").arg(&file_path).spawn() {
+                            let _ = ch.wait();
+                        }
+                    });
+                    populate_setup_themes(
+                        &flow_local,
+                        &sel_id_local,
+                        &sel_name_local,
+                        &is_applying_local,
+                        &watch_btn_local,
+                        &restart_watch_local,
+                        &status_local,
+                        lang,
+                    );
+                    status_local.ok(&match lang {
+                        Lang::En => format!("Theme '{id_clone}' created and opened in editor"),
+                        Lang::Ru => format!("Тема '{id_clone}' создана и открыта в редакторе"),
+                    });
+                } else {
+                    status_local.warn(tr(
+                        lang,
+                        "Failed to create theme",
+                        "Не удалось создать тему",
+                    ));
+                }
+            });
         });
     }
 
@@ -111,12 +240,12 @@ pub fn build_theme_card(status_cb: &StatusCallback, lang: Lang) -> Box {
                 return;
             }
             let home = inerium_hw::sysfs::home_dir();
-            let user_path = home.join(format!(".config/inerium/themes/{}.toml", id));
+            let user_path = home.join(format!(".config/inerium/themes/{id}.toml"));
             let final_path = if user_path.exists() {
                 user_path
             } else {
-                let extra_path = home.join(format!(".local/share/inerium/themes/extra/{}.toml", id));
-                let sys_path = std::path::PathBuf::from(format!("/usr/share/inerium/themes/{}.toml", id));
+                let extra_path = home.join(format!(".local/share/inerium/themes/extra/{id}.toml"));
+                let sys_path = std::path::PathBuf::from(format!("/usr/share/inerium/themes/{id}.toml"));
                 if extra_path.exists() {
                     let _ = std::fs::create_dir_all(home.join(".config/inerium/themes"));
                     let _ = std::fs::copy(&extra_path, &user_path);
@@ -130,7 +259,20 @@ pub fn build_theme_card(status_cb: &StatusCallback, lang: Lang) -> Box {
                 }
             };
 
-            let _ = std::process::Command::new("xdg-open").arg(&final_path).spawn();
+            if !final_path.exists() {
+                status_c.error(&match lang {
+                    Lang::En => format!("Theme file not found: {}", final_path.display()),
+                    Lang::Ru => format!("Файл темы не найден: {}", final_path.display()),
+                });
+                return;
+            }
+
+            let open_path = final_path.clone();
+            std::thread::spawn(move || {
+                if let Ok(mut ch) = std::process::Command::new("xdg-open").arg(&open_path).spawn() {
+                    let _ = ch.wait();
+                }
+            });
             status_c.ok(&match lang {
                 Lang::En => format!("Opened '{}' in editor", final_path.display()),
                 Lang::Ru => format!("Открыт файл '{}'", final_path.display()),
@@ -138,45 +280,25 @@ pub fn build_theme_card(status_cb: &StatusCallback, lang: Lang) -> Box {
         });
     }
 
-    let watch_toggle_btn = gtk4::ToggleButton::builder()
-        .label(tr(lang, "󰈈 Live Watch", "󰈈 Авто-просмотр"))
-        .tooltip_text(tr(lang, "Hot-reload theme on every Ctrl+S save", "Автоматически применять тему при сохранении файла (Ctrl+S)"))
-        .build();
-    watch_toggle_btn.add_css_class("flat-btn");
     {
         let watch_child_c = watch_child.clone();
+        let watch_poll_id_c = watch_poll_id.clone();
         let sel_theme_c = selected_theme.clone();
         let status_cb_c = status_cb.clone();
+        let restart_watch_c = restart_watch.clone();
         watch_toggle_btn.connect_toggled(move |btn| {
             if btn.is_active() {
                 let cur_id = sel_theme_c.borrow().clone();
-                let id = if cur_id.is_empty() { "current".to_string() } else { cur_id };
-                match std::process::Command::new("inerium-theme")
-                    .arg("watch")
-                    .arg(&id)
-                    .spawn()
-                {
-                    Ok(child) => {
-                        watch_child_c.replace(Some(child));
-                        status_cb_c.ok(&match lang {
-                            Lang::En => format!("Live watch started for '{}'", id),
-                            Lang::Ru => format!("Live-просмотр запущен для '{}'", id),
-                        });
-                    }
-                    Err(e) => {
-                        btn.set_active(false);
-                        status_cb_c.warn(&format!("Watch error: {}", e));
-                    }
-                }
+                restart_watch_c(&cur_id);
             } else {
+                if let Some(id) = watch_poll_id_c.borrow_mut().take() {
+                    id.remove();
+                }
                 if let Some(mut child) = watch_child_c.borrow_mut().take() {
                     let _ = child.kill();
                     let _ = child.wait();
                 }
-                status_cb_c.ok(&match lang {
-                    Lang::En => "Live watch stopped".to_string(),
-                    Lang::Ru => "Live-просмотр остановлен".to_string(),
-                });
+                status_cb_c.ok(tr(lang, "Live watch stopped", "Live-просмотр остановлен"));
             }
         });
     }
@@ -189,7 +311,10 @@ pub fn build_theme_card(status_cb: &StatusCallback, lang: Lang) -> Box {
     open_theme_btn.connect_clicked(|_| {
         let path = inerium_hw::sysfs::home_dir().join(".config/inerium/themes");
         std::thread::spawn(move || {
-            let _ = std::process::Command::new("xdg-open").arg(&path).spawn();
+            let _ = std::fs::create_dir_all(&path);
+            if let Ok(mut ch) = std::process::Command::new("xdg-open").arg(&path).spawn() {
+                let _ = ch.wait();
+            }
         });
     });
 
@@ -206,7 +331,11 @@ pub fn build_theme_card(status_cb: &StatusCallback, lang: Lang) -> Box {
     theme_card.append(&themes_flow);
 
     let watch_child_cleanup = watch_child.clone();
+    let watch_poll_cleanup = watch_poll_id.clone();
     theme_card.connect_destroy(move |_| {
+        if let Some(id) = watch_poll_cleanup.borrow_mut().take() {
+            id.remove();
+        }
         if let Some(mut child) = watch_child_cleanup.borrow_mut().take() {
             let _ = child.kill();
             let _ = child.wait();
@@ -216,10 +345,14 @@ pub fn build_theme_card(status_cb: &StatusCallback, lang: Lang) -> Box {
     theme_card
 }
 
+#[allow(clippy::too_many_arguments)]
 fn populate_setup_themes(
     flow: &gtk4::FlowBox,
     selected_id: &Rc<RefCell<String>>,
     selected_name: &Rc<RefCell<String>>,
+    is_applying: &Rc<Cell<bool>>,
+    watch_toggle_btn: &gtk4::ToggleButton,
+    restart_watch: &Rc<dyn Fn(&str)>,
     status_cb: &StatusCallback,
     lang: Lang,
 ) {
@@ -290,8 +423,20 @@ fn populate_setup_themes(
         let btns_ref = buttons.clone();
         let sel_id_c = selected_id.clone();
         let sel_name_c = selected_name.clone();
+        let is_applying_c = is_applying.clone();
+        let watch_btn_c = watch_toggle_btn.clone();
+        let restart_watch_c = restart_watch.clone();
 
         btn.connect_clicked(move |_| {
+            if is_applying_c.get() {
+                return;
+            }
+            let prev_id = sel_id_c.borrow().clone();
+            let prev_name = sel_name_c.borrow().clone();
+            if prev_id == id_click {
+                return;
+            }
+            is_applying_c.set(true);
             for (bid, b) in btns_ref.borrow().iter() {
                 if bid == &id_click {
                     b.add_css_class("active");
@@ -309,20 +454,40 @@ fn populate_setup_themes(
             let status_local = status_cb_click.clone();
             let name_local = name_click.clone();
             let id_local = id_click.clone();
+            let btns_local = btns_ref.clone();
+            let sel_id_local = sel_id_c.clone();
+            let sel_name_local = sel_name_c.clone();
+            let is_applying_local = is_applying_c.clone();
+            let watch_btn_local = watch_btn_c.clone();
+            let restart_watch_local = restart_watch_c.clone();
             glib::MainContext::default().spawn_local(async move {
+                let id_bg = id_local.clone();
                 let res = gio::spawn_blocking(move || {
                     std::process::Command::new("inerium-theme")
                         .arg("set")
-                        .arg(&id_local)
+                        .arg(&id_bg)
                         .status()
                 }).await;
+                is_applying_local.set(false);
                 if let Ok(Ok(s)) = res && s.success() {
                     crate::theme::reload_theme();
+                    if watch_btn_local.is_active() {
+                        restart_watch_local(&id_local);
+                    }
                     status_local.ok(&match lang {
                         Lang::En => format!("Theme '{name_local}' applied"),
                         Lang::Ru => format!("Тема '{name_local}' успешно применена"),
                     });
                 } else {
+                    sel_id_local.replace(prev_id.clone());
+                    sel_name_local.replace(prev_name);
+                    for (bid, b) in btns_local.borrow().iter() {
+                        if bid == &prev_id {
+                            b.add_css_class("active");
+                        } else {
+                            b.remove_css_class("active");
+                        }
+                    }
                     status_local.error(&match lang {
                         Lang::En => format!("Failed to apply theme '{name_local}'"),
                         Lang::Ru => format!("Не удалось применить тему '{name_local}'"),

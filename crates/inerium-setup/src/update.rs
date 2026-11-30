@@ -14,7 +14,7 @@ const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 const RELEASES_URL: &str = "https://github.com/ineron01/inerium-shell/releases/latest";
 
 thread_local! {
-    static ACTIVE_UPDATE_BTN: RefCell<Option<Button>> = const { RefCell::new(None) };
+    static ACTIVE_UPDATE_BTN: RefCell<Option<glib::WeakRef<Button>>> = const { RefCell::new(None) };
 }
 
 pub fn clear_active_update_btn() {
@@ -67,9 +67,10 @@ fn current_timestamp() -> u64 {
 pub fn read_cached_update(max_age_secs: u64) -> Option<UpdateInfo> {
     let path = get_cache_path();
     let data = fs::read_to_string(path).ok()?;
-    let info: UpdateInfo = serde_json::from_str(&data).ok()?;
+    let mut info: UpdateInfo = serde_json::from_str(&data).ok()?;
     let now = current_timestamp();
     if now >= info.checked_at && (now - info.checked_at) <= max_age_secs {
+        info.is_newer = is_candidate_newer(CURRENT_VERSION, &info.latest_version);
         Some(info)
     } else {
         None
@@ -86,18 +87,44 @@ pub fn save_cached_update(info: &UpdateInfo) {
     }
 }
 
+pub fn simulated_update_info() -> Option<UpdateInfo> {
+    let sim_tag = std::env::var("INERIUM_SIMULATE_UPDATE").ok()?;
+    let clean = sim_tag.trim().to_string();
+    if clean.is_empty() {
+        return None;
+    }
+    let is_newer = is_candidate_newer(CURRENT_VERSION, &clean);
+    Some(UpdateInfo {
+        latest_version: clean,
+        is_newer,
+        checked_at: current_timestamp(),
+    })
+}
+
+pub fn parse_redirect_tag_from_headers(headers: &str) -> Option<String> {
+    for line in headers.lines() {
+        let trimmed = line.trim();
+        if let Some((name, val)) = trimmed.split_once(':')
+            && name.trim().eq_ignore_ascii_case("location")
+        {
+            let loc = val.trim();
+            if let Some(tag_idx) = loc.find("/releases/tag/") {
+                let tag = loc[tag_idx + "/releases/tag/".len()..]
+                    .trim_matches(['/', ' ', '\r', '\n'])
+                    .to_string();
+                if !tag.is_empty() {
+                    return Some(tag);
+                }
+            }
+        }
+    }
+    None
+}
+
 pub fn check_remote_update() -> Option<UpdateInfo> {
     // 1. Simulation override for manual & automated testing
-    if let Ok(sim_tag) = std::env::var("INERIUM_SIMULATE_UPDATE") {
-        let clean = sim_tag.trim().to_string();
-        if !clean.is_empty() {
-            let is_newer = is_candidate_newer(CURRENT_VERSION, &clean);
-            return Some(UpdateInfo {
-                latest_version: clean,
-                is_newer,
-                checked_at: current_timestamp(),
-            });
-        }
+    if let Some(info) = simulated_update_info() {
+        return Some(info);
     }
 
     // 2. Query GitHub Releases /latest redirect via curl HEAD request
@@ -118,48 +145,45 @@ pub fn check_remote_update() -> Option<UpdateInfo> {
     }
 
     let headers = String::from_utf8_lossy(&output.stdout);
-    for line in headers.lines() {
-        let trimmed = line.trim();
-        if let Some(idx) = trimmed.to_lowercase().find("location:") {
-            let loc = trimmed[idx + 9..].trim();
-            if let Some(tag_idx) = loc.find("/releases/tag/") {
-                let tag = loc[tag_idx + "/releases/tag/".len()..]
-                    .trim_matches(['/', ' ', '\r', '\n'])
-                    .to_string();
-                if !tag.is_empty() {
-                    let is_newer = is_candidate_newer(CURRENT_VERSION, &tag);
-                    return Some(UpdateInfo {
-                        latest_version: tag,
-                        is_newer,
-                        checked_at: current_timestamp(),
-                    });
-                }
-            }
-        }
-    }
+    let tag = parse_redirect_tag_from_headers(&headers)?;
+    let is_newer = is_candidate_newer(CURRENT_VERSION, &tag);
+    Some(UpdateInfo {
+        latest_version: tag,
+        is_newer,
+        checked_at: current_timestamp(),
+    })
+}
 
-    None
+fn apply_update_btn_ui(btn: &Button, info: &UpdateInfo, lang: Lang) {
+    if info.is_newer {
+        let tag = &info.latest_version;
+        btn.set_label(&format!("󰚰 {} ({tag})", tr(lang, "Update", "Обновить")));
+        btn.set_tooltip_text(Some(&format!(
+            "{}: {tag}",
+            tr(lang, "Update available", "Доступно обновление")
+        )));
+        btn.set_visible(true);
+    } else {
+        btn.set_visible(false);
+    }
 }
 
 pub fn attach_update_checker(btn: &Button, lang: Lang) {
-    // Register active button on main thread TLS
+    // Register active button weak ref on main thread TLS
+    let weak_btn = btn.downgrade();
     ACTIVE_UPDATE_BTN.with(|c| {
-        *c.borrow_mut() = Some(btn.clone());
+        *c.borrow_mut() = Some(weak_btn.clone());
     });
+
+    // 0. Check simulation override BEFORE reading cache
+    if let Some(sim) = simulated_update_info() {
+        apply_update_btn_ui(btn, &sim, lang);
+        return;
+    }
 
     // 1. Check if we already have a fresh result in cache (< 1 hour)
     if let Some(cached) = read_cached_update(3600) {
-        if cached.is_newer {
-            let tag = &cached.latest_version;
-            btn.set_label(&format!("󰚰 {} ({tag})", tr(lang, "Update", "Обновить")));
-            btn.set_tooltip_text(Some(&format!(
-                "{}: {tag}",
-                tr(lang, "Update available", "Доступно обновление")
-            )));
-            btn.set_visible(true);
-        } else {
-            btn.set_visible(false);
-        }
+        apply_update_btn_ui(btn, &cached, lang);
         return;
     }
 
@@ -169,15 +193,12 @@ pub fn attach_update_checker(btn: &Button, lang: Lang) {
             save_cached_update(&info);
             if info.is_newer {
                 glib::idle_add_once(move || {
+                    let cur_lang = Lang::get();
                     ACTIVE_UPDATE_BTN.with(|c| {
-                        if let Some(b) = c.borrow().as_ref() {
-                            let tag = &info.latest_version;
-                            b.set_label(&format!("󰚰 {} ({tag})", tr(lang, "Update", "Обновить")));
-                            b.set_tooltip_text(Some(&format!(
-                                "{}: {tag}",
-                                tr(lang, "Update available", "Доступно обновление")
-                            )));
-                            b.set_visible(true);
+                        if let Some(weak) = c.borrow().as_ref()
+                            && let Some(b) = weak.upgrade()
+                        {
+                            apply_update_btn_ui(&b, &info, cur_lang);
                         }
                     });
                 });
@@ -228,5 +249,34 @@ mod tests {
         assert!(read_info.is_newer);
 
         let _ = fs::remove_dir_all(temp_dir);
+    }
+
+    #[test]
+    fn test_parse_redirect_tag_from_headers() {
+        let headers = "HTTP/2 302\r\ncontent-type: text/html\r\nLoCaTiOn: https://github.com/ineron01/inerium-shell/releases/tag/v0.9.5/\r\n";
+        assert_eq!(
+            parse_redirect_tag_from_headers(headers),
+            Some("v0.9.5".to_string())
+        );
+        assert_eq!(parse_redirect_tag_from_headers("X-Location: foo"), None);
+    }
+
+    #[test]
+    fn test_cache_recalculates_is_newer() {
+        let info = UpdateInfo {
+            latest_version: CURRENT_VERSION.to_string(),
+            is_newer: true, // stale cached flag
+            checked_at: current_timestamp(),
+        };
+        let path = get_cache_path();
+        let prev = fs::read_to_string(&path).ok();
+        save_cached_update(&info);
+        let loaded = read_cached_update(3600).expect("fresh cache entry");
+        assert!(!loaded.is_newer);
+        if let Some(old) = prev {
+            let _ = fs::write(&path, old);
+        } else {
+            let _ = fs::remove_file(&path);
+        }
     }
 }

@@ -33,7 +33,7 @@ fi
 if ! configured; then
     client_id="${CLIENT_ID:-}"
     client_secret="${CLIENT_SECRET:-}"
-    if [[ -z "$client_id" && -t 0 ]]; then
+    if [[ -z "$client_id" && "${INERIUM_GDRIVE_FROM_GUI:-0}" != "1" && -t 0 ]]; then
         if is_ru; then
             echo "Свой OAuth-клиент Google (Drive API) работает быстрее общего ключа rclone."
             echo "Его client_id/client_secret хранятся только локально в ~/.config/rclone/rclone.conf."
@@ -52,8 +52,10 @@ if ! configured; then
     else
         echo "Opening browser to authenticate Google Drive via rclone..."
     fi
-    rclone config create gdrive drive scope=drive \
-        ${client_id:+client_id="$client_id"} ${client_secret:+client_secret="$client_secret"}
+    rclone_args=(config create gdrive drive scope=drive)
+    [[ -n "$client_id" ]] && rclone_args+=("client_id=$client_id")
+    [[ -n "$client_secret" ]] && rclone_args+=("client_secret=$client_secret")
+    rclone "${rclone_args[@]}"
 fi
 if systemctl --user cat gdrive.service >/dev/null 2>&1; then
     systemctl --user daemon-reload

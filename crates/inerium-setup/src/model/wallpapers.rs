@@ -42,7 +42,8 @@ pub fn parse_active_wallpaper(hyprpaper_conf: &str) -> Option<PathBuf> {
 }
 
 pub fn scan_wallpapers(dirs: &[PathBuf]) -> Vec<PathBuf> {
-    let mut seen = HashSet::new();
+    let mut seen_canon = HashSet::new();
+    let mut seen_names = HashSet::new();
     let mut items = Vec::new();
     for dir in dirs {
         let Ok(entries) = fs::read_dir(dir) else {
@@ -62,7 +63,12 @@ pub fn scan_wallpapers(dirs: &[PathBuf]) -> Vec<PathBuf> {
                 continue;
             }
             let canon = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
-            if seen.insert(canon) {
+            let fname = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map(|s| s.to_string())
+                .unwrap_or_default();
+            if seen_canon.insert(canon) && seen_names.insert(fname) {
                 items.push(path);
             }
         }

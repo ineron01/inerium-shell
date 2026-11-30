@@ -8,7 +8,7 @@ use vte4::prelude::*;
 use vte4::{PtyFlags, Terminal};
 
 use crate::i18n::{Lang, tr};
-use crate::model::{FirstLoginStep, SetupPaths, mark_step_done};
+use crate::model::{FirstLoginStep, SetupPaths, StepStatus, mark_step_done};
 use crate::ui::StatusCallback;
 use super::RenderStepsCb;
 
@@ -21,6 +21,8 @@ pub fn build_gdrive_card(
     deferred_ids: &Rc<RefCell<HashSet<String>>>,
     render_steps_ref: &RenderStepsCb,
     active_step: &Rc<RefCell<Option<FirstLoginStep>>>,
+    active_pid: &Rc<RefCell<Option<glib::Pid>>>,
+    sync_vte_controls: &Rc<dyn Fn()>,
     terminal: &Terminal,
     vte_box: &Box,
     vte_title: &Label,
@@ -48,7 +50,12 @@ pub fn build_gdrive_card(
     info.append(&meta);
     top_row.append(&info);
 
-    let pill = Label::new(Some(tr(lang, "Optional", "Опционально")));
+    let pill_text = if step.status == StepStatus::Deferred {
+        tr(lang, "Deferred", "Отложено")
+    } else {
+        tr(lang, "Optional", "Опционально")
+    };
+    let pill = Label::new(Some(pill_text));
     pill.add_css_class("pill");
     pill.add_css_class("pill-deferred");
     pill.set_valign(Align::Center);
@@ -63,10 +70,15 @@ pub fn build_gdrive_card(
     toggle_btn.set_valign(Align::Center);
     top_row.append(&toggle_btn);
 
-    let defer_btn = Button::with_label(tr(lang, "Later", "Отложить"));
-    defer_btn.add_css_class("btn-secondary");
-    defer_btn.set_valign(Align::Center);
-    top_row.append(&defer_btn);
+    let defer_btn = if step.status == StepStatus::Pending {
+        let btn = Button::with_label(tr(lang, "Later", "Отложить"));
+        btn.add_css_class("btn-secondary");
+        btn.set_valign(Align::Center);
+        top_row.append(&btn);
+        Some(btn)
+    } else {
+        None
+    };
     card.append(&top_row);
 
     // Expandable guide & input form
@@ -76,8 +88,8 @@ pub fn build_gdrive_card(
 
     let guide_text = Label::new(Some(tr(
         lang,
-        "ℹ Google Drive OAuth tokens expire after 7 days in testing mode. For a permanent token without re-login, click 'Publish App' (In Production) with scope 'drive.file' in Google Cloud Console. Alternatively, connect WebDAV (Yandex.Disk, Nextcloud) via 'rclone config'.",
-        "ℹ OAuth-токен Google Drive в тестовом режиме истекает через 7 дней. Для постоянного токена без повторной авторизации переведите проект в «Publish App» (In Production) со скоупом drive.file в Google Cloud Console. (Либо настройте WebDAV / Яндекс.Диск через команду rclone config).",
+        "ℹ Google Drive OAuth tokens expire after 7 days in testing mode. For a permanent token without re-login, click 'Publish App' (In Production) with scope 'drive' in Google Cloud Console. Alternatively, connect WebDAV (Yandex.Disk, Nextcloud) via 'rclone config'.",
+        "ℹ OAuth-токен Google Drive в тестовом режиме истекает через 7 дней. Для постоянного токена без повторной авторизации переведите проект в «Publish App» (In Production) со скоупом drive в Google Cloud Console. (Либо настройте WebDAV / Яндекс.Диск через команду rclone config).",
     )));
     guide_text.add_css_class("card-muted");
     guide_text.set_wrap(true);
@@ -124,7 +136,7 @@ pub fn build_gdrive_card(
         });
     }
 
-    {
+    if let Some(defer_btn) = defer_btn {
         let deferred_ids_c = deferred_ids.clone();
         let render_steps_c = render_steps_ref.clone();
         let status_cb_c = status_cb.clone();
@@ -166,6 +178,8 @@ pub fn build_gdrive_card(
     {
         let step_c = step.clone();
         let active_step = active_step.clone();
+        let active_pid = active_pid.clone();
+        let sync_vte_controls = sync_vte_controls.clone();
         let terminal = terminal.clone();
         let vte_box = vte_box.clone();
         let vte_title = vte_title.clone();
@@ -183,11 +197,13 @@ pub fn build_gdrive_card(
                 return;
             }
             *active_step.borrow_mut() = Some(step_c.clone());
+            *active_pid.borrow_mut() = None;
             vte_title.set_text(&match lang {
                 Lang::En => format!("Running: {}", step_c.title(lang)),
                 Lang::Ru => format!("Выполняется: {}", step_c.title(lang)),
             });
             vte_box.set_visible(true);
+            sync_vte_controls();
             terminal.reset(true, true);
             terminal.grab_focus();
 
@@ -195,14 +211,19 @@ pub fn build_gdrive_card(
             let cid = id_entry.text().trim().to_string();
             let csec = secret_entry.text().trim().to_string();
             let mut env_strings: Vec<String> = std::env::vars()
-                .filter(|(k, _)| k != "CLIENT_ID" && k != "CLIENT_SECRET")
+                .filter(|(k, _)| {
+                    k != "CLIENT_ID" && k != "CLIENT_SECRET" && k != "INERIUM_GDRIVE_FROM_GUI"
+                })
                 .map(|(k, v)| format!("{k}={v}"))
                 .collect();
             env_strings.push(format!("CLIENT_ID={cid}"));
             env_strings.push(format!("CLIENT_SECRET={csec}"));
+            env_strings.push("INERIUM_GDRIVE_FROM_GUI=1".to_string());
             let envv: Vec<&str> = env_strings.iter().map(|s| s.as_str()).collect();
             let status_local = status_cb.clone();
             let active_step_spawn = active_step.clone();
+            let active_pid_spawn = active_pid.clone();
+            let sync_vte_spawn = sync_vte_controls.clone();
 
             terminal.spawn_async(
                 PtyFlags::DEFAULT,
@@ -213,9 +234,14 @@ pub fn build_gdrive_card(
                 || {},
                 -1,
                 Option::<&gio::Cancellable>::None,
-                move |res| {
-                    if let Err(e) = res {
+                move |res| match res {
+                    Ok(pid) => {
+                        *active_pid_spawn.borrow_mut() = Some(pid);
+                    }
+                    Err(e) => {
                         *active_step_spawn.borrow_mut() = None;
+                        *active_pid_spawn.borrow_mut() = None;
+                        sync_vte_spawn();
                         status_local.error(&match lang {
                             Lang::En => format!("Failed to spawn terminal process: {e}"),
                             Lang::Ru => format!("Ошибка запуска процесса в терминале: {e}"),

@@ -11,7 +11,8 @@ use gtk4::{
 use crate::i18n::{Lang, tr};
 use crate::model::{
     HyprMonitor, LayoutPreset, MonitorConfig, SetupPaths, apply_layout_preset, format_scale,
-    merge_monitors, parse_monitors_lua, read_workspaces_count, write_workspaces_count,
+    is_valid_monitor_position, merge_monitors, parse_monitors_lua, read_workspaces_count,
+    write_workspaces_count,
 };
 use crate::system::{
     hyprctl_reload, is_managed_monitors_overlay, query_hypr_monitors, reset_monitors_to_auto,
@@ -256,7 +257,11 @@ pub fn build_displays_tab(
                     "-- Universal monitor configuration\nhl.monitor({\n    output   = \"\",\n    mode     = \"preferred\",\n    position = \"auto\",\n    scale    = 1.0,\n})\n",
                 );
             }
-            let _ = std::process::Command::new("xdg-open").arg(&p).spawn();
+            std::thread::spawn(move || {
+                if let Ok(mut child) = std::process::Command::new("xdg-open").arg(&p).spawn() {
+                    let _ = child.wait();
+                }
+            });
         });
     }
     mon_head.append(&open_cfg_btn);
@@ -274,6 +279,9 @@ pub fn build_displays_tab(
     let btn_vert = Button::with_label(tr(lang, "Vertical", "Вертикально"));
     for b in [&btn_auto, &btn_htop, &btn_hbot, &btn_vert] {
         b.add_css_class("btn-secondary");
+        if managed_overlay {
+            b.set_sensitive(false);
+        }
         preset_row.append(b);
     }
     mon_card.append(&preset_row);
@@ -544,7 +552,7 @@ pub fn build_displays_tab(
                 hz_dd.add_css_class("setup-dropdown");
                 let hz_idx = initial_hzs.iter().position(|h| h == &curr_hz).unwrap_or(0);
                 hz_dd.set_selected(hz_idx as u32);
-                hz_dd.set_sensitive(curr_res != "preferred");
+                hz_dd.set_sensitive(curr_res != "preferred" && !managed_overlay);
 
                 // Wire dynamic refresh rate filtering on resolution change
                 {
@@ -565,7 +573,7 @@ pub fn build_displays_tab(
                         hz_dd.set_model(Some(&StringList::new(&refs)));
                         hz_dd.set_selected(0);
                         let is_pref = mapping.map(|m| m.resolution == "preferred").unwrap_or(false);
-                        hz_dd.set_sensitive(!is_pref);
+                        hz_dd.set_sensitive(!is_pref && !managed_overlay);
                         rebuild_preview_c(&read_c());
                     });
                 }
@@ -607,6 +615,14 @@ pub fn build_displays_tab(
                 vrr_switch.set_active(cfg.vrr);
                 vrr_switch.set_valign(Align::Center);
                 controls.append(&labeled_field("VRR", &vrr_switch));
+
+                if managed_overlay {
+                    res_dd.set_sensitive(false);
+                    hz_dd.set_sensitive(false);
+                    scale_dd.set_sensitive(false);
+                    pos_entry.set_sensitive(false);
+                    vrr_switch.set_sensitive(false);
+                }
 
                 card.append(&controls);
                 list_box.append(&card);
@@ -712,6 +728,20 @@ pub fn build_displays_tab(
             let configs = read_current_configs();
             if configs.is_empty() {
                 return Ok(());
+            }
+            for cfg in &configs {
+                if !is_valid_monitor_position(&cfg.position) {
+                    return Err(match lang {
+                        Lang::En => format!(
+                            "Invalid position '{}' for {} (expected 'auto', 'auto-*', or 'XxY')",
+                            cfg.position, cfg.output
+                        ),
+                        Lang::Ru => format!(
+                            "Некорректная позиция «{}» для {} (ожидается 'auto', 'auto-*' или 'XxY')",
+                            cfg.position, cfg.output
+                        ),
+                    });
+                }
             }
             save_and_reload_monitors(&paths, &configs)?;
             displays_dirty.set(false);
