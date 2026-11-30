@@ -38,6 +38,7 @@ case "${1:-}" in
         else
             echo "Refreshing novpn routes for active physical interface..."
         fi
+        sudo rm -f /run/novpn.manual-stop
         sudo /usr/local/bin/novpn-up
         ;;
     "stop"|"off")
@@ -46,6 +47,7 @@ case "${1:-}" in
         else
             echo "Stopping novpn..."
         fi
+        sudo touch /run/novpn.manual-stop
         sudo systemctl stop novpn.service
         ;;
     "start"|"on")
@@ -54,6 +56,7 @@ case "${1:-}" in
         else
             echo "Starting novpn..."
         fi
+        sudo rm -f /run/novpn.manual-stop
         sudo systemctl start novpn.service
         ;;
     "make-desktop"|"desktop"|"profile"|"make-profile")

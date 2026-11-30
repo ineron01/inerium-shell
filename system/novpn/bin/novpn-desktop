@@ -107,11 +107,11 @@ detect_engine_flags() {
 
     case "$b_name" in
         *firefox*|*zen*|*wolf*|*floorp*|*tor*|*waterfox*|*icecat*)
-            echo "GECKO|novpn $bin --no-remote --profile $profile_dir %U|novpn $bin --no-remote --profile $profile_dir|novpn $bin --no-remote --profile $profile_dir --private-window"
+            echo "GECKO|novpn $bin --no-remote --profile \"$profile_dir\" %U|novpn $bin --no-remote --profile \"$profile_dir\"|novpn $bin --no-remote --profile \"$profile_dir\" --private-window"
             return 0
             ;;
         *chrome*|*chromium*|*brave*|*vivaldi*|*edge*|*yandex*|*thorium*|*opera*)
-            echo "CHROMIUM|novpn $bin --user-data-dir=$profile_dir %U|novpn $bin --user-data-dir=$profile_dir|novpn $bin --user-data-dir=$profile_dir --incognito"
+            echo "CHROMIUM|novpn $bin --user-data-dir=\"$profile_dir\" %U|novpn $bin --user-data-dir=\"$profile_dir\"|novpn $bin --user-data-dir=\"$profile_dir\" --incognito"
             return 0
             ;;
     esac
@@ -125,13 +125,13 @@ detect_engine_flags() {
 
     if grep -q "user-data-dir" <<< "$help_txt"; then
         # Chromium engine (Chrome, Brave, Chromium, Vivaldi, Edge, Yandex, Thorium...)
-        echo "CHROMIUM|novpn $bin --user-data-dir=$profile_dir %U|novpn $bin --user-data-dir=$profile_dir|novpn $bin --user-data-dir=$profile_dir --incognito"
+        echo "CHROMIUM|novpn $bin --user-data-dir=\"$profile_dir\" %U|novpn $bin --user-data-dir=\"$profile_dir\"|novpn $bin --user-data-dir=\"$profile_dir\" --incognito"
     elif grep -q -- "--profile" <<< "$help_txt"; then
         # Gecko engine (Firefox, Zen, Floorp, LibreWolf, Waterfox, Tor...)
-        echo "GECKO|novpn $bin --no-remote --profile $profile_dir %U|novpn $bin --no-remote --profile $profile_dir|novpn $bin --no-remote --profile $profile_dir --private-window"
+        echo "GECKO|novpn $bin --no-remote --profile \"$profile_dir\" %U|novpn $bin --no-remote --profile \"$profile_dir\"|novpn $bin --no-remote --profile \"$profile_dir\" --private-window"
     else
         # Default fallback to Chromium
-        echo "CHROMIUM|novpn $bin --user-data-dir=$profile_dir %U|novpn $bin --user-data-dir=$profile_dir|novpn $bin --user-data-dir=$profile_dir --incognito"
+        echo "CHROMIUM|novpn $bin --user-data-dir=\"$profile_dir\" %U|novpn $bin --user-data-dir=\"$profile_dir\"|novpn $bin --user-data-dir=\"$profile_dir\" --incognito"
     fi
 }
 
@@ -185,7 +185,7 @@ case "$TARGET" in
         exit 0
         ;;
     "--list"|"-l")
-        find_installed_browsers | while IFS='|' read -r b n i f; do
+        find_installed_browsers | while IFS='|' read -r b n _i _f; do
             echo "$b ($n)"
         done
         exit 0
@@ -193,15 +193,18 @@ case "$TARGET" in
     "--json")
         first=1
         printf '['
-        while IFS='|' read -r b n i f; do
+        while IFS='|' read -r b n _i _f; do
             [[ -z "$b" ]] && continue
             if [[ "$first" -eq 1 ]]; then
                 first=0
             else
                 printf ','
             fi
-            clean_name="${n//\"/\\\"}"
-            printf '{"id":"%s","name":"%s"}' "$b" "$clean_name"
+            clean_id="${b//\\/\\\\}"
+            clean_id="${clean_id//\"/\\\"}"
+            clean_name="${n//\\/\\\\}"
+            clean_name="${clean_name//\"/\\\"}"
+            printf '{"id":"%s","name":"%s"}' "$clean_id" "$clean_name"
         done < <(find_installed_browsers)
         printf ']\n'
         exit 0
@@ -225,7 +228,7 @@ SELECTED_LINE=""
 
 if [[ -n "$TARGET" ]]; then
     for line in "${BROWSERS[@]}"; do
-        IFS='|' read -r b n i f <<< "$line"
+        IFS='|' read -r b n _i _f <<< "$line"
         if [[ "$b" == "$TARGET" || "$b" == *"$TARGET"* || "$n" == *"$TARGET"* ]]; then
             SELECTED_LINE="$line"
             break
@@ -262,7 +265,7 @@ else
         if command -v xdg-settings >/dev/null 2>&1; then
             default_desk="$(xdg-settings get default-web-browser 2>/dev/null || true)"
             for line in "${BROWSERS[@]}"; do
-                IFS='|' read -r b n i f <<< "$line"
+                IFS='|' read -r _b _n _i f <<< "$line"
                 if [[ -n "$default_desk" && "$(basename "$f")" == "$default_desk" ]]; then
                     SELECTED_LINE="$line"
                     break
@@ -280,13 +283,13 @@ else
                     fi
                     choices=()
                     for line in "${BROWSERS[@]}"; do
-                        IFS='|' read -r b n i f <<< "$line"
+                        IFS='|' read -r b n _i _f <<< "$line"
                         choices+=("$b ($n)")
                     done
                     chosen="$(gum choose "${choices[@]}")"
                     chosen_b="$(awk '{print $1}' <<< "$chosen")"
                     for line in "${BROWSERS[@]}"; do
-                        IFS='|' read -r b n i f <<< "$line"
+                        IFS='|' read -r b n _i _f <<< "$line"
                         if [[ "$b" == "$chosen_b" ]]; then
                             SELECTED_LINE="$line"
                             break

@@ -14,14 +14,13 @@ is_ru() {
 }
 
 find_repo_dir() {
-    if [[ -n "${INERIUM_SHELL_DIR:-}" && -d "$INERIUM_SHELL_DIR" ]]; then
-        echo "$INERIUM_SHELL_DIR"
-        return 0
-    fi
-    if [[ -n "${INERIUM_DESKTOP_DIR:-}" && -d "$INERIUM_DESKTOP_DIR" ]]; then
-        echo "$INERIUM_DESKTOP_DIR"
-        return 0
-    fi
+    local cand=""
+    for cand in "${INERIUM_SHELL_DIR:-}" "${INERIUM_DESKTOP_DIR:-}"; do
+        if [[ -n "$cand" && -f "$cand/install.sh" ]]; then
+            echo "$cand"
+            return 0
+        fi
+    done
 
     local state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/inerium"
     local manifest_file="$state_dir/install-manifest"
@@ -29,23 +28,25 @@ find_repo_dir() {
     if [[ -f "$manifest_file" ]]; then
         local manifest_repo
         manifest_repo="$(grep -E '^# REPO ' "$manifest_file" 2>/dev/null | head -n 1 | cut -d' ' -f3- || true)"
-        if [[ -n "$manifest_repo" && -d "$manifest_repo" ]]; then
+        if [[ -n "$manifest_repo" && -f "$manifest_repo/install.sh" ]]; then
             echo "$manifest_repo"
             return 0
         fi
     fi
 
-    if [[ -d "${XDG_DATA_HOME:-$HOME/.local/share}/inerium/shell" ]]; then
-        echo "${XDG_DATA_HOME:-$HOME/.local/share}/inerium/shell"
-    elif [[ -d "${XDG_DATA_HOME:-$HOME/.local/share}/inerium-shell" ]]; then
-        echo "${XDG_DATA_HOME:-$HOME/.local/share}/inerium-shell"
-    elif [[ -d "$HOME/inerium-shell" ]]; then
-        echo "$HOME/inerium-shell"
-    elif [[ -d "$HOME/Repos/inerium-shell" ]]; then
-        echo "$HOME/Repos/inerium-shell"
-    else
-        echo ""
-    fi
+    for cand in \
+        "${XDG_DATA_HOME:-$HOME/.local/share}/inerium/shell" \
+        "${XDG_DATA_HOME:-$HOME/.local/share}/inerium-shell" \
+        "$HOME/inerium-shell" \
+        "$HOME/Repos/inerium-shell"
+    do
+        if [[ -f "$cand/install.sh" ]]; then
+            echo "$cand"
+            return 0
+        fi
+    done
+
+    echo ""
 }
 
 usage() {

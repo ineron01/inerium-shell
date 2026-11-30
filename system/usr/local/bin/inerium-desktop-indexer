@@ -415,7 +415,7 @@ def is_cyrillic_needed() -> bool:
             pass
     try:
         res = subprocess.run(["hyprctl", "getoption", "input:kb_layout", "-j"],
-                             capture_output=True, text=True, check=False)
+                             capture_output=True, text=True, check=False, timeout=2)
         if res.returncode == 0:
             import json
             data = json.loads(res.stdout)
@@ -476,14 +476,13 @@ def index_all():
         fname = os.path.basename(dst_file)
         src_exists = any(os.path.isfile(os.path.join(s, fname)) for s in SOURCE_DIRS)
         if not src_exists:
-            should_remove = os.geteuid() == 0
-            if not should_remove:
-                try:
-                    with open(dst_file, "r", encoding="utf-8", errors="ignore") as f:
-                        if "X-Inerium-Indexed-Origin=system" in f.read():
-                            should_remove = True
-                except Exception:
-                    pass
+            should_remove = False
+            try:
+                with open(dst_file, "r", encoding="utf-8", errors="ignore") as f:
+                    if "X-Inerium-Indexed-Origin=system" in f.read():
+                        should_remove = True
+            except Exception:
+                pass
             if should_remove:
                 try:
                     os.remove(dst_file)
