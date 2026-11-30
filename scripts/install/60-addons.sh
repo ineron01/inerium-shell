@@ -18,8 +18,13 @@ install_msi_ec_addon() {
     fi
 
     local sys_dir="$REPO_DIR/system/msi-cooling"
+    if [[ -f "$REPO_DIR/system/etc/udev/rules.d/99-inerium-hw.rules" ]]; then
+        install_root_if_changed 644 "$REPO_DIR/system/etc/udev/rules.d/99-inerium-hw.rules" /etc/udev/rules.d/99-inerium-hw.rules || return 1
+    fi
+    if [[ -f /etc/udev/rules.d/99-msi-ec.rules ]]; then
+        run "sudo rm -f /etc/udev/rules.d/99-msi-ec.rules"
+    fi
     if [[ -d "$sys_dir" ]]; then
-        install_root_if_changed 644 "$sys_dir/udev/rules.d/99-msi-ec.rules" /etc/udev/rules.d/99-msi-ec.rules || return 1
         install_root_if_changed 644 "$sys_dir/modules-load.d/msi-ec.conf" /etc/modules-load.d/msi-ec.conf || return 1
         if [[ -f "$sys_dir/sudoers.d/inerium-msi.template" ]]; then
             install_sudoers_template "$sys_dir/sudoers.d/inerium-msi.template" /etc/sudoers.d/inerium-msi || return 1

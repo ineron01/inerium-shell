@@ -12,7 +12,7 @@ use std::process::{Command, Stdio};
 use inerium_i18n::tr;
 use inerium_tools::format::{escape_json, escape_pango};
 use inerium_tools::ipc::{PidRegistry, SelfPipe};
-use inerium_tools::sys::posix::get_interface_ipv4;
+use inerium_tools::sys::posix::{get_interface_ipv4, SIGUSR1};
 
 fn read_trimmed(path: &Path) -> Option<String> {
     fs::read_to_string(path).ok().map(|s| s.trim().to_string())
@@ -350,7 +350,129 @@ fn watch_mode(waybar: bool) {
     }
 }
 
+fn notify_desktop(app: &str, icon: &str, summary: &str, body: &str) {
+    let _ = Command::new("notify-send")
+        .args(["-a", app, "-i", icon, summary, body])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+}
+
+fn toggle_network() {
+    let mut eth_if: Option<String> = None;
+    for (name, path) in sorted_net_entries(Path::new("/sys/class/net")) {
+        if (name.starts_with("en") || name.starts_with("eth"))
+            && read_trimmed(&path.join("carrier")).as_deref() == Some("1")
+        {
+            eth_if = Some(name);
+            break;
+        }
+    }
+
+    if let Some(iface) = eth_if {
+        let is_connected = Command::new("timeout")
+            .env("LC_ALL", "C")
+            .args(["3", "nmcli", "-t", "-f", "DEVICE,STATE", "dev"])
+            .stdin(Stdio::null())
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .is_some_and(|o| {
+                let prefix = format!("{iface}:");
+                String::from_utf8_lossy(&o.stdout)
+                    .lines()
+                    .any(|l| l.strip_prefix(&prefix).is_some_and(|s| s.trim() == "connected"))
+            });
+
+        if is_connected {
+            let _ = Command::new("timeout")
+                .env("LC_ALL", "C")
+                .args(["5", "nmcli", "dev", "disconnect", &iface])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+            let body = inerium_i18n::tr_fmt!(
+                "Cable connected, interface {} disconnected",
+                "Кабель подключен, интерфейс {} отключен",
+                iface
+            );
+            notify_desktop(
+                tr("Network", "Сеть"),
+                "network-offline",
+                tr("Ethernet Network", "Сеть Ethernet"),
+                &body,
+            );
+        } else {
+            let _ = Command::new("timeout")
+                .env("LC_ALL", "C")
+                .args(["5", "nmcli", "dev", "connect", &iface])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+            let body = inerium_i18n::tr_fmt!(
+                "Interface {} connected",
+                "Интерфейс {} подключен",
+                iface
+            );
+            notify_desktop(
+                tr("Network", "Сеть"),
+                "network-transmit-receive",
+                tr("Ethernet Network", "Сеть Ethernet"),
+                &body,
+            );
+        }
+    } else {
+        let wifi_enabled = Command::new("timeout")
+            .env("LC_ALL", "C")
+            .args(["3", "nmcli", "radio", "wifi"])
+            .stdin(Stdio::null())
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .is_some_and(|o| String::from_utf8_lossy(&o.stdout).trim() == "enabled");
+
+        if wifi_enabled {
+            let _ = Command::new("timeout")
+                .env("LC_ALL", "C")
+                .args(["5", "nmcli", "radio", "wifi", "off"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+            notify_desktop(
+                tr("Network", "Сеть"),
+                "network-wireless-offline",
+                tr("Wireless Network", "Беспроводная сеть"),
+                tr("Wi-Fi radio disabled", "Wi-Fi модуль выключен"),
+            );
+        } else {
+            let _ = Command::new("timeout")
+                .env("LC_ALL", "C")
+                .args(["5", "nmcli", "radio", "wifi", "on"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+            notify_desktop(
+                tr("Network", "Сеть"),
+                "network-wireless-signal-excellent",
+                tr("Wireless Network", "Беспроводная сеть"),
+                tr("Wi-Fi radio enabled, scanning...", "Wi-Fi модуль включен, поиск сетей..."),
+            );
+        }
+    }
+
+    let _ = PidRegistry::notify_all("network", SIGUSR1);
+}
+
 pub fn run(args: &[String]) {
+    if args.iter().any(|a| a == "--toggle") {
+        toggle_network();
+        return;
+    }
     if args.iter().any(|a| a == "--tooltip") {
         println!("{}", format_tooltip());
         return;

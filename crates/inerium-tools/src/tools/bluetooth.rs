@@ -13,7 +13,7 @@ use std::time::Duration;
 use inerium_i18n::tr;
 use inerium_tools::format::{escape_json, escape_pango};
 use inerium_tools::ipc::{PidRegistry, SelfPipe};
-use inerium_tools::sys::posix::{posix_poll, PollFd, POLLERR, POLLHUP, POLLIN};
+use inerium_tools::sys::posix::{posix_poll, PollFd, POLLERR, POLLHUP, POLLIN, SIGUSR1};
 
 #[derive(Debug, PartialEq, Eq)]
 enum BtState {
@@ -385,7 +385,73 @@ fn watch_mode(waybar: bool) {
     }
 }
 
+fn is_controller_powered() -> bool {
+    Command::new("timeout")
+        .env("LC_ALL", "C")
+        .args(["2", "bluetoothctl", "show"])
+        .stdin(Stdio::null())
+        .output()
+        .is_ok_and(|out| out.status.success() && String::from_utf8_lossy(&out.stdout).contains("Powered: yes"))
+}
+
+fn toggle_bluetooth() {
+    let notify = |icon: &str, body: &str| {
+        let _ = Command::new("notify-send")
+            .args(["-a", "Bluetooth", "-i", icon, "Bluetooth", body])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+    };
+
+    if is_controller_powered() {
+        let _ = Command::new("timeout")
+            .env("LC_ALL", "C")
+            .args(["3", "bluetoothctl", "power", "off"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        notify(
+            "bluetooth-disabled",
+            tr("Bluetooth adapter powered off", "Модуль Bluetooth выключен"),
+        );
+    } else {
+        let _ = Command::new("rfkill")
+            .args(["unblock", "bluetooth"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+
+        for _ in 0..10 {
+            if is_controller_powered() {
+                break;
+            }
+            let _ = Command::new("timeout")
+                .env("LC_ALL", "C")
+                .args(["2", "bluetoothctl", "power", "on"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+            std::thread::sleep(Duration::from_millis(100));
+        }
+
+        notify(
+            "bluetooth-active",
+            tr("Bluetooth adapter powered on", "Модуль Bluetooth включен"),
+        );
+    }
+
+    let _ = PidRegistry::notify_all("bluetooth", SIGUSR1);
+}
+
 pub fn run(args: &[String]) {
+    if args.iter().any(|a| a == "--toggle") {
+        toggle_bluetooth();
+        return;
+    }
     if args.iter().any(|a| a == "--tooltip") {
         println!("{}", format_tooltip());
         return;

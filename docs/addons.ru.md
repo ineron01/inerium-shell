@@ -36,7 +36,7 @@
   - `/etc/systemd/system/msi-fan-regulator.service`
   - `/etc/modprobe.d/msi-fan-regulator.conf` (`options ec_sys write_support=1`)
   - `/etc/modules-load.d/msi-fan-regulator.conf` (`ec_sys`)
-  - `/etc/udev/rules.d/99-msi-ec.rules`
+  - `/etc/udev/rules.d/99-inerium-hw.rules`
   - `/etc/modules-load.d/msi-ec.conf`
 
 ---
