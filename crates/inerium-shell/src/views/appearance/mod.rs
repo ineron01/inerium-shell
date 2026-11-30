@@ -691,7 +691,7 @@ impl SimpleComponent for AppearanceModel {
                 let id_clone = id.clone();
                 let sender_clone = sender.clone();
                 std::thread::spawn(move || {
-                    let _ = Command::new("inerium-theme").arg("set").arg(&id_clone).status();
+                    let _ = inerium_theme::set_theme_by_id(&id_clone);
                     APPLY_THEME_IN_FLIGHT.store(false, Ordering::Release);
                     let _ = sender_clone.input_sender().send(AppearanceMsg::RefreshThemes);
                 });

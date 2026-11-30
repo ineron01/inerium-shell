@@ -88,8 +88,8 @@ pub fn get_socket2() -> Option<PathBuf> {
     }
 }
 
-/// Sends a JSON IPC command to Hyprland and deserializes the response.
-pub fn query_json<T: serde::de::DeserializeOwned>(cmd: &str) -> Result<T, String> {
+/// Sends a raw command to Hyprland's IPC socket and returns the response string.
+pub fn send_command(cmd: &str) -> Result<String, String> {
     let sock_path = get_hypr_socket()
         .ok_or_else(|| "Hyprland socket not found".to_string())?;
     let mut stream = UnixStream::connect(&sock_path)
@@ -99,20 +99,25 @@ pub fn query_json<T: serde::de::DeserializeOwned>(cmd: &str) -> Result<T, String
     let _ = stream.set_read_timeout(timeout);
     let _ = stream.set_write_timeout(timeout);
 
-    let full_cmd = if cmd.starts_with("j/") || cmd.starts_with("[[BATCH]]") {
-        cmd.to_string()
-    } else {
-        format!("j/{}", cmd)
-    };
-
-    stream.write_all(full_cmd.as_bytes())
+    stream.write_all(cmd.as_bytes())
         .map_err(|e| format!("Failed to write to Hyprland socket: {e}"))?;
 
     let mut buf = Vec::new();
     stream.read_to_end(&mut buf)
         .map_err(|e| format!("Failed to read from Hyprland socket: {e}"))?;
 
-    serde_json::from_slice::<T>(&buf)
+    Ok(String::from_utf8_lossy(&buf).into_owned())
+}
+
+/// Sends a JSON IPC command to Hyprland and deserializes the response.
+pub fn query_json<T: serde::de::DeserializeOwned>(cmd: &str) -> Result<T, String> {
+    let full_cmd = if cmd.starts_with("j/") || cmd.starts_with("[[BATCH]]") {
+        cmd.to_string()
+    } else {
+        format!("j/{}", cmd)
+    };
+    let resp = send_command(&full_cmd)?;
+    serde_json::from_str::<T>(&resp)
         .map_err(|e| format!("Failed to parse Hyprland JSON response: {e}"))
 }
 

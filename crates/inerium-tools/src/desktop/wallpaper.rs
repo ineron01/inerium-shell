@@ -20,10 +20,7 @@ pub fn get_hyprpaper_conf_path() -> PathBuf {
 }
 
 pub fn get_connected_monitors() -> Vec<String> {
-    if let Ok(output) = Command::new("hyprctl").args(["monitors", "-j"]).output()
-        && output.status.success()
-        && let Ok(monitors) = serde_json::from_slice::<Vec<MonitorInfo>>(&output.stdout)
-    {
+    if let Ok(monitors) = crate::ipc::hyprland::query_json::<Vec<MonitorInfo>>("monitors") {
         return monitors.into_iter().map(|m| m.name).collect();
     }
     Vec::new()

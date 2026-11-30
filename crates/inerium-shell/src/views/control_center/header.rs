@@ -42,7 +42,7 @@ pub fn handle_header_msg(
             model.is_updating_check = true;
             let s = sender.clone();
             thread::spawn(move || {
-                let _ = Command::new("inerium-updates").arg("--check").output();
+                let _ = inerium_tools::tools::updates::perform_check();
                 let fresh = hw::get_updates_info();
                 s.input(ControlCenterMsg::UpdatesChecked(fresh));
             });
@@ -85,7 +85,7 @@ pub fn handle_header_msg(
             model.is_dark_theme = !model.is_dark_theme;
             let s = sender.clone();
             thread::spawn(move || {
-                let _ = Command::new("inerium-theme").arg("toggle").status();
+                let _ = inerium_theme::toggle_theme();
                 let (is_dark, name, author) = get_theme_info();
                 THEME_TOGGLE_IN_FLIGHT.store(false, Ordering::Release);
                 s.input(ControlCenterMsg::ThemeUpdated {

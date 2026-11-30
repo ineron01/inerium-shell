@@ -7,8 +7,9 @@ use inerium_i18n::tr;
 pub use inerium_theme::{
     apply_theme, generate_new_theme_template, get_current_theme_id, get_home,
     install_extra_theme, load_all_themes, load_available_themes, load_theme_by_id,
-    parse_theme_toml, resolve_theme_alias, DisplayConfig, Palette, Rgba, ThemeConfig,
-    ThemeMeta, Typography,
+    parse_theme_toml, resolve_status_theme, resolve_theme_alias, resolve_toggle_target_id,
+    set_theme_by_id, toggle_theme, DisplayConfig, Palette, Rgba, ThemeConfig, ThemeMeta,
+    Typography,
 };
 
 fn simple_time() -> String {
@@ -117,36 +118,6 @@ fn resolve_watch_target_path(id: &str) -> Option<PathBuf> {
         }
     }
     None
-}
-
-fn resolve_status_theme<'a>(
-    cur_id: &str,
-    all_themes: &'a std::collections::BTreeMap<String, ThemeConfig>,
-) -> Option<&'a ThemeConfig> {
-    let resolved = resolve_theme_alias(cur_id);
-    all_themes
-        .get(resolved)
-        .or_else(|| all_themes.get(cur_id))
-        .or_else(|| all_themes.get("kanagawa-dragon"))
-}
-
-fn resolve_toggle_target_id(
-    cur_id: &str,
-    all_themes: &std::collections::BTreeMap<String, ThemeConfig>,
-    active_themes: &std::collections::BTreeMap<String, ThemeConfig>,
-) -> &'static str {
-    let cur_theme = resolve_status_theme(cur_id, all_themes);
-    let is_dark = cur_theme.map(|t| t.theme.variant == "dark").unwrap_or(true);
-
-    if is_dark {
-        if active_themes.contains_key("inerium-light") {
-            "inerium-light"
-        } else {
-            "kanagawa-lotus"
-        }
-    } else {
-        "kanagawa-dragon"
-    }
 }
 
 fn cmd_watch(id: &str) {
@@ -363,27 +334,20 @@ pub fn run(args: &[String]) {
             }
         }
         "toggle" => {
-            let cur_id = get_current_theme_id();
-            let all_themes = load_all_themes();
-            let target_id = resolve_toggle_target_id(&cur_id, &all_themes, &active_themes);
-
-            if let Some(target) = active_themes.get(target_id).or_else(|| all_themes.get(target_id)) {
-                apply_theme(target);
-                println!(
-                    "{} {} ({}: {})",
-                    tr("Theme switched:", "Тема переключена:"),
-                    target.theme.name,
-                    tr("author", "автор"),
-                    target.theme.author
-                );
-            } else {
-                eprintln!(
-                    "{}: '{}' {}",
-                    tr("Error", "Ошибка"),
-                    target_id,
-                    tr("target palette not found.", "целевая палитра не найдена.")
-                );
-                std::process::exit(1);
+            match toggle_theme() {
+                Ok(target) => {
+                    println!(
+                        "{} {} ({}: {})",
+                        tr("Theme switched:", "Тема переключена:"),
+                        target.theme.name,
+                        tr("author", "автор"),
+                        target.theme.author
+                    );
+                }
+                Err(e) => {
+                    eprintln!("{}: {e}", tr("Error", "Ошибка"));
+                    std::process::exit(1);
+                }
             }
         }
         "install" | "add" => {
@@ -470,50 +434,51 @@ pub fn run(args: &[String]) {
                 std::process::exit(1);
             }
 
-            let input_id = args[1].to_lowercase();
-            let target_id = resolve_theme_alias(&input_id);
-
-            if let Some(target) = active_themes.get(target_id) {
-                apply_theme(target);
-                println!(
-                    "{} {} ({}: {})",
-                    tr("Palette applied:", "Установлена палитра:"),
-                    target.theme.name,
-                    tr("author", "автор"),
-                    target.theme.author
-                );
-                if let Some(upstream) = &target.theme.upstream {
-                    println!("{}: {}", tr("Original upstream repository", "Оригинальный репозиторий"), upstream);
+            match set_theme_by_id(&args[1]) {
+                Ok((target, false)) => {
+                    println!(
+                        "{} {} ({}: {})",
+                        tr("Palette applied:", "Установлена палитра:"),
+                        target.theme.name,
+                        tr("author", "автор"),
+                        target.theme.author
+                    );
+                    if let Some(upstream) = &target.theme.upstream {
+                        println!("{}: {}", tr("Original upstream repository", "Оригинальный репозиторий"), upstream);
+                    }
                 }
-            } else if let Ok(target) = install_extra_theme(target_id) {
-                apply_theme(&target);
-                println!(
-                    "{} '{}' {} ({}: {}).",
-                    tr("Palette", "Палитра"),
-                    target.theme.name,
-                    tr("installed from extra into persistent and applied", "перенесена из дополнительных в постоянные и применена"),
-                    tr("author", "автор"),
-                    target.theme.author
-                );
-                if let Some(upstream) = &target.theme.upstream {
-                    println!("{}: {}", tr("Original upstream repository", "Оригинальный репозиторий"), upstream);
+                Ok((target, true)) => {
+                    println!(
+                        "{} '{}' {} ({}: {}).",
+                        tr("Palette", "Палитра"),
+                        target.theme.name,
+                        tr("installed from extra into persistent and applied", "перенесена из дополнительных в постоянные и применена"),
+                        tr("author", "автор"),
+                        target.theme.author
+                    );
+                    if let Some(upstream) = &target.theme.upstream {
+                        println!("{}: {}", tr("Original upstream repository", "Оригинальный репозиторий"), upstream);
+                    }
                 }
-            } else {
-                eprintln!(
-                    "{}: {} '{}' {}",
-                    tr("Error", "Ошибка"),
-                    tr("theme", "тема"),
-                    target_id,
-                    tr("not found.", "не найдена.")
-                );
-                println!(
-                    "{}",
-                    tr(
-                        "Run 'inerium-theme list --all' to see all available palettes.",
-                        "Запустите 'inerium-theme list --all' для просмотра всех доступных палитр."
-                    )
-                );
-                std::process::exit(1);
+                Err(_) => {
+                    let input_id = args[1].trim().to_lowercase();
+                    let target_id = resolve_theme_alias(&input_id);
+                    eprintln!(
+                        "{}: {} '{}' {}",
+                        tr("Error", "Ошибка"),
+                        tr("theme", "тема"),
+                        target_id,
+                        tr("not found.", "не найдена.")
+                    );
+                    println!(
+                        "{}",
+                        tr(
+                            "Run 'inerium-theme list --all' to see all available palettes.",
+                            "Запустите 'inerium-theme list --all' для просмотра всех доступных палитр."
+                        )
+                    );
+                    std::process::exit(1);
+                }
             }
         }
         "new" => {

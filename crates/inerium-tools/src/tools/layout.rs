@@ -3,11 +3,10 @@
 use std::io::{Read, Write};
 use std::os::unix::io::AsRawFd;
 use std::os::unix::net::UnixStream;
-use std::process::Command;
 
 use inerium_i18n::tr;
 use crate::format::escape_json;
-use crate::ipc::hyprland::get_socket2;
+use crate::ipc::hyprland::{get_socket2, query_json, send_command};
 use crate::ipc::{PidRegistry, SelfPipe};
 use crate::sys::posix::{posix_poll, PollFd, POLLERR, POLLHUP, POLLIN};
 
@@ -53,8 +52,7 @@ fn parse_active_layout_event(ev: &str) -> String {
 }
 
 fn get_current_layout() -> String {
-    if let Ok(out) = Command::new("hyprctl").args(["devices", "-j"]).output()
-        && let Ok(val) = serde_json::from_slice::<serde_json::Value>(&out.stdout)
+    if let Ok(val) = query_json::<serde_json::Value>("devices")
         && let Some(keyboards) = val.get("keyboards").and_then(|v| v.as_array())
     {
         let mut fallback_km: Option<&str> = None;
@@ -78,9 +76,7 @@ fn get_current_layout() -> String {
 }
 
 fn switch_keyboards() {
-    let _ = Command::new("hyprctl")
-        .args(["switchxkblayout", "all", "next"])
-        .output();
+    let _ = send_command("switchxkblayout all next");
 }
 
 fn format_output(layout: &str, waybar: bool) -> String {

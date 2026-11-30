@@ -193,6 +193,70 @@ pub fn load_theme_by_id(id: &str) -> Result<ThemeConfig, String> {
     install_extra_theme(resolved)
 }
 
+pub fn resolve_status_theme<'a>(
+    cur_id: &str,
+    all_themes: &'a BTreeMap<String, ThemeConfig>,
+) -> Option<&'a ThemeConfig> {
+    let resolved = resolve_theme_alias(cur_id);
+    all_themes
+        .get(resolved)
+        .or_else(|| all_themes.get(cur_id))
+        .or_else(|| all_themes.get("kanagawa-dragon"))
+}
+
+pub fn resolve_toggle_target_id(
+    cur_id: &str,
+    all_themes: &BTreeMap<String, ThemeConfig>,
+    active_themes: &BTreeMap<String, ThemeConfig>,
+) -> &'static str {
+    let cur_theme = resolve_status_theme(cur_id, all_themes);
+    let is_dark = cur_theme.map(|t| t.theme.variant == "dark").unwrap_or(true);
+
+    if is_dark {
+        if active_themes.contains_key("inerium-light") {
+            "inerium-light"
+        } else {
+            "kanagawa-lotus"
+        }
+    } else {
+        "kanagawa-dragon"
+    }
+}
+
+/// Resolves a theme by ID or alias (promoting from extra if needed) and applies it.
+/// Returns `(theme, promoted_from_extra)`.
+pub fn set_theme_by_id(id: &str) -> Result<(ThemeConfig, bool), String> {
+    let input_id = id.trim().to_lowercase();
+    let target_id = resolve_theme_alias(&input_id);
+    let active_themes = load_available_themes();
+
+    if let Some(target) = active_themes.get(target_id) {
+        crate::apply::apply_theme(target);
+        return Ok((target.clone(), false));
+    }
+
+    let target = install_extra_theme(target_id)?;
+    crate::apply::apply_theme(&target);
+    Ok((target, true))
+}
+
+/// Toggles between dark and light variants of the active theme and applies it.
+pub fn toggle_theme() -> Result<ThemeConfig, String> {
+    let cur_id = get_current_theme_id();
+    let active_themes = load_available_themes();
+    let all_themes = load_all_themes();
+    let target_id = resolve_toggle_target_id(&cur_id, &all_themes, &active_themes);
+
+    let target = active_themes
+        .get(target_id)
+        .or_else(|| all_themes.get(target_id))
+        .cloned()
+        .ok_or_else(|| format!("target palette '{target_id}' not found"))?;
+
+    crate::apply::apply_theme(&target);
+    Ok(target)
+}
+
 pub fn get_fallback_theme(dark: bool) -> ThemeConfig {
     let id = if dark { "kanagawa-dragon" } else { "inerium-light" };
     load_theme_by_id(id).unwrap_or_else(|_| {

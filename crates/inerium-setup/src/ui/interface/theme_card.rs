@@ -462,14 +462,9 @@ fn populate_setup_themes(
             let restart_watch_local = restart_watch_c.clone();
             glib::MainContext::default().spawn_local(async move {
                 let id_bg = id_local.clone();
-                let res = gio::spawn_blocking(move || {
-                    std::process::Command::new("inerium-theme")
-                        .arg("set")
-                        .arg(&id_bg)
-                        .status()
-                }).await;
+                let res = gio::spawn_blocking(move || inerium_theme::set_theme_by_id(&id_bg)).await;
                 is_applying_local.set(false);
-                if let Ok(Ok(s)) = res && s.success() {
+                if matches!(res, Ok(Ok(_))) {
                     crate::theme::reload_theme();
                     if watch_btn_local.is_active() {
                         restart_watch_local(&id_local);

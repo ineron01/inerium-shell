@@ -47,27 +47,25 @@ pub struct MonitorTarget {
 
 pub fn list_connected_monitors() -> Vec<MonitorTarget> {
     let mut list = Vec::new();
-    if let Ok(output) = Command::new("hyprctl").args(["monitors", "-j"]).output()
-        && let Ok(val) = serde_json::from_slice::<serde_json::Value>(&output.stdout)
-            && let Some(arr) = val.as_array() {
-                for item in arr {
-                    if let Some(name) = item["name"].as_str() {
-                        let is_laptop = name.starts_with("eDP")
-                            || name.starts_with("LVDS")
-                            || name.starts_with("DSI");
-                        let label = if is_laptop {
-                            format!("󰌢  {}", name)
-                        } else {
-                            format!("󰍹  {}", name)
-                        };
-                        list.push(MonitorTarget {
-                            name: name.to_string(),
-                            label,
-                            is_laptop,
-                        });
-                    }
-                }
+    if let Ok(arr) = inerium_tools::ipc::hyprland::query_json::<Vec<serde_json::Value>>("monitors") {
+        for item in arr {
+            if let Some(name) = item["name"].as_str() {
+                let is_laptop = name.starts_with("eDP")
+                    || name.starts_with("LVDS")
+                    || name.starts_with("DSI");
+                let label = if is_laptop {
+                    format!("󰌢  {}", name)
+                } else {
+                    format!("󰍹  {}", name)
+                };
+                list.push(MonitorTarget {
+                    name: name.to_string(),
+                    label,
+                    is_laptop,
+                });
             }
+        }
+    }
     list
 }
 
