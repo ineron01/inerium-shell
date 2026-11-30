@@ -1,45 +1,54 @@
-use std::path::Path;
+use std::fs;
+use std::path::{Path, PathBuf};
 
-use eyre::Result;
-use figment::{
-    Figment,
-    providers::{Format, Serialized, Toml},
-};
+use eyre::{Context, Result};
 use serde::{Deserialize, Serialize};
+
+fn default_helper_path() -> String {
+    env!("POLKIT_AGENT_HELPER_PATH").into()
+}
+
+fn default_socket_path() -> String {
+    env!("POLKIT_AGENT_SOCKET_PATH").into()
+}
 
 #[derive(Deserialize, Serialize, Debug, Clone)]
 pub struct SystemConfig {
+    #[serde(default = "default_helper_path")]
     helper_path: String,
+    #[serde(default = "default_socket_path")]
     socket_path: String,
 }
 
 impl SystemConfig {
     pub fn from_file() -> Result<Self> {
-        let mut fig = Figment::new();
-        // Prioritize XDG_CONFIG_HOME (user config), defaulting to $HOME/.config
         let xdg_config_home = std::env::var_os("XDG_CONFIG_HOME")
-            .or_else(|| std::env::var_os("HOME").map(|h| Path::new(&h).join(".config").into()));
-        let xdg_path = xdg_config_home.as_ref().map(|c| Path::new(&c).join("inerium-polkit/config.toml"));
-        let xdg_fallback = xdg_config_home.as_ref().map(|c| Path::new(&c).join("inerium/polkit.toml"));
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| Path::new(&h).join(".config")));
 
-        if let Some(path) = xdg_path.filter(|p| p.exists()) {
-            fig = fig.merge(Toml::file_exact(path.clone()));
-            tracing::info!("using configuration file found at {}", path.display());
-        } else if let Some(path) = xdg_fallback.filter(|p| p.exists()) {
-            fig = fig.merge(Toml::file_exact(path.clone()));
-            tracing::info!("using configuration file found at {}", path.display());
-        } else if Path::new("/usr/local/etc/inerium-polkit/config.toml").exists() {
-            fig = fig.merge(Toml::file_exact("/usr/local/etc/inerium-polkit/config.toml"));
-            tracing::info!("using configuration file found at /usr/local/etc/inerium-polkit/config.toml");
-        } else if Path::new("/etc/inerium-polkit/config.toml").exists() {
-            fig = fig.merge(Toml::file_exact("/etc/inerium-polkit/config.toml"));
-            tracing::info!("using configuration file found at /etc/inerium-polkit/config.toml");
-        // Fall back to default
-        } else {
-            fig = fig.merge(Serialized::defaults(Self::default()));
-            tracing::info!("no configuration file found, using default configuration instead");
+        let candidates = [
+            xdg_config_home
+                .as_ref()
+                .map(|c| c.join("inerium-polkit/config.toml")),
+            xdg_config_home
+                .as_ref()
+                .map(|c| c.join("inerium/polkit.toml")),
+            Some(PathBuf::from("/usr/local/etc/inerium-polkit/config.toml")),
+            Some(PathBuf::from("/etc/inerium-polkit/config.toml")),
+        ];
+
+        for path in candidates.into_iter().flatten() {
+            if path.exists() {
+                tracing::info!("using configuration file found at {}", path.display());
+                let raw = fs::read_to_string(&path)
+                    .with_context(|| format!("failed to read {}", path.display()))?;
+                return toml::from_str(&raw)
+                    .with_context(|| format!("failed to parse {}", path.display()));
+            }
         }
-        Ok(fig.extract()?)
+
+        tracing::info!("no configuration file found, using default configuration instead");
+        Ok(Self::default())
     }
 
     pub fn get_helper_path(&self) -> &str {
@@ -54,8 +63,8 @@ impl SystemConfig {
 impl Default for SystemConfig {
     fn default() -> Self {
         Self {
-            helper_path: env!("POLKIT_AGENT_HELPER_PATH").into(),
-            socket_path: env!("POLKIT_AGENT_SOCKET_PATH").into(),
+            helper_path: default_helper_path(),
+            socket_path: default_socket_path(),
         }
     }
 }

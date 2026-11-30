@@ -369,24 +369,24 @@ impl AsyncComponent for App {
         match &message {
             AppMsg::Confirm { user, password } => {
                 if let Some(cookie) = self.cookie.clone() {
-                    self.sender
+                    let _ = self
+                        .sender
                         .send(AuthenticationUserEvent::ProvidedPassword {
                             cookie,
                             username: user.clone(),
                             password: password.clone(),
                         })
-                        .await
-                        .unwrap();
+                        .await;
                     self.retry_message = Some(tr("Verifying password...", "Проверка пароля...").to_string());
                     self.authenticating = true;
                 }
             }
             AppMsg::Cancel => {
                 if let Some(cookie) = self.cookie.clone() {
-                    self.sender
+                    let _ = self
+                        .sender
                         .send(AuthenticationUserEvent::Canceled { cookie })
-                        .await
-                        .unwrap();
+                        .await;
                     self.cookie = None;
                     self.message.clear();
                     self.retry_message = None;

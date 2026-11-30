@@ -11,11 +11,10 @@ authors.workspace = true
 inerium-i18n = { workspace = true }
 etc-passwd = "0.2"
 eyre = "0.6"
-figment = { version = "0.10", features = ["toml"] }
 gtk4 = { workspace = true }
-gettext-rs = { version = "0.7", features = ["gettext-system"] }
 relm4 = { workspace = true }
 serde = { workspace = true }
+toml = "0.8"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "io-util", "sync", "net"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["std", "fmt", "env-filter", "ansi"] }

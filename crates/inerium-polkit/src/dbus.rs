@@ -1,4 +1,4 @@
-use gettextrs::gettext;
+use inerium_i18n::tr;
 use std::{collections::HashMap, process::Stdio};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
@@ -45,12 +45,12 @@ impl AuthenticationAgent {
 impl AuthenticationAgent {
     async fn cancel_authentication(&self, cookie: &str) {
         tracing::debug!("received request to cancel authentication for {}", cookie);
-        self.sender
+        let _ = self
+            .sender
             .send(AuthenticationAgentEvent::Canceled {
                 cookie: cookie.to_owned(),
             })
-            .await
-            .unwrap();
+            .await;
     }
 
     async fn begin_authentication(
@@ -173,7 +173,11 @@ impl AuthenticationAgent {
                                 tracing::debug!("helper replied with failure.");
 
                                 let retry_msg = last_info.clone().unwrap_or_else(|| {
-                                    gettext("Authentication failed. Please try again.")
+                                    tr(
+                                        "Authentication failed. Please try again.",
+                                        "Неверный пароль. Попробуйте снова.",
+                                    )
+                                    .to_string()
                                 });
                                 let _ = self.sender
                                     .send(AuthenticationAgentEvent::AuthorizationRetry {
