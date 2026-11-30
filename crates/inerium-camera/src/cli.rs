@@ -3,7 +3,7 @@ use crate::scrcpy::StreamingManager;
 use crate::types::{CameraSource, Orientation};
 use inerium_i18n::tr;
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum Commands {
     Gui,
     Start {
@@ -26,6 +26,10 @@ pub enum Commands {
 
 pub fn parse_cli_args() -> Commands {
     let args: Vec<String> = std::env::args().collect();
+    parse_cli_args_from(&args)
+}
+
+pub fn parse_cli_args_from(args: &[String]) -> Commands {
     if args.len() <= 1 {
         return Commands::Gui;
     }
@@ -79,6 +83,7 @@ pub fn parse_cli_args() -> Commands {
                 torch = true;
             }
             "-m" | "-a" | "--audio" | "--mic" => {
+                is_start = true;
                 audio = true;
             }
             "-s" | "--source" => {
@@ -92,12 +97,14 @@ pub fn parse_cli_args() -> Commands {
                 if i + 1 < args.len() {
                     i += 1;
                     orientation = args[i].clone();
+                    is_start = true;
                 }
             }
             "--ip" => {
                 if i + 1 < args.len() {
                     i += 1;
                     ip = Some(args[i].clone());
+                    is_start = true;
                 }
             }
             "--help" | "-h" => {
@@ -275,12 +282,24 @@ pub async fn handle_cli(cmd: Commands) {
             }
         }
         Commands::Preview => {
+            let sock = crate::scrcpy::preview_shm_socket();
+            if !sock.exists() {
+                eprintln!(
+                    "{}: {}",
+                    tr("Error", "Ошибка"),
+                    tr(
+                        "Camera bridge is not running (preview socket not found). Start the stream or GUI first.",
+                        "Видеомост не запущен (сокет превью не найден). Сначала запустите трансляцию или GUI."
+                    )
+                );
+                std::process::exit(1);
+            }
             println!("{}", tr("Opening preview window...", "Запуск окна превью..."));
             let _ = std::process::Command::new("gst-launch-1.0")
                 .args([
                     "-q",
                     "shmsrc",
-                    &format!("socket-path={}", crate::scrcpy::preview_shm_socket().display()),
+                    &format!("socket-path={}", sock.display()),
                     "is-live=true",
                     "do-timestamp=true",
                     "!",
@@ -306,5 +325,111 @@ pub async fn handle_cli(cmd: Commands) {
                 println!("{}", tr("No phone with ADB TCP/IP (port 5555) found on Wi-Fi networks.", "Телефон с ADB TCP/IP (порт 5555) в сетях Wi-Fi не найден."));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    #[test]
+    fn parse_cli_args_basic_commands() {
+        assert_eq!(parse_cli_args_from(&args(&["inerium-camera"])), Commands::Gui);
+        assert_eq!(parse_cli_args_from(&args(&["inerium-camera", "gui"])), Commands::Gui);
+        assert_eq!(parse_cli_args_from(&args(&["inerium-camera", "stop"])), Commands::Stop);
+        assert_eq!(parse_cli_args_from(&args(&["inerium-camera", "reset"])), Commands::Reset);
+        assert_eq!(parse_cli_args_from(&args(&["inerium-camera", "--reset"])), Commands::Reset);
+        assert_eq!(parse_cli_args_from(&args(&["inerium-camera", "toggle"])), Commands::Toggle);
+        assert_eq!(parse_cli_args_from(&args(&["inerium-camera", "status"])), Commands::Status);
+        assert_eq!(parse_cli_args_from(&args(&["inerium-camera", "preview"])), Commands::Preview);
+        assert_eq!(parse_cli_args_from(&args(&["inerium-camera", "wifi-scan"])), Commands::WifiScan);
+    }
+
+    #[test]
+    fn parse_cli_args_start_flags_and_bridge() {
+        assert_eq!(
+            parse_cli_args_from(&args(&[
+                "inerium-camera",
+                "-f",
+                "-o",
+                "9:16",
+                "-m",
+                "--ip",
+                "192.168.1.50"
+            ])),
+            Commands::Start {
+                source: "front".to_string(),
+                orientation: "9:16".to_string(),
+                torch: false,
+                audio: true,
+                ip: Some("192.168.1.50".to_string()),
+            }
+        );
+
+        assert_eq!(
+            parse_cli_args_from(&args(&["inerium-camera", "-b", "-t"])),
+            Commands::Start {
+                source: "back".to_string(),
+                orientation: "16:9".to_string(),
+                torch: true,
+                audio: false,
+                ip: None,
+            }
+        );
+
+        assert_eq!(
+            parse_cli_args_from(&args(&["inerium-camera", "-l"])),
+            Commands::Start {
+                source: "builtin".to_string(),
+                orientation: "16:9".to_string(),
+                torch: false,
+                audio: false,
+                ip: None,
+            }
+        );
+
+        assert_eq!(
+            parse_cli_args_from(&args(&["inerium-camera", "_bridge", "--v4l2", "/dev/video0"])),
+            Commands::InternalBridge {
+                v4l2: Some("/dev/video0".to_string()),
+            }
+        );
+
+        assert_eq!(
+            parse_cli_args_from(&args(&["inerium-camera", "--ip", "192.168.1.50"])),
+            Commands::Start {
+                source: "back".to_string(),
+                orientation: "16:9".to_string(),
+                torch: false,
+                audio: false,
+                ip: Some("192.168.1.50".to_string()),
+            }
+        );
+
+        assert_eq!(
+            parse_cli_args_from(&args(&["inerium-camera", "-m"])),
+            Commands::Start {
+                source: "back".to_string(),
+                orientation: "16:9".to_string(),
+                torch: false,
+                audio: true,
+                ip: None,
+            }
+        );
+
+        assert_eq!(
+            parse_cli_args_from(&args(&["inerium-camera", "-o", "9:16"])),
+            Commands::Start {
+                source: "back".to_string(),
+                orientation: "9:16".to_string(),
+                torch: false,
+                audio: false,
+                ip: None,
+            }
+        );
     }
 }

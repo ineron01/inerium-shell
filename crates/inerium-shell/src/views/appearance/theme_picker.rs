@@ -169,7 +169,7 @@ pub fn populate_theme_list(list_box: &GtkBox, themes: &[ThemeItem], sender: &Com
         let sub_text = if !item.description.is_empty() {
             format!("{} • {}", item.author, item.description)
         } else {
-            format!("by {}", item.author)
+            format!("{} {}", tr("by", "от"), item.author)
         };
         let desc_lbl = Label::new(Some(&sub_text));
         desc_lbl.add_css_class("card-sub");

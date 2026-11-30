@@ -10,7 +10,15 @@ pub mod system;
 
 pub use inerium_hw::battery;
 pub use inerium_hw::cooling;
-pub use inerium_hw::gpu::{get_gpu_mode, has_envycontrol, switch_gpu_mode};
+pub fn spawn_reaped(mut cmd: std::process::Command) -> std::io::Result<()> {
+    let mut child = cmd.spawn()?;
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
+}
+
+pub use inerium_hw::gpu::{query_gpu_mode, switch_gpu_mode};
 pub use inerium_hw::power;
 pub use inerium_hw::sysfs;
 pub use inerium_tools::desktop::open_folder;
@@ -161,7 +169,7 @@ pub fn set_ddc_brightness_async(val: u32) {
 // ============================================================================
 // 5. AUDIO PIPEWIRE / WIREPLUMBER FACADE
 // ============================================================================
-pub fn get_sink_volume_state() -> (u32, bool) {
+pub fn get_sink_volume_state() -> Option<(u32, bool)> {
     audio::get_sink_volume_state()
 }
 
@@ -179,16 +187,24 @@ pub fn set_volume(pct: u32) {
     audio::set_volume(pct);
 }
 
+pub fn toggle_volume_mute_sync() {
+    audio::toggle_volume_mute_sync();
+}
+
 pub fn toggle_volume_mute() {
     audio::toggle_volume_mute();
 }
 
-pub fn get_source_volume_state() -> (u32, bool) {
+pub fn get_source_volume_state() -> Option<(u32, bool)> {
     audio::get_source_volume_state()
 }
 
 pub fn is_mic_muted() -> bool {
     audio::is_mic_muted()
+}
+
+pub fn toggle_mic_mute_sync() {
+    audio::toggle_mic_mute_sync();
 }
 
 pub fn toggle_mic_mute() {
@@ -213,6 +229,11 @@ pub fn list_audio_sinks() -> Vec<AudioSink> {
     audio::list_audio_sinks()
 }
 
+pub fn set_default_sink_sync(id: u32) {
+    audio::set_default_sink_sync(id);
+}
+
+#[allow(dead_code)]
 pub fn set_default_sink(id: u32) {
     audio::set_default_sink(id);
 }
@@ -222,6 +243,11 @@ pub fn list_audio_sources() -> Vec<AudioSource> {
     audio::list_audio_sources()
 }
 
+pub fn set_default_source_sync(id: u32) {
+    audio::set_default_source_sync(id);
+}
+
+#[allow(dead_code)]
 pub fn set_default_source(id: u32) {
     audio::set_default_source(id);
 }
@@ -300,6 +326,7 @@ pub fn toggle_bluetooth(enable: bool) {
     network::toggle_bluetooth(enable);
 }
 
+#[allow(dead_code)]
 pub fn get_active_wifi_details() -> Option<network::ActiveWifiDetails> {
     network::get_active_wifi_details()
 }
@@ -312,7 +339,7 @@ pub fn delete_connection(uuid: &str) -> bool {
     network::delete_connection(uuid)
 }
 
-pub fn get_bluetooth_device_meta(mac: &str) -> (bool, Option<u8>) {
+pub fn get_bluetooth_device_meta(mac: &str) -> (bool, Option<u8>, Option<String>) {
     network::get_bluetooth_device_meta(mac)
 }
 
@@ -346,6 +373,14 @@ pub fn get_active_wallpapers() -> HashMap<String, String> {
 #[allow(dead_code)]
 pub fn get_active_wallpaper() -> String {
     system::get_active_wallpaper()
+}
+
+pub fn custom_bg_cache_dir() -> std::path::PathBuf {
+    system::custom_bg_cache_dir()
+}
+
+pub fn invalidate_wallpaper_thumb(filename: &std::ffi::OsStr) {
+    system::invalidate_wallpaper_thumb(filename);
 }
 
 pub fn list_available_wallpapers() -> Vec<WallpaperItem> {

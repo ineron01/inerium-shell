@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use inerium_hw::battery::BatteryBackend;
 use inerium_hw::sysfs::{read_sysfs_i64, read_sysfs_i64_opt, read_sysfs_str};
 use inerium_i18n::{Lang, tr, tr_fmt};
-use inerium_tools::format::escape_json;
+use inerium_tools::format::{escape_json, escape_pango};
 use inerium_tools::ipc::{PidRegistry, SelfPipe};
 use inerium_tools::sys::posix::SIGUSR1;
 
@@ -424,12 +424,16 @@ fn format_tooltip(info: &BatteryInfo) -> String {
     if !info.present {
         return tr("No battery detected (AC power)", "Батарея не обнаружена (питание от сети)").to_string();
     }
+    let status_owned;
     let status_str = match info.status.as_str() {
         "Charging" => tr("Charging", "Заряжается"),
         "Discharging" => tr("Discharging", "Разряжается"),
         "Full" => tr("Full", "Полный заряд"),
         "Not charging" => tr("Not charging (limit)", "Не заряжается (лимит)"),
-        _ => &info.status,
+        _ => {
+            status_owned = escape_pango(&info.status);
+            status_owned.as_str()
+        }
     };
 
     let ac_str = if info.ac_online {

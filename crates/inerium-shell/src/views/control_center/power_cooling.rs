@@ -66,6 +66,9 @@ pub fn handle_power_cooling_msg(model: &mut ControlCenterModel, msg: &ControlCen
             true
         }
         ControlCenterMsg::RefreshFanTelemetry => {
+            if model.has_ec {
+                model.cooler_boost = hw::get_cooler_boost();
+            }
             if model.has_fan_telem {
                 model.fan_str = compute_fan_string(model.cooler_boost);
             }

@@ -94,40 +94,84 @@ fn cmd_new(id: &str) {
     println!("   inerium-theme watch {}", clean_id);
 }
 
+fn resolve_watch_target_path(id: &str) -> Option<PathBuf> {
+    let trimmed = id.trim();
+    if trimmed.ends_with(".toml") && Path::new(trimmed).exists() {
+        return Some(PathBuf::from(trimmed));
+    }
+    let normalized = trimmed.to_lowercase().replace(' ', "-");
+    let clean_id = resolve_theme_alias(&normalized);
+    let filename = format!("{}.toml", clean_id);
+
+    // Search available roots in reverse precedence order (user config first), then extra roots.
+    for root in inerium_theme::loader::get_available_theme_roots().into_iter().rev() {
+        let candidate = root.join(&filename);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    for root in inerium_theme::loader::get_extra_theme_roots().into_iter().rev() {
+        let candidate = root.join(&filename);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+fn resolve_status_theme<'a>(
+    cur_id: &str,
+    all_themes: &'a std::collections::BTreeMap<String, ThemeConfig>,
+) -> Option<&'a ThemeConfig> {
+    let resolved = resolve_theme_alias(cur_id);
+    all_themes
+        .get(resolved)
+        .or_else(|| all_themes.get(cur_id))
+        .or_else(|| all_themes.get("kanagawa-dragon"))
+}
+
+fn resolve_toggle_target_id(
+    cur_id: &str,
+    all_themes: &std::collections::BTreeMap<String, ThemeConfig>,
+    active_themes: &std::collections::BTreeMap<String, ThemeConfig>,
+) -> &'static str {
+    let cur_theme = resolve_status_theme(cur_id, all_themes);
+    let is_dark = cur_theme.map(|t| t.theme.variant == "dark").unwrap_or(true);
+
+    if is_dark {
+        if active_themes.contains_key("inerium-light") {
+            "inerium-light"
+        } else {
+            "kanagawa-lotus"
+        }
+    } else {
+        "kanagawa-dragon"
+    }
+}
+
 fn cmd_watch(id: &str) {
     let clean_id = if id.trim().eq_ignore_ascii_case("current") {
         get_current_theme_id()
     } else {
-        id.trim().to_lowercase().replace(' ', "-")
+        let normalized = id.trim().to_lowercase().replace(' ', "-");
+        resolve_theme_alias(&normalized).to_string()
     };
-    let home = get_home();
 
-    let target_path = if clean_id.ends_with(".toml") && Path::new(&clean_id).exists() {
-        PathBuf::from(&clean_id)
+    let target_path = if let Some(path) = resolve_watch_target_path(&clean_id) {
+        path
     } else {
-        let user_theme = home.join(format!(".config/inerium/themes/{}.toml", clean_id));
-        let extra_theme = home.join(format!(".local/share/inerium/themes/extra/{}.toml", clean_id));
-        let sys_theme = PathBuf::from(format!("/usr/share/inerium/themes/{}.toml", clean_id));
-        if user_theme.exists() {
-            user_theme
-        } else if extra_theme.exists() {
-            extra_theme
-        } else if sys_theme.exists() {
-            sys_theme
-        } else {
-            eprintln!(
-                "{} '{}' {}",
-                tr("󰅖 Theme", "󰅖 Тема"),
-                clean_id,
-                tr("not found in ~/.config/inerium/themes/", "не найдена в ~/.config/inerium/themes/")
-            );
-            eprintln!(
-                "{} inerium-theme new {}",
-                tr("  Create it with:", "  Создайте её командой:"),
-                clean_id
-            );
-            std::process::exit(1);
-        }
+        eprintln!(
+            "{} '{}' {}",
+            tr("󰅖 Theme", "󰅖 Тема"),
+            clean_id,
+            tr("not found in theme directories", "не найдена в каталогах тем")
+        );
+        eprintln!(
+            "{} inerium-theme new {}",
+            tr("  Create it with:", "  Создайте её командой:"),
+            clean_id
+        );
+        std::process::exit(1);
     };
 
     println!(
@@ -305,7 +349,8 @@ pub fn run(args: &[String]) {
         }
         "status" => {
             let cur_id = get_current_theme_id();
-            let theme = active_themes.get(&cur_id).or_else(|| active_themes.get("kanagawa-dragon"));
+            let all_themes = load_all_themes();
+            let theme = resolve_status_theme(&cur_id, &all_themes);
             if let Some(t) = theme {
                 if let Ok(s) = serde_json::to_string(&t.theme) {
                     println!("{}", s);
@@ -319,20 +364,10 @@ pub fn run(args: &[String]) {
         }
         "toggle" => {
             let cur_id = get_current_theme_id();
-            let cur_theme = active_themes.get(&cur_id).or_else(|| active_themes.get("kanagawa-dragon"));
-            let is_dark = cur_theme.map(|t| t.theme.variant == "dark").unwrap_or(true);
+            let all_themes = load_all_themes();
+            let target_id = resolve_toggle_target_id(&cur_id, &all_themes, &active_themes);
 
-            let target_id = if is_dark {
-                if active_themes.contains_key("inerium-light") {
-                    "inerium-light"
-                } else {
-                    "kanagawa-lotus"
-                }
-            } else {
-                "kanagawa-dragon"
-            };
-
-            if let Some(target) = active_themes.get(target_id) {
+            if let Some(target) = active_themes.get(target_id).or_else(|| all_themes.get(target_id)) {
                 apply_theme(target);
                 println!(
                     "{} {} ({}: {})",
@@ -549,5 +584,38 @@ pub fn run(args: &[String]) {
             );
             std::process::exit(1);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn test_toggle_with_active_light_extra_theme() {
+        let mut active = BTreeMap::new();
+        let dragon = parse_theme_toml(inerium_theme::loader::EMBEDDED_DRAGON).unwrap();
+        let light = parse_theme_toml(inerium_theme::loader::EMBEDDED_INERIUM_LIGHT).unwrap();
+        active.insert(dragon.theme.id.clone(), dragon);
+        active.insert(light.theme.id.clone(), light.clone());
+
+        let mut all = active.clone();
+        let mut extra_light = light;
+        extra_light.theme.id = "catppuccin-latte".to_string();
+        extra_light.theme.name = "Catppuccin Latte".to_string();
+        extra_light.theme.variant = "light".to_string();
+        all.insert(extra_light.theme.id.clone(), extra_light);
+
+        // When an extra light theme is active, toggle must switch to dark (kanagawa-dragon)
+        assert_eq!(
+            resolve_toggle_target_id("catppuccin-latte", &all, &active),
+            "kanagawa-dragon"
+        );
+        // When dark theme is active, toggle must switch to light (inerium-light)
+        assert_eq!(
+            resolve_toggle_target_id("kanagawa-dragon", &all, &active),
+            "inerium-light"
+        );
     }
 }

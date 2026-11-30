@@ -9,12 +9,21 @@ use super::{NetworkModel, NetworkMsg};
 #[derive(Clone, Debug, Default)]
 pub struct AuthFormState {
     pub ssid: String,
+    pub security: String,
     pub identity: String,
     pub password: String,
     pub no_ca_cert: bool,
     pub is_enterprise: bool,
     pub error_msg: Option<String>,
     pub is_connecting: bool,
+}
+
+pub fn is_auth_input_valid(is_enterprise: bool, identity: &str, password: &str) -> bool {
+    if is_enterprise {
+        !identity.trim().is_empty() && !password.is_empty()
+    } else {
+        password.len() >= 8
+    }
 }
 
 pub fn build_auth_form(
@@ -26,19 +35,16 @@ pub fn build_auth_form(
     drawer.add_css_class("card-drawer-inner");
     drawer.set_hexpand(true);
 
+    let scoped_auth = auth_state.filter(|a| a.ssid == net.ssid);
     let is_ent = net.security.contains("802.1X") || net.security.contains("EAP");
-    let cur_identity = auth_state.map(|a| a.identity.as_str()).unwrap_or("");
-    let cur_pass = auth_state.map(|a| a.password.as_str()).unwrap_or("");
-    let cur_no_ca = auth_state.map(|a| a.no_ca_cert).unwrap_or(true);
-    let cur_err = auth_state.and_then(|a| a.error_msg.as_deref());
-    let is_connecting = auth_state.map(|a| a.is_connecting).unwrap_or(false);
+    let cur_identity = scoped_auth.map(|a| a.identity.as_str()).unwrap_or("");
+    let cur_pass = scoped_auth.map(|a| a.password.as_str()).unwrap_or("");
+    let cur_no_ca = scoped_auth.map(|a| a.no_ca_cert).unwrap_or(true);
+    let cur_err = scoped_auth.and_then(|a| a.error_msg.as_deref());
+    let is_connecting = scoped_auth.map(|a| a.is_connecting).unwrap_or(false);
 
     // Construct Connect Button first so text entry listeners can update its sensitivity
-    let is_valid_init = if is_ent {
-        !cur_identity.trim().is_empty() && !cur_pass.trim().is_empty()
-    } else {
-        cur_pass.len() >= 8
-    };
+    let is_valid_init = is_auth_input_valid(is_ent, cur_identity, cur_pass);
     let conn_btn = Button::new();
     conn_btn.add_css_class("drawer-chip");
     conn_btn.add_css_class("on");
@@ -62,6 +68,7 @@ pub fn build_auth_form(
         id_entry.add_css_class("drawer-entry");
         id_entry.set_placeholder_text(Some(tr("Username / Student ID", "Логин / ID студента")));
         id_entry.set_text(cur_identity);
+        id_entry.set_sensitive(!is_connecting);
         drawer.append(&id_entry);
         Some(id_entry)
     } else {
@@ -74,31 +81,36 @@ pub fn build_auth_form(
     pass_entry.set_placeholder_text(Some(tr("Password", "Пароль сети")));
     pass_entry.set_show_peek_icon(true);
     pass_entry.set_text(cur_pass);
+    pass_entry.set_sensitive(!is_connecting);
     drawer.append(&pass_entry);
 
     // Auto-focus input field and scroll it into view smoothly
-    let focus_target: gtk4::Widget = if let Some(ref id) = id_entry_opt {
-        id.clone().upcast()
-    } else {
-        pass_entry.clone().upcast()
-    };
-    glib::idle_add_local(move || {
-        focus_target.grab_focus();
-        glib::ControlFlow::Break
-    });
+    if !is_connecting {
+        let focus_target: gtk4::Widget = if let Some(ref id) = id_entry_opt {
+            id.clone().upcast()
+        } else {
+            pass_entry.clone().upcast()
+        };
+        glib::idle_add_local(move || {
+            focus_target.grab_focus();
+            glib::ControlFlow::Break
+        });
+    }
 
     // Real-time sensitivity updater on keystroke
     let b_conn = conn_btn.clone();
     let p_entry_clone = pass_entry.clone();
     let id_entry_clone = id_entry_opt.clone();
     let check_valid = move || {
-        let p = p_entry_clone.text().to_string();
-        if is_ent {
-            let id_ok = id_entry_clone.as_ref().map(|id| !id.text().trim().is_empty()).unwrap_or(false);
-            id_ok && !p.trim().is_empty()
-        } else {
-            p.len() >= 8
+        if is_connecting {
+            return false;
         }
+        let p = p_entry_clone.text().to_string();
+        let id = id_entry_clone
+            .as_ref()
+            .map(|e| e.text().to_string())
+            .unwrap_or_default();
+        is_auth_input_valid(is_ent, &id, &p)
     };
 
     let chk_p = check_valid.clone();
@@ -138,6 +150,7 @@ pub fn build_auth_form(
         ));
         ca_check.add_css_class("auth-ca-check");
         ca_check.set_active(cur_no_ca);
+        ca_check.set_sensitive(!is_connecting);
         ca_check.set_tooltip_text(Some(tr(
             "Skip CA server certificate validation (recommended for university networks)",
             "Не проверять сертификат CA (рекомендуется для университетских сетей)",
@@ -162,4 +175,22 @@ pub fn build_auth_form(
     drawer.append(&conn_btn);
 
     drawer
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_auth_input_validation_no_psk_trim() {
+        // PSK with leading/trailing spaces of length 8 is valid (no trim)
+        assert!(is_auth_input_valid(false, "", "        "));
+        assert!(!is_auth_input_valid(false, "", "short7!"));
+        assert!(is_auth_input_valid(false, "", "12345678"));
+
+        // Enterprise requires non-empty trimmed identity and non-empty password
+        assert!(!is_auth_input_valid(true, "   ", "pass"));
+        assert!(!is_auth_input_valid(true, "user", ""));
+        assert!(is_auth_input_valid(true, "user", " "));
+    }
 }

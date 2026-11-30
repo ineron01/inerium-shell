@@ -36,17 +36,7 @@ pub fn scan_dir_for_themes(dir: &Path, map: &mut BTreeMap<String, ThemeConfig>) 
     }
 }
 
-pub fn load_available_themes() -> BTreeMap<String, ThemeConfig> {
-    let mut map = BTreeMap::new();
-
-    // 1. Embedded fallbacks (Default Dark & Default Light)
-    if let Ok(c) = parse_theme_toml(EMBEDDED_DRAGON) {
-        map.insert(c.theme.id.clone(), c);
-    }
-    if let Ok(c) = parse_theme_toml(EMBEDDED_INERIUM_LIGHT) {
-        map.insert(c.theme.id.clone(), c);
-    }
-
+pub fn get_available_theme_roots() -> Vec<PathBuf> {
     let home = get_home();
     let mut theme_roots = vec![
         PathBuf::from("/usr/share/inerium-shell/themes"),
@@ -61,8 +51,21 @@ pub fn load_available_themes() -> BTreeMap<String, ThemeConfig> {
     }
 
     theme_roots.push(home.join(".config/inerium/themes"));
+    theme_roots
+}
 
-    for root in &theme_roots {
+pub fn load_available_themes() -> BTreeMap<String, ThemeConfig> {
+    let mut map = BTreeMap::new();
+
+    // 1. Embedded fallbacks (Default Dark & Default Light)
+    if let Ok(c) = parse_theme_toml(EMBEDDED_DRAGON) {
+        map.insert(c.theme.id.clone(), c);
+    }
+    if let Ok(c) = parse_theme_toml(EMBEDDED_INERIUM_LIGHT) {
+        map.insert(c.theme.id.clone(), c);
+    }
+
+    for root in &get_available_theme_roots() {
         scan_dir_for_themes(root, &mut map);
     }
 

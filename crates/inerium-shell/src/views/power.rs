@@ -19,6 +19,7 @@ pub enum PowerAction {
 
 pub struct PowerMenuModel {
     close_cb: Box<dyn Fn() + 'static>,
+    acted: bool,
 }
 
 #[relm4::component(pub)]
@@ -234,7 +235,10 @@ impl SimpleComponent for PowerMenuModel {
         root: Self::Root,
         sender: ComponentSender<Self>,
     ) -> ComponentParts<Self> {
-        let model = PowerMenuModel { close_cb: init };
+        let model = PowerMenuModel {
+            close_cb: init,
+            acted: false,
+        };
         let widgets = view_output!();
 
         // Keyboard controller for keys 1..5 and Esc
@@ -292,12 +296,19 @@ impl SimpleComponent for PowerMenuModel {
     }
 
     fn update(&mut self, msg: Self::Input, _sender: ComponentSender<Self>) {
+        if self.acted {
+            return;
+        }
+        self.acted = true;
         (self.close_cb)();
         match msg {
             PowerAction::Lock => {
                 thread::spawn(|| {
                     let _ = Command::new("sh")
-                        .args(["-c", "hyprlock || loginctl lock-session"])
+                        .args([
+                            "-c",
+                            "if systemctl --user is-active -q hypridle.service; then loginctl lock-session; else pidof hyprlock >/dev/null || hyprlock; fi",
+                        ])
                         .output();
                 });
             }

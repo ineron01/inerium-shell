@@ -11,6 +11,11 @@ use super::backend::{SavedConn, WifiAp};
 use super::{NetworkModel, NetworkMsg};
 use crate::hw;
 
+pub fn is_open_security(security: &str) -> bool {
+    let s = security.trim();
+    s.is_empty() || s == "--"
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn populate_wifi_list(
     list_box: &gtk4::Box,
@@ -20,6 +25,7 @@ pub fn populate_wifi_list(
     connectivity: hw::NetworkConnectivity,
     expanded_ssid: Option<&str>,
     auth_state: Option<&AuthFormState>,
+    action_error: Option<&str>,
     hotspot_active: bool,
     wifi_enabled: bool,
     is_scanning: bool,
@@ -27,6 +33,14 @@ pub fn populate_wifi_list(
 ) -> Option<gtk4::Box> {
     while let Some(child) = list_box.first_child() {
         list_box.remove(&child);
+    }
+
+    if let Some(err) = action_error {
+        let err_lbl = Label::new(Some(err));
+        err_lbl.add_css_class("auth-error");
+        err_lbl.set_xalign(0.0);
+        err_lbl.set_wrap(true);
+        list_box.append(&err_lbl);
     }
 
     if hotspot_active {
@@ -155,6 +169,7 @@ pub fn populate_wifi_list(
         name_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
         txt.append(&name_lbl);
 
+        let is_open = is_open_security(&net.security);
         let sec_str = if net.is_connecting {
             if let Some(details) = active_details {
                 if !details.band.is_empty() {
@@ -182,6 +197,18 @@ pub fn populate_wifi_list(
                 } else {
                     tr("Sign-in required", "Требуется вход").to_string()
                 }
+            } else if connectivity == hw::NetworkConnectivity::Limited {
+                if let Some(details) = active_details
+                    && !details.ip.is_empty()
+                {
+                    tr_fmt!(
+                        "No internet access • {ip}",
+                        "Нет доступа в интернет • {ip}",
+                        ip = details.ip
+                    )
+                } else {
+                    tr("No internet access", "Нет доступа в интернет").to_string()
+                }
             } else if let Some(details) = active_details {
                 if !details.ip.is_empty() && !details.band.is_empty() {
                     tr_fmt!(
@@ -202,14 +229,14 @@ pub fn populate_wifi_list(
             } else {
                 tr("Connected", "Подключено").to_string()
             }
-        } else if net.security.is_empty() {
+        } else if is_open {
             tr("Open network", "Открытая сеть").to_string()
         } else {
             net.security.clone()
         };
         let sec_lbl = Label::new(Some(&sec_str));
         sec_lbl.add_css_class("card-sub");
-        if !net.is_active && !net.is_connecting && net.security.is_empty() {
+        if !net.is_active && !net.is_connecting && is_open {
             sec_lbl.add_css_class("warning");
         }
         sec_lbl.set_xalign(0.0);
@@ -227,6 +254,9 @@ pub fn populate_wifi_list(
         } else if net.is_active {
             if connectivity == hw::NetworkConnectivity::Portal {
                 badge.set_label(tr("󰖪  Sign in", "󰖪  Войти"));
+                badge.add_css_class("connecting");
+            } else if connectivity == hw::NetworkConnectivity::Limited {
+                badge.set_label(tr("󰖪  No internet", "󰖪  Нет сети"));
                 badge.add_css_class("connecting");
             } else {
                 badge.set_label(tr("󰄬  Connected", "󰄬  В сети"));
@@ -263,7 +293,7 @@ pub fn populate_wifi_list(
 
         // Tooltip on the entire card
         let tooltip_text = if net.is_active {
-            let sec_desc = if net.security.is_empty() {
+            let sec_desc = if is_open {
                 tr("Open", "Открытая").to_string()
             } else {
                 net.security.clone()
@@ -300,7 +330,7 @@ pub fn populate_wifi_list(
             }
             tip
         } else {
-            let sec_desc = if net.security.is_empty() {
+            let sec_desc = if is_open {
                 tr("Open", "Открытая").to_string()
             } else {
                 net.security.clone()
@@ -326,10 +356,7 @@ pub fn populate_wifi_list(
             if net_item.is_active {
                 b_ui.set_label(tr("󰑐 Disconnecting...", "󰑐 Отключение..."));
                 b_ui.set_visible(true);
-            } else if net_item.is_saved
-                || net_item.security.is_empty()
-                || net_item.security.contains("--")
-            {
+            } else if net_item.is_saved || is_open_security(&net_item.security) {
                 b_ui.set_label(tr("󰑐 Connecting...", "󰑐 Подключение..."));
                 b_ui.set_visible(true);
             }
@@ -411,7 +438,7 @@ pub fn populate_wifi_list(
 
                 // 3. Connect / Disconnect chip
                 if net.is_active {
-                    if connectivity.needs_portal_login() {
+                    if connectivity == hw::NetworkConnectivity::Portal {
                         let portal_btn = Button::with_label(tr("󰖟  Sign in", "󰖟  Войти"));
                         portal_btn.add_css_class("drawer-chip");
                         portal_btn.add_css_class("on");
@@ -464,7 +491,7 @@ pub fn populate_wifi_list(
                     err_lbl.set_wrap(true);
                     card.append(&err_lbl);
                 }
-            } else if net.security.is_empty() || net.security.contains("--") {
+            } else if is_open {
                 // Open network actions
                 let drawer = gtk4::Box::new(Orientation::Horizontal, 6);
                 drawer.add_css_class("card-drawer-inner");
@@ -472,7 +499,7 @@ pub fn populate_wifi_list(
                 drawer.set_homogeneous(true);
 
                 if net.is_active {
-                    if connectivity.needs_portal_login() {
+                    if connectivity == hw::NetworkConnectivity::Portal {
                         let portal_btn = Button::with_label(tr("󰖟  Sign in", "󰖟  Войти"));
                         portal_btn.add_css_class("drawer-chip");
                         portal_btn.add_css_class("on");

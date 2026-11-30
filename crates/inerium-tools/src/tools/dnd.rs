@@ -81,15 +81,45 @@ pub fn toggle_dnd() {
     let next_active = !currently_active;
 
     if next_active {
-        let _ = Command::new("makoctl")
+        match Command::new("makoctl")
             .args(["mode", "-a", "dnd", "-a", "do-not-disturb"])
-            .output();
+            .output()
+        {
+            Ok(out) if out.status.success() => {}
+            Ok(out) => {
+                eprintln!(
+                    "inerium-dnd: makoctl failed ({}): {}",
+                    out.status,
+                    String::from_utf8_lossy(&out.stderr).trim()
+                );
+                return;
+            }
+            Err(e) => {
+                eprintln!("inerium-dnd: failed to execute makoctl: {}", e);
+                return;
+            }
+        }
         set_dnd_audio_mute(true);
         set_gsettings_dnd(true);
     } else {
-        let _ = Command::new("makoctl")
+        match Command::new("makoctl")
             .args(["mode", "-r", "dnd", "-r", "do-not-disturb"])
-            .output();
+            .output()
+        {
+            Ok(out) if out.status.success() => {}
+            Ok(out) => {
+                eprintln!(
+                    "inerium-dnd: makoctl failed ({}): {}",
+                    out.status,
+                    String::from_utf8_lossy(&out.stderr).trim()
+                );
+                return;
+            }
+            Err(e) => {
+                eprintln!("inerium-dnd: failed to execute makoctl: {}", e);
+                return;
+            }
+        }
         set_dnd_audio_mute(false);
         set_gsettings_dnd(false);
     }

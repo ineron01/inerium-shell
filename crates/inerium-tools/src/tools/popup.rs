@@ -35,8 +35,8 @@ pub fn run(args: &[String]) {
             .args(["--user", "start", "inerium-popups.service"])
             .status();
 
-        for _ in 0..10 {
-            std::thread::sleep(Duration::from_millis(50));
+        for _ in 0..30 {
+            std::thread::sleep(Duration::from_millis(100));
             if let Ok(mut stream) = UnixStream::connect(&sock_path) {
                 let _ = stream.set_write_timeout(Some(Duration::from_millis(300)));
                 let _ = stream.set_read_timeout(Some(Duration::from_millis(300)));
@@ -44,9 +44,15 @@ pub fn run(args: &[String]) {
                 if stream.write_all(msg.as_bytes()).is_ok() {
                     let mut buf = [0u8; 16];
                     let _ = stream.read(&mut buf);
+                    connected = true;
                     break;
                 }
             }
+        }
+
+        if !connected {
+            eprintln!("inerium-popup: failed to connect to {}", sock_path.display());
+            std::process::exit(1);
         }
     }
 }

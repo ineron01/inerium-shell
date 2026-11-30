@@ -76,6 +76,8 @@ pub struct CameraSessionInfo {
     pub bridge_pid: Option<u32>,
     pub pid: Option<u32>,
     #[serde(default)]
+    pub audio_pid: Option<u32>,
+    #[serde(default)]
     pub aux_pids: Vec<u32>,
 }
 
@@ -91,7 +93,43 @@ impl Default for CameraSessionInfo {
             v4l2_device: None,
             bridge_pid: None,
             pid: None,
+            audio_pid: None,
             aux_pids: Vec::new(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scrcpy_angle_matches_source_and_orientation() {
+        assert_eq!(Orientation::Landscape.scrcpy_angle(CameraSource::Builtin), "0");
+        assert_eq!(Orientation::Portrait.scrcpy_angle(CameraSource::Builtin), "90");
+        assert_eq!(Orientation::Landscape.scrcpy_angle(CameraSource::ExternalBack), "0");
+        assert_eq!(Orientation::Portrait.scrcpy_angle(CameraSource::ExternalBack), "90");
+        assert_eq!(Orientation::Landscape.scrcpy_angle(CameraSource::ExternalFront), "0");
+        assert_eq!(Orientation::Portrait.scrcpy_angle(CameraSource::ExternalFront), "270");
+    }
+
+    #[test]
+    fn camera_session_info_deserializes_without_audio_pid() {
+        let legacy_json = r#"{
+            "is_streaming": true,
+            "source": "ExternalBack",
+            "orientation": "Landscape",
+            "torch": false,
+            "audio": true,
+            "conn_type": "USB",
+            "v4l2_device": "/dev/video0",
+            "bridge_pid": 100,
+            "pid": 200,
+            "aux_pids": [201]
+        }"#;
+        let info: CameraSessionInfo = serde_json::from_str(legacy_json).expect("legacy json should deserialize");
+        assert!(info.is_streaming);
+        assert_eq!(info.audio_pid, None);
+        assert_eq!(info.aux_pids, vec![201]);
     }
 }

@@ -1,12 +1,121 @@
-use std::fs;
-use std::process::{Command, Stdio};
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 
+static PASSWD_FILE_SEQ: AtomicU64 = AtomicU64::new(0);
+
+pub fn run_cmd_timeout(timeout_secs: u64, program: &str, args: &[&str]) -> std::io::Result<Output> {
+    let secs = timeout_secs.to_string();
+    Command::new("timeout")
+        .env("LC_ALL", "C")
+        .arg(&secs)
+        .arg(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+}
+
+pub fn run_nmcli(timeout_secs: u64, args: &[&str]) -> std::io::Result<Output> {
+    run_cmd_timeout(timeout_secs, "nmcli", args)
+}
+
+pub fn run_iw(args: &[&str]) -> std::io::Result<Output> {
+    run_cmd_timeout(2, "iw", args)
+}
+
+pub struct PasswdFileGuard {
+    path: PathBuf,
+}
+
+impl PasswdFileGuard {
+    pub fn create(key: &str, secret: &str) -> Result<Self, String> {
+        if secret.contains('\n') || secret.contains('\r') {
+            return Err("Password must not contain newline characters".to_string());
+        }
+        let base_dir = std::env::var_os("XDG_RUNTIME_DIR")
+            .map(PathBuf::from)
+            .filter(|p| p.is_dir())
+            .unwrap_or_else(std::env::temp_dir);
+        let seq = PASSWD_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let pid = std::process::id();
+        let path = base_dir.join(format!("inerium-nm-pw-{pid}-{seq}.tmp"));
+
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+            .map_err(|e| format!("Failed to create temporary credential file: {e}"))?;
+
+        let content = format!("{key}:{secret}\n");
+        if let Err(e) = file.write_all(content.as_bytes()) {
+            let _ = fs::remove_file(&path);
+            return Err(format!("Failed to write temporary credential file: {e}"));
+        }
+        let _ = file.flush();
+        Ok(Self { path })
+    }
+
+    pub fn path_str(&self) -> &str {
+        self.path.to_str().unwrap_or("")
+    }
+}
+
+impl Drop for PasswdFileGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+pub fn has_wifi_device_in(net_dir: &Path) -> bool {
+    let Ok(entries) = fs::read_dir(net_dir) else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if entry.path().join("wireless").exists() || name.starts_with("wl") {
+            return true;
+        }
+    }
+    false
+}
+
+pub fn has_wifi_device() -> bool {
+    has_wifi_device_in(Path::new("/sys/class/net"))
+}
+
+pub fn list_wifi_interfaces_in(net_dir: &Path) -> Vec<String> {
+    let mut ifaces = Vec::new();
+    if let Ok(entries) = fs::read_dir(net_dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if entry.path().join("wireless").exists() || name.starts_with("wl") {
+                ifaces.push(name);
+            }
+        }
+    }
+    ifaces.sort();
+    ifaces
+}
+
+pub fn list_wifi_interfaces() -> Vec<String> {
+    list_wifi_interfaces_in(Path::new("/sys/class/net"))
+}
+
 pub fn is_wifi_enabled() -> bool {
-    if let Ok(output) = Command::new("nmcli").env("LC_ALL", "C").args(["radio", "wifi"]).output() {
+    if !has_wifi_device() {
+        return false;
+    }
+    if let Ok(output) = run_nmcli(3, &["radio", "wifi"])
+        && output.status.success()
+    {
         return String::from_utf8_lossy(&output.stdout).trim() == "enabled";
     }
-    true
+    false
 }
 
 pub fn split_nmcli_escaped(line: &str) -> Vec<String> {
@@ -37,6 +146,39 @@ pub fn split_nmcli_escaped(line: &str) -> Vec<String> {
     fields
 }
 
+pub fn parse_wifi_connection_meta(raw: &str) -> (bool, Option<String>) {
+    let mut lines = raw.lines();
+    let mode = lines.next().unwrap_or("").trim();
+    let ssid_raw = lines.next().unwrap_or("").trim_end_matches('\r');
+    let is_ap = mode == "ap";
+    let ssid = if ssid_raw.is_empty() {
+        None
+    } else {
+        Some(ssid_raw.to_string())
+    };
+    (is_ap, ssid)
+}
+
+pub fn get_wifi_connection_meta(uuid: &str) -> (bool, Option<String>) {
+    let Ok(out) = run_nmcli(
+        3,
+        &[
+            "-g",
+            "802-11-wireless.mode,802-11-wireless.ssid",
+            "connection",
+            "show",
+            "uuid",
+            uuid,
+        ],
+    ) else {
+        return (false, None);
+    };
+    if !out.status.success() {
+        return (false, None);
+    }
+    parse_wifi_connection_meta(&String::from_utf8_lossy(&out.stdout))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WifiConnStatus {
     pub active_ssid: Option<String>,
@@ -46,23 +188,29 @@ pub struct WifiConnStatus {
 pub fn get_wifi_connection_status() -> WifiConnStatus {
     let mut active = None;
     let mut connecting = None;
-    if let Ok(out) = Command::new("nmcli")
-        .env("LC_ALL", "C")
-        .args(["-t", "-f", "TYPE,NAME,STATE", "connection", "show", "--active"])
-        .stdin(Stdio::null())
-        .output()
+    if let Ok(out) = run_nmcli(3, &["-t", "-f", "UUID,TYPE,STATE,NAME", "connection", "show", "--active"])
+        && out.status.success()
     {
         let text = String::from_utf8_lossy(&out.stdout);
         for line in text.lines() {
             let parts = split_nmcli_escaped(line);
-            if parts.len() >= 3 && (parts[0] == "802-11-wireless" || parts[0] == "wifi") {
-                let name = parts[1].trim().to_string();
+            if parts.len() >= 4 && (parts[1] == "802-11-wireless" || parts[1] == "wifi") {
+                let uuid = parts[0].trim();
                 let state = parts[2].trim();
-                if !name.is_empty() {
+                let fallback_name = parts[3].trim();
+                if uuid.is_empty() {
+                    continue;
+                }
+                let (is_ap, real_ssid) = get_wifi_connection_meta(uuid);
+                if is_ap {
+                    continue;
+                }
+                let ssid = real_ssid.unwrap_or_else(|| fallback_name.to_string());
+                if !ssid.is_empty() {
                     if state == "activated" {
-                        active = Some(name);
+                        active = Some(ssid);
                     } else if state == "activating" {
-                        connecting = Some(name);
+                        connecting = Some(ssid);
                     }
                 }
             }
@@ -97,17 +245,14 @@ impl NetworkConnectivity {
         }
     }
 
+    #[allow(dead_code)]
     pub fn needs_portal_login(self) -> bool {
         matches!(self, Self::Portal | Self::Limited)
     }
 }
 
 pub fn get_network_connectivity() -> NetworkConnectivity {
-    if let Ok(out) = Command::new("nmcli")
-        .env("LC_ALL", "C")
-        .args(["-t", "-f", "CONNECTIVITY", "general"])
-        .stdin(Stdio::null())
-        .output()
+    if let Ok(out) = run_nmcli(3, &["-t", "-f", "CONNECTIVITY", "general"])
         && out.status.success()
     {
         return NetworkConnectivity::from_nmcli(&String::from_utf8_lossy(&out.stdout));
@@ -116,11 +261,7 @@ pub fn get_network_connectivity() -> NetworkConnectivity {
 }
 
 pub fn refresh_network_connectivity() -> NetworkConnectivity {
-    if let Ok(out) = Command::new("timeout")
-        .env("LC_ALL", "C")
-        .args(["5", "nmcli", "networking", "connectivity", "check"])
-        .stdin(Stdio::null())
-        .output()
+    if let Ok(out) = run_nmcli(5, &["networking", "connectivity", "check"])
         && out.status.success()
     {
         return NetworkConnectivity::from_nmcli(&String::from_utf8_lossy(&out.stdout));
@@ -129,12 +270,12 @@ pub fn refresh_network_connectivity() -> NetworkConnectivity {
 }
 
 pub fn open_captive_portal() {
-    let _ = Command::new("xdg-open")
-        .arg("http://detectportal.firefox.com/canonical.html")
+    let mut cmd = Command::new("xdg-open");
+    cmd.arg("http://detectportal.firefox.com/canonical.html")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
+        .stderr(Stdio::null());
+    let _ = super::spawn_reaped(cmd);
 }
 
 pub fn notify_network_changed() {
@@ -143,10 +284,7 @@ pub fn notify_network_changed() {
 
 pub fn set_wifi_enabled_sync(enable: bool) {
     let val = if enable { "on" } else { "off" };
-    let _ = Command::new("nmcli")
-        .args(["radio", "wifi", val])
-        .stdin(Stdio::null())
-        .output();
+    let _ = run_nmcli(5, &["radio", "wifi", val]);
     notify_network_changed();
 }
 
@@ -157,11 +295,8 @@ pub fn toggle_wifi(enable: bool) {
 }
 
 pub fn is_wifi_device_ready() -> bool {
-    if let Ok(out) = Command::new("nmcli")
-        .env("LC_ALL", "C")
-        .args(["-t", "-f", "TYPE,STATE", "dev", "status"])
-        .stdin(Stdio::null())
-        .output()
+    if let Ok(out) = run_nmcli(3, &["-t", "-f", "TYPE,STATE", "dev", "status"])
+        && out.status.success()
     {
         let text = String::from_utf8_lossy(&out.stdout);
         for line in text.lines() {
@@ -189,30 +324,26 @@ pub fn wait_for_wifi_ready(timeout: std::time::Duration) -> bool {
 }
 
 pub fn is_hotspot_active() -> bool {
-    // 1. Check AP mode via iw (1 ms)
-    if let Ok(entries) = fs::read_dir("/sys/class/net") {
-        for entry in entries.flatten() {
-            let iface = entry.file_name().to_string_lossy().into_owned();
-            if iface.starts_with("wl")
-                && let Ok(out) = Command::new("iw").args(["dev", &iface, "info"]).output()
-                    && String::from_utf8_lossy(&out.stdout).contains("type AP") {
-                        return true;
-                    }
+    // 1. Check AP mode via iw (1 ms) on sorted Wi-Fi interfaces
+    for iface in list_wifi_interfaces() {
+        if let Ok(out) = run_iw(&["dev", &iface, "info"])
+            && out.status.success()
+            && String::from_utf8_lossy(&out.stdout).contains("type AP")
+        {
+            return true;
         }
     }
 
-    // 2. Check active hotspot connection via nmcli
-    if let Ok(out) = Command::new("nmcli")
-        .env("LC_ALL", "C")
-        .args(["-t", "-f", "TYPE,NAME", "connection", "show", "--active"])
-        .output()
+    // 2. Fallback: check active Wi-Fi connection mode == ap via nmcli
+    if let Ok(out) = run_nmcli(3, &["-t", "-f", "UUID,TYPE", "connection", "show", "--active"])
+        && out.status.success()
     {
         let text = String::from_utf8_lossy(&out.stdout);
         for line in text.lines() {
             let parts = split_nmcli_escaped(line);
-            if parts.len() >= 2 && (parts[0] == "802-11-wireless" || parts[0] == "wifi") {
-                let name = parts[1].trim().to_string();
-                if name == "Hotspot" || name == "inerium-hotspot" {
+            if parts.len() >= 2 && (parts[1] == "802-11-wireless" || parts[1] == "wifi") {
+                let uuid = parts[0].trim();
+                if !uuid.is_empty() && get_wifi_connection_meta(uuid).0 {
                     return true;
                 }
             }
@@ -233,23 +364,26 @@ pub fn is_bluetooth_rfkill_unblocked() -> bool {
         return false;
     }
 
+    let mut found_bt = false;
+    let mut any_unblocked = false;
     if let Ok(entries) = fs::read_dir("/sys/class/rfkill") {
         for entry in entries.flatten() {
             let tpath = entry.path().join("type");
             if let Ok(t) = fs::read_to_string(&tpath)
                 && t.trim() == "bluetooth"
             {
+                found_bt = true;
                 let spath = entry.path().join("state");
                 if let Ok(s) = fs::read_to_string(&spath)
-                    && s.trim() == "0"
+                    && s.trim() != "0"
                 {
-                    return false;
+                    any_unblocked = true;
                 }
             }
         }
     }
 
-    true
+    if found_bt { any_unblocked } else { true }
 }
 
 pub fn is_bluetooth_enabled() -> bool {
@@ -260,6 +394,7 @@ pub fn is_bluetooth_enabled() -> bool {
     // Check bluetoothctl show with external timeout
     if let Ok(output) = Command::new("timeout")
         .args(["2", "bluetoothctl", "show"])
+        .env("LC_ALL", "C.UTF-8")
         .stdin(Stdio::null())
         .output()
     {
@@ -281,13 +416,15 @@ pub fn wait_for_bluetooth_ready(timeout: std::time::Duration) -> bool {
 
 pub fn set_bluetooth_enabled_sync(enable: bool) {
     if enable {
-        let _ = Command::new("rfkill")
-            .args(["unblock", "bluetooth"])
+        let _ = Command::new("timeout")
+            .args(["2", "rfkill", "unblock", "bluetooth"])
+            .env("LC_ALL", "C.UTF-8")
             .stdin(Stdio::null())
             .output();
         for _ in 0..10 {
             if let Ok(out) = Command::new("timeout")
                 .args(["2", "bluetoothctl", "show"])
+                .env("LC_ALL", "C.UTF-8")
                 .stdin(Stdio::null())
                 .output()
                 && String::from_utf8_lossy(&out.stdout).contains("Powered: yes")
@@ -296,6 +433,7 @@ pub fn set_bluetooth_enabled_sync(enable: bool) {
             }
             let _ = Command::new("timeout")
                 .args(["2", "bluetoothctl", "power", "on"])
+                .env("LC_ALL", "C.UTF-8")
                 .stdin(Stdio::null())
                 .output();
             std::thread::sleep(std::time::Duration::from_millis(150));
@@ -303,6 +441,7 @@ pub fn set_bluetooth_enabled_sync(enable: bool) {
     } else {
         let _ = Command::new("timeout")
             .args(["2", "bluetoothctl", "power", "off"])
+            .env("LC_ALL", "C.UTF-8")
             .stdin(Stdio::null())
             .output();
     }
@@ -358,15 +497,23 @@ pub fn parse_active_wifi_details(iw_text: &str, nm_text: &str) -> Option<ActiveW
     };
 
     let mut ip = String::new();
+    let mut ip6 = String::new();
     let mut gateway = String::new();
 
     for line in nm_text.lines() {
         let trimmed = line.trim();
         if trimmed.starts_with("IP4.ADDRESS") {
-            if let Some(val) = trimmed.split(':').nth(1) {
+            if let Some((_, val)) = trimmed.split_once(':') {
                 let clean_ip = val.split('/').next().unwrap_or(val).trim();
                 if !clean_ip.is_empty() && ip.is_empty() {
                     ip = clean_ip.to_string();
+                }
+            }
+        } else if trimmed.starts_with("IP6.ADDRESS") {
+            if let Some((_, val)) = trimmed.split_once(':') {
+                let clean_ip6 = val.split('/').next().unwrap_or(val).trim();
+                if !clean_ip6.is_empty() && !clean_ip6.starts_with("fe80:") && ip6.is_empty() {
+                    ip6 = clean_ip6.to_string();
                 }
             }
         } else if let Some(val) = trimmed.strip_prefix("IP4.GATEWAY:") {
@@ -375,6 +522,9 @@ pub fn parse_active_wifi_details(iw_text: &str, nm_text: &str) -> Option<ActiveW
                 gateway = clean_gw.to_string();
             }
         }
+    }
+    if ip.is_empty() && !ip6.is_empty() {
+        ip = ip6;
     }
 
     Some(ActiveWifiDetails {
@@ -386,74 +536,60 @@ pub fn parse_active_wifi_details(iw_text: &str, nm_text: &str) -> Option<ActiveW
     })
 }
 
-pub fn get_active_wifi_details() -> Option<ActiveWifiDetails> {
-    if is_hotspot_active() {
+pub fn get_active_wifi_details_for(
+    hotspot_active: bool,
+    active_ssid: Option<&str>,
+) -> Option<ActiveWifiDetails> {
+    if hotspot_active || active_ssid.is_none() {
         return None;
     }
-    let _ = get_active_wifi_ssid()?;
 
-    let mut fallback_iface = None;
-    let mut up_iface = None;
-    if let Ok(entries) = fs::read_dir("/sys/class/net") {
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if name.starts_with("wl") {
-                let is_up = fs::read_to_string(entry.path().join("operstate"))
-                    .map(|s| s.trim() == "up")
-                    .unwrap_or(false);
-                if is_up {
-                    up_iface = Some(name);
-                    break;
-                }
-                if fallback_iface.is_none() {
-                    fallback_iface = Some(name);
-                }
-            }
-        }
-    }
-    let iface = up_iface.or(fallback_iface)?;
+    let ifaces = list_wifi_interfaces();
+    let up_iface = ifaces.iter().find(|name| {
+        fs::read_to_string(Path::new("/sys/class/net").join(name).join("operstate"))
+            .map(|s| s.trim() == "up")
+            .unwrap_or(false)
+    });
+    let iface = up_iface.or_else(|| ifaces.first())?;
 
-    let out = Command::new("iw")
-        .args(["dev", &iface, "link"])
-        .output()
-        .ok()?;
+    let out = run_iw(&["dev", iface, "link"]).ok()?;
     let iw_text = String::from_utf8_lossy(&out.stdout);
 
-    let nm_text = Command::new("nmcli")
-        .env("LC_ALL", "C")
-        .args(["-t", "-f", "IP4.ADDRESS,IP4.GATEWAY", "dev", "show", &iface])
-        .output()
+    let nm_text = run_nmcli(3, &["-t", "-f", "IP4.ADDRESS,IP4.GATEWAY,IP6.ADDRESS", "dev", "show", iface])
         .map(|nm_out| String::from_utf8_lossy(&nm_out.stdout).into_owned())
         .unwrap_or_default();
 
     parse_active_wifi_details(&iw_text, &nm_text)
 }
 
+#[allow(dead_code)]
+pub fn get_active_wifi_details() -> Option<ActiveWifiDetails> {
+    let hotspot = is_hotspot_active();
+    let active_ssid = get_active_wifi_ssid();
+    get_active_wifi_details_for(hotspot, active_ssid.as_deref())
+}
+
 pub fn set_connection_autoconnect(uuid: &str, enable: bool) -> bool {
     let val = if enable { "yes" } else { "no" };
-    Command::new("nmcli")
-        .args(["connection", "modify", uuid, "connection.autoconnect", val])
-        .stdin(Stdio::null())
-        .status()
-        .map(|s| s.success())
+    run_nmcli(5, &["connection", "modify", "uuid", uuid, "connection.autoconnect", val])
+        .map(|o| o.status.success())
         .unwrap_or(false)
 }
 
 pub fn delete_connection(uuid: &str) -> bool {
-    Command::new("nmcli")
-        .args(["connection", "delete", "uuid", uuid])
-        .stdin(Stdio::null())
-        .status()
-        .map(|s| s.success())
+    run_nmcli(5, &["connection", "delete", "uuid", uuid])
+        .map(|o| o.status.success())
         .unwrap_or(false)
 }
 
-pub fn get_bluetooth_device_meta(mac: &str) -> (bool, Option<u8>) {
+pub fn get_bluetooth_device_meta(mac: &str) -> (bool, Option<u8>, Option<String>) {
     let mut trusted = false;
     let mut battery = None;
+    let mut icon = None;
 
     if let Ok(out) = Command::new("timeout")
         .args(["2", "bluetoothctl", "info", mac])
+        .env("LC_ALL", "C.UTF-8")
         .stdin(Stdio::null())
         .output()
     {
@@ -462,6 +598,11 @@ pub fn get_bluetooth_device_meta(mac: &str) -> (bool, Option<u8>) {
             let trimmed = line.trim();
             if trimmed.starts_with("Trusted:") {
                 trusted = trimmed.contains("yes");
+            } else if let Some(rest) = trimmed.strip_prefix("Icon:") {
+                let val = rest.trim();
+                if !val.is_empty() {
+                    icon = Some(val.to_string());
+                }
             } else if trimmed.starts_with("Battery Percentage:") {
                 if let Some((_, rest)) = trimmed.split_once('(')
                     && let Some((num_str, _)) = rest.split_once(')')
@@ -478,13 +619,14 @@ pub fn get_bluetooth_device_meta(mac: &str) -> (bool, Option<u8>) {
         }
     }
 
-    (trusted, battery)
+    (trusted, battery, icon)
 }
 
 pub fn set_bluetooth_trusted(mac: &str, trust: bool) -> bool {
     let cmd = if trust { "trust" } else { "untrust" };
     Command::new("timeout")
         .args(["2", "bluetoothctl", cmd, mac])
+        .env("LC_ALL", "C.UTF-8")
         .stdin(Stdio::null())
         .status()
         .map(|s| s.success())
@@ -494,10 +636,83 @@ pub fn set_bluetooth_trusted(mac: &str, trust: bool) -> bool {
 pub fn remove_bluetooth_device(mac: &str) -> bool {
     Command::new("timeout")
         .args(["2", "bluetoothctl", "remove", mac])
+        .env("LC_ALL", "C.UTF-8")
         .stdin(Stdio::null())
         .status()
         .map(|s| s.success())
         .unwrap_or(false)
+}
+
+pub fn find_wifi_connection_uuid_by_ssid(ssid: &str) -> Option<String> {
+    let out = run_nmcli(3, &["-t", "-f", "UUID,TYPE,NAME", "connection", "show"]).ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut name_fallback = None;
+    for line in text.lines() {
+        let parts = split_nmcli_escaped(line);
+        if parts.len() >= 3 && (parts[1] == "802-11-wireless" || parts[1] == "wifi") {
+            let uuid = parts[0].trim();
+            let name = parts[2].trim();
+            if uuid.is_empty() {
+                continue;
+            }
+            let (is_ap, real_ssid) = get_wifi_connection_meta(uuid);
+            if is_ap {
+                continue;
+            }
+            if let Some(real_ssid) = real_ssid {
+                if real_ssid == ssid {
+                    return Some(uuid.to_string());
+                }
+            } else if name == ssid && name_fallback.is_none() {
+                name_fallback = Some(uuid.to_string());
+            }
+        }
+    }
+    name_fallback
+}
+
+fn extract_uuid_from_nmcli_add(stdout: &str) -> Option<String> {
+    for part in stdout.split('(') {
+        if let Some((candidate, _)) = part.split_once(')') {
+            let c = candidate.trim();
+            if c.len() == 36 && c.chars().filter(|&ch| ch == '-').count() == 4 {
+                return Some(c.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn nmcli_error_message(out: &Output) -> String {
+    let err_msg = String::from_utf8_lossy(&out.stderr).trim().to_string();
+    if err_msg.is_empty() {
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    } else {
+        err_msg
+    }
+}
+
+fn activate_connection_with_secret(
+    uuid: &str,
+    passwd_key: Option<(&str, &str)>,
+) -> Result<(), String> {
+    let _guard = match passwd_key {
+        Some((key, secret)) => Some(PasswdFileGuard::create(key, secret)?),
+        None => None,
+    };
+    let mut args = vec!["--wait", "15", "connection", "up", "uuid", uuid];
+    if let Some(ref g) = _guard {
+        args.push("passwd-file");
+        args.push(g.path_str());
+    }
+    match run_nmcli(18, &args) {
+        Ok(out) if out.status.success() => Ok(()),
+        Ok(out) => Err(nmcli_error_message(&out)),
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 pub fn connect_enterprise_wifi(
@@ -506,100 +721,164 @@ pub fn connect_enterprise_wifi(
     password: &str,
     no_ca_cert: bool,
 ) -> Result<(), String> {
-    let exists = Command::new("nmcli")
-        .args(["-t", "-f", "NAME", "connection", "show"])
-        .output()
-        .map(|o| {
-            String::from_utf8_lossy(&o.stdout)
-                .lines()
-                .any(|l| l.trim() == ssid)
-        })
-        .unwrap_or(false);
+    let existing_uuid = find_wifi_connection_uuid_by_ssid(ssid);
+    let existed = existing_uuid.is_some();
 
-    let cfg_ok = if exists {
+    let uuid = if let Some(uuid) = existing_uuid {
         let mut mod_args = vec![
-            "connection".to_string(),
-            "modify".to_string(),
-            "id".to_string(),
-            ssid.to_string(),
-            "wifi-sec.key-mgmt".to_string(),
-            "wpa-eap".to_string(),
-            "802-1x.eap".to_string(),
-            "peap".to_string(),
-            "802-1x.phase2-auth".to_string(),
-            "mschapv2".to_string(),
-            "802-1x.identity".to_string(),
-            identity.to_string(),
-            "802-1x.password".to_string(),
-            password.to_string(),
+            "connection",
+            "modify",
+            "uuid",
+            &uuid,
+            "wifi-sec.key-mgmt",
+            "wpa-eap",
+            "wifi-sec.psk",
+            "",
+            "802-1x.eap",
+            "peap",
+            "802-1x.phase2-auth",
+            "mschapv2",
+            "802-1x.identity",
+            identity,
+            "802-1x.password-flags",
+            "0",
         ];
         if no_ca_cert {
-            mod_args.push("802-1x.ca-cert".to_string());
-            mod_args.push("".to_string());
+            mod_args.push("802-1x.ca-cert");
+            mod_args.push("");
         }
-        Command::new("nmcli")
-            .args(&mod_args)
-            .stdin(Stdio::null())
-            .output()
-            .map(|o| o.status.success())
-            .unwrap_or(false)
+        let out = run_nmcli(5, &mod_args).map_err(|e| e.to_string())?;
+        if !out.status.success() {
+            return Err(nmcli_error_message(&out));
+        }
+        uuid
     } else {
         let mut add_args = vec![
-            "connection".to_string(),
-            "add".to_string(),
-            "type".to_string(),
-            "wifi".to_string(),
-            "con-name".to_string(),
-            ssid.to_string(),
-            "ifname".to_string(),
-            "*".to_string(),
-            "ssid".to_string(),
-            ssid.to_string(),
-            "wifi-sec.key-mgmt".to_string(),
-            "wpa-eap".to_string(),
-            "802-1x.eap".to_string(),
-            "peap".to_string(),
-            "802-1x.phase2-auth".to_string(),
-            "mschapv2".to_string(),
-            "802-1x.identity".to_string(),
-            identity.to_string(),
-            "802-1x.password".to_string(),
-            password.to_string(),
+            "connection",
+            "add",
+            "type",
+            "wifi",
+            "con-name",
+            ssid,
+            "ifname",
+            "*",
+            "ssid",
+            ssid,
+            "wifi-sec.key-mgmt",
+            "wpa-eap",
+            "802-1x.eap",
+            "peap",
+            "802-1x.phase2-auth",
+            "mschapv2",
+            "802-1x.identity",
+            identity,
+            "802-1x.password-flags",
+            "0",
         ];
         if no_ca_cert {
-            add_args.push("802-1x.ca-cert".to_string());
-            add_args.push("".to_string());
+            add_args.push("802-1x.ca-cert");
+            add_args.push("");
         }
-        Command::new("nmcli")
-            .args(&add_args)
-            .stdin(Stdio::null())
-            .output()
-            .map(|o| o.status.success())
-            .unwrap_or(false)
+        let out = run_nmcli(5, &add_args).map_err(|e| e.to_string())?;
+        if !out.status.success() {
+            return Err(nmcli_error_message(&out));
+        }
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        extract_uuid_from_nmcli_add(&stdout)
+            .or_else(|| find_wifi_connection_uuid_by_ssid(ssid))
+            .ok_or_else(|| "Failed to resolve UUID for created 802.1X profile".to_string())?
     };
 
-    if !cfg_ok {
-        return Err("Failed to configure 802.1X enterprise profile".to_string());
+    let res = activate_connection_with_secret(&uuid, Some(("802-1x.password", password)));
+    if res.is_err() && !existed {
+        let _ = delete_connection(&uuid);
     }
+    res
+}
 
-    let up_res = Command::new("nmcli")
-        .args(["--wait", "15", "connection", "up", "id", ssid])
-        .stdin(Stdio::null())
-        .output();
+pub fn key_mgmt_for_security(security: &str) -> &'static str {
+    if (security.contains("WPA3") && !security.contains("WPA2") && !security.contains("WPA1"))
+        || (security.contains("SAE") && !security.contains("WPA2"))
+    {
+        "sae"
+    } else {
+        "wpa-psk"
+    }
+}
 
-    match up_res {
-        Ok(out) if out.status.success() => Ok(()),
-        Ok(out) => {
-            let err_msg = String::from_utf8_lossy(&out.stderr).trim().to_string();
-            let msg = if err_msg.is_empty() {
-                String::from_utf8_lossy(&out.stdout).trim().to_string()
-            } else {
-                err_msg
-            };
-            Err(msg)
+pub fn connect_psk_wifi(ssid: &str, password: &str, security: &str) -> Result<(), String> {
+    let existing_uuid = find_wifi_connection_uuid_by_ssid(ssid);
+    let existed = existing_uuid.is_some();
+
+    let uuid = if let Some(uuid) = existing_uuid {
+        uuid
+    } else {
+        let key_mgmt = key_mgmt_for_security(security);
+        let add_args = [
+            "connection",
+            "add",
+            "type",
+            "wifi",
+            "con-name",
+            ssid,
+            "ifname",
+            "*",
+            "ssid",
+            ssid,
+            "wifi-sec.key-mgmt",
+            key_mgmt,
+        ];
+        let out = run_nmcli(5, &add_args).map_err(|e| e.to_string())?;
+        if !out.status.success() {
+            return Err(nmcli_error_message(&out));
         }
-        Err(e) => Err(e.to_string()),
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        extract_uuid_from_nmcli_add(&stdout)
+            .or_else(|| find_wifi_connection_uuid_by_ssid(ssid))
+            .ok_or_else(|| "Failed to resolve UUID for created Wi-Fi profile".to_string())?
+    };
+
+    let res = activate_connection_with_secret(&uuid, Some(("802-11-wireless-security.psk", password)));
+    if res.is_err() && !existed {
+        let _ = delete_connection(&uuid);
     }
+    res
+}
+
+pub fn connect_open_wifi(ssid: &str) -> Result<(), String> {
+    let existing_uuid = find_wifi_connection_uuid_by_ssid(ssid);
+    let existed = existing_uuid.is_some();
+
+    let uuid = if let Some(uuid) = existing_uuid {
+        uuid
+    } else {
+        let add_args = [
+            "connection",
+            "add",
+            "type",
+            "wifi",
+            "con-name",
+            ssid,
+            "ifname",
+            "*",
+            "ssid",
+            ssid,
+        ];
+        let out = run_nmcli(5, &add_args).map_err(|e| e.to_string())?;
+        if !out.status.success() {
+            return Err(nmcli_error_message(&out));
+        }
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        extract_uuid_from_nmcli_add(&stdout)
+            .or_else(|| find_wifi_connection_uuid_by_ssid(ssid))
+            .ok_or_else(|| "Failed to resolve UUID for created Wi-Fi profile".to_string())?
+    };
+
+    let res = activate_connection_with_secret(&uuid, None);
+    if res.is_err() && !existed {
+        let _ = delete_connection(&uuid);
+    }
+    res
 }
 
 #[cfg(test)]
@@ -664,5 +943,66 @@ mod tests {
         assert_eq!(fields[1], "My:WiFi\\:Net");
         assert_eq!(fields[2], "80");
         assert_eq!(fields[3], "WPA2");
+
+        let special = "1234-uuid:802-11-wireless:-dash\\:ineron's Network";
+        let fields2 = split_nmcli_escaped(special);
+        assert_eq!(fields2.len(), 3);
+        assert_eq!(fields2[2], "-dash:ineron's Network");
+    }
+
+    #[test]
+    fn test_has_wifi_device_and_sorted_interfaces() {
+        let dir = std::env::temp_dir().join(format!("inerium-shell-net-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("eth0")).unwrap();
+        assert!(!has_wifi_device_in(&dir));
+
+        fs::create_dir_all(dir.join("wlan1/wireless")).unwrap();
+        fs::create_dir_all(dir.join("wlan0/wireless")).unwrap();
+        assert!(has_wifi_device_in(&dir));
+        assert_eq!(list_wifi_interfaces_in(&dir), vec!["wlan0", "wlan1"]);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_passwd_file_guard_creates_0600_and_removes_on_drop() {
+        let path_copy;
+        {
+            let guard = PasswdFileGuard::create("802-11-wireless-security.psk", "s3cr3tPass!")
+                .expect("passwd file should be created");
+            path_copy = PathBuf::from(guard.path_str());
+            assert!(path_copy.exists());
+            let content = fs::read_to_string(&path_copy).unwrap();
+            assert_eq!(content, "802-11-wireless-security.psk:s3cr3tPass!\n");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = fs::metadata(&path_copy).unwrap().permissions().mode() & 0o777;
+                assert_eq!(mode, 0o600);
+            }
+        }
+        assert!(!path_copy.exists());
+
+        assert!(PasswdFileGuard::create("802-11-wireless-security.psk", "bad\npass").is_err());
+        assert!(PasswdFileGuard::create("802-11-wireless-security.psk", "bad\rpass").is_err());
+    }
+
+    #[test]
+    fn test_key_mgmt_for_security_and_parse_meta() {
+        assert_eq!(key_mgmt_for_security("WPA3"), "sae");
+        assert_eq!(key_mgmt_for_security("SAE"), "sae");
+        assert_eq!(key_mgmt_for_security("WPA2 WPA3"), "wpa-psk");
+        assert_eq!(key_mgmt_for_security("WPA2"), "wpa-psk");
+
+        assert_eq!(
+            parse_wifi_connection_meta("ap\nInerium-Hotspot\n"),
+            (true, Some("Inerium-Hotspot".to_string()))
+        );
+        assert_eq!(
+            parse_wifi_connection_meta("infrastructure\nHome WiFi\n"),
+            (false, Some("Home WiFi".to_string()))
+        );
+        assert_eq!(parse_wifi_connection_meta("\n\n"), (false, None));
     }
 }

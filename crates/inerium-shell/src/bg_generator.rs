@@ -135,8 +135,24 @@ impl BackgroundSpec {
             }
         }
 
-        img.save(&target_path)
-            .map_err(|e| format!("Failed to save background image: {e}"))?;
+        static BG_TMP_COUNTER: std::sync::atomic::AtomicU64 =
+            std::sync::atomic::AtomicU64::new(0);
+        let pid = std::process::id();
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let seq = BG_TMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let tmp_path = target_path.with_file_name(format!(".bg.tmp.{pid}.{nanos}.{seq}.png"));
+
+        if let Err(e) = img.save(&tmp_path) {
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err(format!("Failed to save background image: {e}"));
+        }
+        if let Err(e) = std::fs::rename(&tmp_path, &target_path) {
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err(format!("Failed to finalize background image: {e}"));
+        }
 
         Ok(target_path)
     }

@@ -39,17 +39,23 @@ pub fn atomic_write(path: &Path, content: &str) -> std::io::Result<()> {
     };
     let path = &resolved;
 
+    static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
     let pid = std::process::id();
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
     let filename = path
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("inerium");
-    let tmp_name = format!(".{filename}.tmp.{pid}");
+    let tmp_name = format!(".{filename}.tmp.{pid}.{nanos}.{seq}");
     let tmp_path = path.with_file_name(tmp_name);
-    let _ = fs::remove_file(&tmp_path);
 
     let res = (|| -> std::io::Result<()> {
         let mut file = fs::OpenOptions::new()
@@ -148,7 +154,16 @@ pub fn atomic_write_nofollow(path: &Path, content: &str, mode: u32) -> std::io::
     res
 }
 
+fn sanitize_ini_value(s: &str) -> String {
+    s.chars()
+        .map(|c| if c == '\r' || c == '\n' { ' ' } else { c })
+        .collect()
+}
+
 pub fn update_kdeglobals(path: &Path, scheme_name: &str, theme_name: &str, icon_theme: &str, kde_colors: &str) {
+    let scheme_name = sanitize_ini_value(scheme_name);
+    let theme_name = sanitize_ini_value(theme_name);
+    let icon_theme = sanitize_ini_value(icon_theme);
     let existing = fs::read_to_string(path).unwrap_or_default();
     let mut sections: Vec<(String, Vec<String>)> = Vec::new();
     let mut current_sec_name = String::new();
@@ -316,7 +331,7 @@ pub fn run_theme_hooks(theme: &ThemeConfig) {
                 {
                     continue;
                 }
-                let _ = Command::new(&path)
+                if let Ok(mut child) = Command::new(&path)
                     .args([
                         &theme.theme.variant,
                         &theme.theme.id,
@@ -326,7 +341,12 @@ pub fn run_theme_hooks(theme: &ThemeConfig) {
                     .stdin(Stdio::null())
                     .stdout(Stdio::null())
                     .stderr(Stdio::null())
-                    .spawn();
+                    .spawn()
+                {
+                    std::thread::spawn(move || {
+                        let _ = child.wait();
+                    });
+                }
             }
         }
     }
@@ -510,7 +530,7 @@ pub fn apply_theme(theme: &ThemeConfig) {
 
     // 3b. XDG Desktop Portal GTK (refresh CSS cache for file/app choosers)
     let _ = Command::new("systemctl")
-        .args(["--user", "try-restart", "xdg-desktop-portal-gtk"])
+        .args(["--user", "try-restart", "--no-block", "xdg-desktop-portal-gtk"])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status();
@@ -642,7 +662,7 @@ pub fn apply_theme(theme: &ThemeConfig) {
 
     // 10. SwayOSD
     let _ = Command::new("systemctl")
-        .args(["--user", "try-restart", "swayosd-server.service"])
+        .args(["--user", "try-restart", "--no-block", "swayosd-server.service"])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status();
@@ -720,18 +740,24 @@ pub fn apply_theme(theme: &ThemeConfig) {
                         .stderr(Stdio::null())
                         .spawn();
                 }
-            } else if Command::new("pgrep")
-                .args(["-x", "hyprsunset"])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status()
-                .is_ok_and(|s| s.success())
-            {
-                let _ = Command::new("hyprctl")
-                    .args(["hyprsunset", "identity"])
+            } else {
+                let mut cmd = Command::new("pgrep");
+                if let Ok(meta) = fs::metadata("/proc/self") {
+                    cmd.args(["-u", &meta.uid().to_string()]);
+                }
+                let hyprsunset_running = cmd
+                    .args(["-x", "hyprsunset"])
                     .stdout(Stdio::null())
                     .stderr(Stdio::null())
-                    .status();
+                    .status()
+                    .is_ok_and(|s| s.success());
+                if hyprsunset_running {
+                    let _ = Command::new("hyprctl")
+                        .args(["hyprsunset", "identity"])
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .status();
+                }
             }
         }
     }

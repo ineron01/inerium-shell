@@ -209,8 +209,8 @@ fn process_image_item(
     // Generate thumbnail using ImageMagick
     if !thumb_path.exists() {
         let size_arg = format!("{}x{}", THUMB_SIZE, THUMB_SIZE);
-        if let Ok(mut child) = Command::new("magick")
-            .args(["-", "-thumbnail", &size_arg, thumb_path.to_str().unwrap_or("")])
+        if let Ok(mut child) = Command::new("timeout")
+            .args(["5", "magick", "-", "-thumbnail", &size_arg, thumb_path.to_str().unwrap_or("")])
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::null())

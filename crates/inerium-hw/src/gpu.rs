@@ -52,22 +52,34 @@ pub fn scan_gpus() -> Vec<GpuDevice> {
 pub fn has_envycontrol() -> bool {
     Command::new("envycontrol")
         .arg("--query")
+        .env("LC_ALL", "C")
         .output()
         .is_ok_and(|o| o.status.success())
 }
 
-pub fn get_gpu_mode() -> String {
-    if let Ok(output) = Command::new("envycontrol").arg("--query").output() {
-        let s = String::from_utf8_lossy(&output.stdout).trim().to_lowercase();
-        if s.contains("hybrid") {
-            return "hybrid".to_string();
-        } else if s.contains("integrated") {
-            return "integrated".to_string();
-        } else if s.contains("nvidia") {
-            return "nvidia".to_string();
-        }
+pub fn query_gpu_mode() -> Option<String> {
+    let output = Command::new("envycontrol")
+        .arg("--query")
+        .env("LC_ALL", "C")
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
     }
-    "hybrid".to_string()
+    let s = String::from_utf8_lossy(&output.stdout).trim().to_lowercase();
+    if s.contains("hybrid") {
+        Some("hybrid".to_string())
+    } else if s.contains("integrated") {
+        Some("integrated".to_string())
+    } else if s.contains("nvidia") {
+        Some("nvidia".to_string())
+    } else {
+        None
+    }
+}
+
+pub fn get_gpu_mode() -> String {
+    query_gpu_mode().unwrap_or_else(|| "hybrid".to_string())
 }
 
 pub fn switch_gpu_mode(mode: &str) -> bool {

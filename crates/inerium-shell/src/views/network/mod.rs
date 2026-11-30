@@ -3,11 +3,12 @@ pub mod backend;
 pub mod wifi_list;
 
 pub use auth_form::AuthFormState;
-pub use backend::{query_saved_wifi_connections, query_wifi_networks, SavedConn, WifiAp};
+pub use backend::{query_saved_wifi_connections, SavedConn, WifiAp};
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::process::Command;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -17,8 +18,9 @@ use gtk4::{Align, Orientation, PolicyType};
 use inerium_i18n::tr;
 use relm4::prelude::*;
 
-use backend::parse_cmd_output;
-use wifi_list::populate_wifi_list;
+use auth_form::is_auth_input_valid;
+use backend::{parse_cmd_output, query_wifi_networks_with_state};
+use wifi_list::{is_open_security, populate_wifi_list};
 use crate::hw;
 
 pub struct NetworkModel {
@@ -27,12 +29,18 @@ pub struct NetworkModel {
     pub hotspot_active: bool,
     pub active_ssid: Option<String>,
     pub connecting_ssid: Option<String>,
+    pub is_disconnecting: bool,
+    pub wifi_toggle_target: Option<(bool, Instant)>,
     pub active_details: Option<hw::network::ActiveWifiDetails>,
     pub connectivity: hw::NetworkConnectivity,
     pub saved_connections: HashMap<String, SavedConn>,
     pub expanded_ssid: Option<String>,
     pub networks: Vec<WifiAp>,
     pub auth_state: Option<AuthFormState>,
+    pub action_error: Option<String>,
+    pub scan_gen: u64,
+    pub connect_gen: u64,
+    pub syncing_switch: Rc<Cell<bool>>,
     pub needs_list_rebuild: Cell<bool>,
     pub nav_cb: std::boxed::Box<dyn Fn(&str) + 'static>,
     #[allow(dead_code)]
@@ -40,17 +48,22 @@ pub struct NetworkModel {
 }
 
 impl NetworkModel {
+    fn is_connecting_in_flight(&self) -> bool {
+        self.is_disconnecting
+            || self.connecting_ssid.is_some()
+            || self.auth_state.as_ref().is_some_and(|a| a.is_connecting)
+    }
+
     fn sync_active_network(&mut self) {
         let act = self.active_ssid.as_deref();
         let conn = self.connecting_ssid.as_deref();
-        let has_ip = self.active_details.as_ref().is_some_and(|d| !d.ip.is_empty());
 
         for net in &mut self.networks {
             let is_target_active = act == Some(&net.ssid);
             let is_target_connecting = conn == Some(&net.ssid);
 
             net.is_active = is_target_active;
-            net.is_connecting = is_target_connecting || (is_target_active && !has_ip);
+            net.is_connecting = is_target_connecting;
             net.is_saved = self.saved_connections.contains_key(&net.ssid);
         }
 
@@ -59,7 +72,7 @@ impl NetworkModel {
             && !self.networks.iter().any(|n| n.ssid == target)
         {
             let is_act = act == Some(target);
-            let is_conn = conn == Some(target) || (is_act && !has_ip);
+            let is_conn = conn == Some(target);
             self.networks.push(WifiAp {
                 ssid: target.to_string(),
                 signal: 100,
@@ -85,18 +98,26 @@ pub enum NetworkMsg {
     ToggleWifi(bool),
     StartRescan,
     InitialScanLoaded {
+        generation: u64,
+        wifi_enabled: bool,
+        hotspot_active: bool,
+        active_ssid: Option<String>,
+        connecting_ssid: Option<String>,
         saved: HashMap<String, SavedConn>,
         networks: Vec<WifiAp>,
         active_details: Option<hw::ActiveWifiDetails>,
         connectivity: hw::NetworkConnectivity,
     },
     ScanProgress {
+        generation: u64,
         networks: Vec<WifiAp>,
         saved: HashMap<String, SavedConn>,
         active_ssid: Option<String>,
         hotspot_active: bool,
     },
     RescanFinished {
+        generation: u64,
+        wifi_enabled: Option<bool>,
         networks: Vec<WifiAp>,
         saved: HashMap<String, SavedConn>,
         active_ssid: Option<String>,
@@ -104,6 +125,7 @@ pub enum NetworkMsg {
     },
     PollStatus,
     StatusPolled {
+        wifi_enabled: bool,
         ssid: Option<String>,
         connecting_ssid: Option<String>,
         hotspot: bool,
@@ -112,8 +134,19 @@ pub enum NetworkMsg {
     },
     ToggleExpandAp(String),
     ToggleAutoconnect(String, bool),
-    SavedConnectionsUpdated(HashMap<String, SavedConn>),
+    SavedConnectionsUpdated {
+        saved: HashMap<String, SavedConn>,
+        success: bool,
+    },
     ForgetSavedNetwork(String),
+    ForgetFinished {
+        generation: u64,
+        success: bool,
+        networks: Vec<WifiAp>,
+        saved: HashMap<String, SavedConn>,
+        active_ssid: Option<String>,
+        hotspot_active: bool,
+    },
     SelectAp(WifiAp),
     OpenCaptivePortal,
     IdentityInput(String),
@@ -121,6 +154,7 @@ pub enum NetworkMsg {
     ToggleNoCaCert,
     SubmitAuth(String),
     ConnectFinished {
+        generation: u64,
         ssid: String,
         success: bool,
         error: Option<String>,
@@ -132,6 +166,7 @@ pub enum NetworkMsg {
         connectivity: hw::NetworkConnectivity,
     },
     DisconnectFinished {
+        generation: u64,
         networks: Vec<WifiAp>,
         saved: HashMap<String, SavedConn>,
         active_ssid: Option<String>,
@@ -149,12 +184,12 @@ pub struct NetworkInit {
 
 fn fetch_wifi_scan_data(rescan: bool) -> (Vec<WifiAp>, HashMap<String, SavedConn>, Option<String>, bool) {
     let saved = query_saved_wifi_connections();
-    let mut nets = query_wifi_networks(rescan);
+    let hs = hw::is_hotspot_active();
+    let act = hw::get_active_wifi_ssid();
+    let mut nets = query_wifi_networks_with_state(rescan, hs, act.as_deref(), &saved);
     for n in &mut nets {
         n.is_saved = saved.contains_key(&n.ssid);
     }
-    let act = hw::get_active_wifi_ssid();
-    let hs = hw::is_hotspot_active();
     (nets, saved, act, hs)
 }
 
@@ -197,8 +232,10 @@ impl SimpleComponent for NetworkModel {
                 gtk4::Switch {
                     set_active: model.wifi_enabled,
                     set_valign: Align::Center,
-                    connect_state_set[sender] => move |_, state| {
-                        sender.input(NetworkMsg::ToggleWifi(state));
+                    connect_state_set[sender, syncing_sw] => move |_, state| {
+                        if !syncing_sw.get() {
+                            sender.input(NetworkMsg::ToggleWifi(state));
+                        }
                         glib::Propagation::Proceed
                     },
                 },
@@ -264,29 +301,52 @@ impl SimpleComponent for NetworkModel {
         root: Self::Root,
         sender: ComponentSender<Self>,
     ) -> ComponentParts<Self> {
-        let wifi_enabled = hw::is_wifi_enabled();
-        let hotspot_active = hw::is_hotspot_active();
-        let conn_status = hw::get_wifi_connection_status();
-        let active_ssid = conn_status.active_ssid;
-        let connecting_ssid = conn_status.connecting_ssid;
-        let active_details = None;
-        let saved_connections = HashMap::new();
-        let networks = Vec::new();
+        let has_wifi = hw::network::has_wifi_device();
+        let syncing_switch = Rc::new(Cell::new(false));
+        let syncing_sw = syncing_switch.clone();
+        let init_scan_gen = 1u64;
 
         let s_init = sender.clone();
         thread::spawn(move || {
+            let wifi_enabled = hw::is_wifi_enabled();
+            let hotspot_active = if wifi_enabled {
+                hw::is_hotspot_active()
+            } else {
+                false
+            };
+            let conn_status = if wifi_enabled && !hotspot_active {
+                hw::get_wifi_connection_status()
+            } else {
+                hw::network::WifiConnStatus {
+                    active_ssid: None,
+                    connecting_ssid: None,
+                }
+            };
             let saved = query_saved_wifi_connections();
             let mut nets = if wifi_enabled && !hotspot_active {
-                query_wifi_networks(false)
+                query_wifi_networks_with_state(
+                    false,
+                    hotspot_active,
+                    conn_status.active_ssid.as_deref(),
+                    &saved,
+                )
             } else {
                 Vec::new()
             };
             for net in &mut nets {
                 net.is_saved = saved.contains_key(&net.ssid);
             }
-            let details = hw::get_active_wifi_details();
+            let details = hw::network::get_active_wifi_details_for(
+                hotspot_active,
+                conn_status.active_ssid.as_deref(),
+            );
             let connectivity = hw::get_network_connectivity();
             s_init.input(NetworkMsg::InitialScanLoaded {
+                generation: init_scan_gen,
+                wifi_enabled,
+                hotspot_active,
+                active_ssid: conn_status.active_ssid,
+                connecting_ssid: conn_status.connecting_ssid,
                 saved,
                 networks: nets,
                 active_details: details,
@@ -295,17 +355,23 @@ impl SimpleComponent for NetworkModel {
         });
 
         let model = NetworkModel {
-            wifi_enabled,
-            is_scanning: wifi_enabled && !hotspot_active,
-            hotspot_active,
-            active_ssid,
-            connecting_ssid,
-            active_details,
+            wifi_enabled: has_wifi,
+            is_scanning: has_wifi,
+            hotspot_active: false,
+            active_ssid: None,
+            connecting_ssid: None,
+            is_disconnecting: false,
+            wifi_toggle_target: None,
+            active_details: None,
             connectivity: hw::NetworkConnectivity::Unknown,
-            saved_connections,
+            saved_connections: HashMap::new(),
             expanded_ssid: None,
-            networks,
+            networks: Vec::new(),
             auth_state: None,
+            action_error: None,
+            scan_gen: init_scan_gen,
+            connect_gen: 0,
+            syncing_switch,
             needs_list_rebuild: Cell::new(false),
             nav_cb: init.nav_cb,
             close_cb: init.close_cb,
@@ -321,26 +387,42 @@ impl SimpleComponent for NetworkModel {
             model.connectivity,
             model.expanded_ssid.as_deref(),
             model.auth_state.as_ref(),
+            model.action_error.as_deref(),
             model.hotspot_active,
             model.wifi_enabled,
             model.is_scanning,
             &sender,
         );
 
-        let root_ref = root.clone();
+        let timer_id: Rc<RefCell<Option<glib::SourceId>>> = Rc::new(RefCell::new(None));
+        let timer_map = timer_id.clone();
         let s_poll = sender.clone();
-        glib::timeout_add_local(Duration::from_millis(1000), move || {
-            if !root_ref.is_mapped() {
-                return glib::ControlFlow::Break;
+        root.connect_map(move |_| {
+            if timer_map.borrow().is_none() {
+                let s = s_poll.clone();
+                let id = glib::timeout_add_local(Duration::from_millis(1000), move || {
+                    s.input(NetworkMsg::PollStatus);
+                    glib::ControlFlow::Continue
+                });
+                *timer_map.borrow_mut() = Some(id);
             }
-            s_poll.input(NetworkMsg::PollStatus);
-            glib::ControlFlow::Continue
+        });
+        root.connect_unmap(move |_| {
+            if let Some(id) = timer_id.borrow_mut().take() {
+                id.remove();
+            }
         });
 
         ComponentParts { model, widgets }
     }
 
     fn post_view() {
+        if pwr_switch.is_active() != self.wifi_enabled {
+            self.syncing_switch.set(true);
+            pwr_switch.set_active(self.wifi_enabled);
+            self.syncing_switch.set(false);
+        }
+
         if self.needs_list_rebuild.get() {
             self.needs_list_rebuild.set(false);
             let vadj = scroll_win.vadjustment();
@@ -354,6 +436,7 @@ impl SimpleComponent for NetworkModel {
                 self.connectivity,
                 self.expanded_ssid.as_deref(),
                 self.auth_state.as_ref(),
+                self.action_error.as_deref(),
                 self.hotspot_active,
                 self.wifi_enabled,
                 self.is_scanning,
@@ -384,14 +467,20 @@ impl SimpleComponent for NetworkModel {
         match msg {
             NetworkMsg::ToggleWifi(state) => {
                 self.wifi_enabled = state;
+                self.wifi_toggle_target = Some((state, Instant::now() + Duration::from_secs(3)));
+                self.action_error = None;
+                self.scan_gen += 1;
+                let scan_gen = self.scan_gen;
                 if !state {
                     self.is_scanning = false;
+                    self.is_disconnecting = false;
                     self.networks.clear();
                     self.active_ssid = None;
                     self.connecting_ssid = None;
                     self.expanded_ssid = None;
                     self.active_details = None;
                     self.auth_state = None;
+                    self.connect_gen += 1;
                     crate::set_modal_dialog_active(false);
                     self.needs_list_rebuild.set(true);
                     hw::toggle_wifi(false);
@@ -409,6 +498,7 @@ impl SimpleComponent for NetworkModel {
                             let (cached, saved, act, hs) = fetch_wifi_scan_data(false);
                             if !cached.is_empty() {
                                 s.input(NetworkMsg::ScanProgress {
+                                    generation: scan_gen,
                                     networks: cached,
                                     saved,
                                     active_ssid: act,
@@ -423,6 +513,8 @@ impl SimpleComponent for NetworkModel {
                                 thread::sleep(min_scan_time - elapsed);
                             }
                             s.input(NetworkMsg::RescanFinished {
+                                generation: scan_gen,
+                                wifi_enabled: None,
                                 networks: fresh_data.0,
                                 saved: fresh_data.1,
                                 active_ssid: fresh_data.2,
@@ -430,6 +522,8 @@ impl SimpleComponent for NetworkModel {
                             });
                         } else {
                             s.input(NetworkMsg::RescanFinished {
+                                generation: scan_gen,
+                                wifi_enabled: None,
                                 networks: Vec::new(),
                                 saved: HashMap::new(),
                                 active_ssid: None,
@@ -443,7 +537,10 @@ impl SimpleComponent for NetworkModel {
                 if !self.wifi_enabled {
                     return;
                 }
+                self.action_error = None;
                 self.is_scanning = true;
+                self.scan_gen += 1;
+                let scan_gen = self.scan_gen;
                 self.needs_list_rebuild.set(true);
                 let s = sender.clone();
                 thread::spawn(move || {
@@ -456,6 +553,8 @@ impl SimpleComponent for NetworkModel {
                         thread::sleep(min_scan_time - elapsed);
                     }
                     s.input(NetworkMsg::RescanFinished {
+                        generation: scan_gen,
+                        wifi_enabled: None,
                         networks: fresh,
                         saved,
                         active_ssid: act,
@@ -477,11 +576,27 @@ impl SimpleComponent for NetworkModel {
                 let s_poll = sender.clone();
                 thread::spawn(move || {
                     let _guard = PollGuard;
-                    let status = hw::get_wifi_connection_status();
-                    let hotspot = hw::is_hotspot_active();
-                    let details = hw::get_active_wifi_details();
+                    let wifi_enabled = hw::is_wifi_enabled();
+                    let hotspot = if wifi_enabled {
+                        hw::is_hotspot_active()
+                    } else {
+                        false
+                    };
+                    let status = if wifi_enabled && !hotspot {
+                        hw::get_wifi_connection_status()
+                    } else {
+                        hw::network::WifiConnStatus {
+                            active_ssid: None,
+                            connecting_ssid: None,
+                        }
+                    };
+                    let details = hw::network::get_active_wifi_details_for(
+                        hotspot,
+                        status.active_ssid.as_deref(),
+                    );
                     let connectivity = hw::get_network_connectivity();
                     s_poll.input(NetworkMsg::StatusPolled {
+                        wifi_enabled,
                         ssid: status.active_ssid,
                         connecting_ssid: status.connecting_ssid,
                         hotspot,
@@ -491,12 +606,40 @@ impl SimpleComponent for NetworkModel {
                 });
             }
             NetworkMsg::StatusPolled {
+                wifi_enabled,
                 ssid,
                 connecting_ssid,
                 hotspot,
                 details,
                 connectivity,
             } => {
+                if let Some((target, until)) = self.wifi_toggle_target {
+                    if wifi_enabled == target || Instant::now() >= until {
+                        self.wifi_toggle_target = None;
+                    } else if wifi_enabled != self.wifi_enabled {
+                        return;
+                    }
+                }
+                let wifi_changed = wifi_enabled != self.wifi_enabled;
+                if wifi_changed {
+                    self.wifi_enabled = wifi_enabled;
+                    if !wifi_enabled {
+                        self.is_scanning = false;
+                        self.is_disconnecting = false;
+                        self.networks.clear();
+                        self.active_ssid = None;
+                        self.connecting_ssid = None;
+                        self.expanded_ssid = None;
+                        self.active_details = None;
+                        self.auth_state = None;
+                        self.hotspot_active = false;
+                        crate::set_modal_dialog_active(false);
+                        self.needs_list_rebuild.set(true);
+                        return;
+                    } else if !hotspot && !self.is_scanning && self.networks.is_empty() {
+                        sender.input(NetworkMsg::StartRescan);
+                    }
+                }
                 if !self.wifi_enabled {
                     crate::set_modal_dialog_active(false);
                     return;
@@ -507,27 +650,33 @@ impl SimpleComponent for NetworkModel {
                 let ip_changed = details.as_ref().map(|d| &d.ip) != self.active_details.as_ref().map(|d| &d.ip);
                 let conn_changed = connectivity != self.connectivity;
 
-                if ssid_changed || connecting_changed || hotspot_changed || ip_changed || conn_changed {
+                if wifi_changed || ssid_changed || connecting_changed || hotspot_changed || ip_changed || conn_changed {
                     self.active_ssid = ssid;
                     self.connecting_ssid = connecting_ssid;
                     self.hotspot_active = hotspot;
                     self.active_details = details;
                     self.connectivity = connectivity;
+                    let editing_auth = self.auth_state.as_ref().is_some_and(|a| !a.is_connecting);
                     self.sync_active_network();
+                    if editing_auth && !hotspot_changed && !wifi_changed {
+                        self.needs_list_rebuild.set(false);
+                    }
                     hw::notify_network_changed();
                 }
             }
             NetworkMsg::ToggleExpandAp(ssid) => {
+                self.action_error = None;
                 if self.expanded_ssid.as_ref() == Some(&ssid) {
                     self.expanded_ssid = None;
                     self.auth_state = None;
                 } else {
                     self.expanded_ssid = Some(ssid.clone());
                     if let Some(net) = self.networks.iter().find(|n| n.ssid == ssid) {
-                        if !net.is_saved && !net.security.is_empty() && !net.security.contains("--") {
+                        if !net.is_saved && !is_open_security(&net.security) {
                             let is_ent = net.security.contains("802.1X") || net.security.contains("EAP");
                             self.auth_state = Some(AuthFormState {
                                 ssid: ssid.clone(),
+                                security: net.security.clone(),
                                 identity: String::new(),
                                 password: String::new(),
                                 no_ca_cert: true,
@@ -550,29 +699,47 @@ impl SimpleComponent for NetworkModel {
                 );
             }
             NetworkMsg::ToggleAutoconnect(uuid, enable) => {
+                self.action_error = None;
                 let s = sender.clone();
                 thread::spawn(move || {
-                    hw::set_connection_autoconnect(&uuid, enable);
+                    let success = hw::set_connection_autoconnect(&uuid, enable);
                     let fresh_saved = query_saved_wifi_connections();
-                    s.input(NetworkMsg::SavedConnectionsUpdated(fresh_saved));
+                    s.input(NetworkMsg::SavedConnectionsUpdated {
+                        saved: fresh_saved,
+                        success,
+                    });
                 });
             }
-            NetworkMsg::SavedConnectionsUpdated(saved) => {
+            NetworkMsg::SavedConnectionsUpdated { saved, success } => {
                 self.saved_connections = saved;
                 for net in &mut self.networks {
                     net.is_saved = self.saved_connections.contains_key(&net.ssid);
                 }
+                if !success {
+                    self.action_error = Some(
+                        tr(
+                            "󰅖 Failed to update autoconnect setting",
+                            "󰅖 Не удалось изменить настройку автоподключения",
+                        )
+                        .to_string(),
+                    );
+                }
                 self.needs_list_rebuild.set(true);
             }
             NetworkMsg::ForgetSavedNetwork(uuid) => {
+                self.action_error = None;
                 self.expanded_ssid = None;
                 self.auth_state = None;
+                self.scan_gen += 1;
+                let scan_gen = self.scan_gen;
                 crate::set_modal_dialog_active(false);
                 let s = sender.clone();
                 thread::spawn(move || {
-                    hw::delete_connection(&uuid);
+                    let success = hw::delete_connection(&uuid);
                     let (fresh, saved, act, hs) = fetch_wifi_scan_data(false);
-                    s.input(NetworkMsg::RescanFinished {
+                    s.input(NetworkMsg::ForgetFinished {
+                        generation: scan_gen,
+                        success,
                         networks: fresh,
                         saved,
                         active_ssid: act,
@@ -580,40 +747,75 @@ impl SimpleComponent for NetworkModel {
                     });
                 });
             }
-            NetworkMsg::InitialScanLoaded {
-                saved,
-                mut networks,
-                active_details,
-                connectivity,
-            } => {
-                self.is_scanning = false;
-                if !self.wifi_enabled {
-                    return;
-                }
-                self.saved_connections = saved;
-                self.active_details = active_details;
-                self.connectivity = connectivity;
-                if let Some(ref act) = self.active_ssid {
-                    for net in &mut networks {
-                        net.is_active = &net.ssid == act;
-                    }
-                    networks.sort_by(|a, b| {
-                        b.is_active
-                            .cmp(&a.is_active)
-                            .then_with(|| b.is_saved.cmp(&a.is_saved))
-                            .then_with(|| b.signal.cmp(&a.signal))
-                    });
-                }
-                self.networks = networks;
-                self.sync_active_network();
-            }
-            NetworkMsg::ScanProgress {
+            NetworkMsg::ForgetFinished {
+                generation,
+                success,
                 networks,
                 saved,
                 active_ssid,
                 hotspot_active,
             } => {
-                if !self.wifi_enabled {
+                if generation != self.scan_gen || !self.wifi_enabled {
+                    return;
+                }
+                if !success {
+                    self.action_error = Some(
+                        tr(
+                            "󰅖 Failed to forget saved network",
+                            "󰅖 Не удалось удалить сохранённую сеть",
+                        )
+                        .to_string(),
+                    );
+                }
+                self.saved_connections = saved;
+                self.active_ssid = active_ssid;
+                self.hotspot_active = hotspot_active;
+                self.networks = networks;
+                self.sync_active_network();
+            }
+            NetworkMsg::InitialScanLoaded {
+                generation,
+                wifi_enabled,
+                hotspot_active,
+                active_ssid,
+                connecting_ssid,
+                saved,
+                networks,
+                active_details,
+                connectivity,
+            } => {
+                if generation != self.scan_gen {
+                    return;
+                }
+                self.is_scanning = false;
+                self.wifi_enabled = wifi_enabled;
+                self.hotspot_active = hotspot_active;
+                if !wifi_enabled {
+                    self.networks.clear();
+                    self.active_ssid = None;
+                    self.connecting_ssid = None;
+                    self.active_details = None;
+                    self.saved_connections = saved;
+                    self.connectivity = connectivity;
+                    self.needs_list_rebuild.set(true);
+                    return;
+                }
+                self.active_ssid = active_ssid;
+                self.connecting_ssid = connecting_ssid;
+                self.saved_connections = saved;
+                self.active_details = active_details;
+                self.connectivity = connectivity;
+                self.networks = networks;
+                self.sync_active_network();
+            }
+            NetworkMsg::ScanProgress {
+                generation,
+                networks,
+                saved,
+                active_ssid,
+                hotspot_active,
+            } => {
+                if generation != self.scan_gen || !self.wifi_enabled {
                     return;
                 }
                 self.saved_connections = saved;
@@ -623,11 +825,19 @@ impl SimpleComponent for NetworkModel {
                 self.sync_active_network();
             }
             NetworkMsg::RescanFinished {
+                generation,
+                wifi_enabled,
                 networks,
                 saved,
                 active_ssid,
                 hotspot_active,
             } => {
+                if generation != self.scan_gen {
+                    return;
+                }
+                if let Some(enabled) = wifi_enabled {
+                    self.wifi_enabled = enabled;
+                }
                 self.is_scanning = false;
                 if !self.wifi_enabled {
                     self.networks.clear();
@@ -642,23 +852,26 @@ impl SimpleComponent for NetworkModel {
                 self.sync_active_network();
             }
             NetworkMsg::SelectAp(net) => {
+                if self.is_connecting_in_flight() {
+                    return;
+                }
+                self.action_error = None;
                 if net.is_active {
+                    self.is_disconnecting = true;
+                    self.connect_gen += 1;
+                    let connect_gen = self.connect_gen;
                     let s_fin = sender.clone();
                     let ssid = net.ssid.clone();
                     thread::spawn(move || {
-                        let saved_map = query_saved_wifi_connections();
-                        if let Some(conn) = saved_map.get(&ssid) {
-                            let _ = Command::new("nmcli")
-                                .args(["connection", "down", "uuid", &conn.uuid])
-                                .output();
+                        if let Some(uuid) = hw::network::find_wifi_connection_uuid_by_ssid(&ssid) {
+                            let _ = hw::network::run_nmcli(10, &["connection", "down", "uuid", &uuid]);
                         } else {
-                            let _ = Command::new("nmcli")
-                                .args(["connection", "down", "id", &ssid])
-                                .output();
+                            let _ = hw::network::run_nmcli(10, &["connection", "down", "id", &ssid]);
                         }
                         let (fresh, saved, act, hs) = fetch_wifi_scan_data(false);
                         let connectivity = hw::get_network_connectivity();
                         s_fin.input(NetworkMsg::DisconnectFinished {
+                            generation: connect_gen,
                             networks: fresh,
                             saved,
                             active_ssid: act,
@@ -667,20 +880,17 @@ impl SimpleComponent for NetworkModel {
                         });
                     });
                 } else if net.is_saved {
+                    self.connect_gen += 1;
+                    let connect_gen = self.connect_gen;
                     let s_fin = sender.clone();
                     let ssid = net.ssid.clone();
+                    self.connecting_ssid = Some(ssid.clone());
+                    self.sync_active_network();
                     thread::spawn(move || {
-                        let saved_map = query_saved_wifi_connections();
-                        let res = if let Some(conn) = saved_map.get(&ssid) {
-                            Command::new("nmcli")
-                                .args(["--wait", "15", "connection", "up", "uuid", &conn.uuid])
-                                .stdin(std::process::Stdio::null())
-                                .output()
+                        let res = if let Some(uuid) = hw::network::find_wifi_connection_uuid_by_ssid(&ssid) {
+                            hw::network::run_nmcli(18, &["--wait", "15", "connection", "up", "uuid", &uuid])
                         } else {
-                            Command::new("nmcli")
-                                .args(["--wait", "15", "connection", "up", "id", &ssid])
-                                .stdin(std::process::Stdio::null())
-                                .output()
+                            hw::network::run_nmcli(18, &["--wait", "15", "connection", "up", "id", &ssid])
                         };
                         let (success, err_msg) = parse_cmd_output(res);
                         let connectivity = if success {
@@ -689,12 +899,9 @@ impl SimpleComponent for NetworkModel {
                             hw::get_network_connectivity()
                         };
                         let (fresh, saved, act, hs) = fetch_wifi_scan_data(false);
-                        let active_details = if act.is_some() {
-                            hw::get_active_wifi_details()
-                        } else {
-                            None
-                        };
+                        let active_details = hw::network::get_active_wifi_details_for(hs, act.as_deref());
                         s_fin.input(NetworkMsg::ConnectFinished {
+                            generation: connect_gen,
                             ssid,
                             success,
                             error: if !success { Some(err_msg) } else { None },
@@ -706,30 +913,30 @@ impl SimpleComponent for NetworkModel {
                             connectivity,
                         });
                     });
-                } else if !net.security.is_empty() && !net.security.contains("--") {
+                } else if !is_open_security(&net.security) {
                     let ssid = net.ssid.clone();
                     sender.input(NetworkMsg::ToggleExpandAp(ssid));
                 } else {
+                    self.connect_gen += 1;
+                    let connect_gen = self.connect_gen;
                     let s_fin = sender.clone();
                     let ssid = net.ssid.clone();
+                    self.connecting_ssid = Some(ssid.clone());
+                    self.sync_active_network();
                     thread::spawn(move || {
-                        let res = Command::new("nmcli")
-                            .args(["--wait", "15", "dev", "wifi", "connect", &ssid])
-                            .stdin(std::process::Stdio::null())
-                            .output();
-                        let (success, err_msg) = parse_cmd_output(res);
+                        let (success, err_msg) = match hw::network::connect_open_wifi(&ssid) {
+                            Ok(()) => (true, String::new()),
+                            Err(e) => (false, e),
+                        };
                         let connectivity = if success {
                             hw::refresh_network_connectivity()
                         } else {
                             hw::get_network_connectivity()
                         };
                         let (fresh, saved, act, hs) = fetch_wifi_scan_data(false);
-                        let active_details = if act.is_some() {
-                            hw::get_active_wifi_details()
-                        } else {
-                            None
-                        };
+                        let active_details = hw::network::get_active_wifi_details_for(hs, act.as_deref());
                         s_fin.input(NetworkMsg::ConnectFinished {
+                            generation: connect_gen,
                             ssid,
                             success,
                             error: if !success { Some(err_msg) } else { None },
@@ -764,66 +971,69 @@ impl SimpleComponent for NetworkModel {
                 }
             }
             NetworkMsg::SubmitAuth(ssid) => {
-                if let Some(ref mut auth) = self.auth_state {
-                    if auth.ssid != ssid || auth.password.trim().is_empty() {
-                        return;
-                    }
-                    if !auth.is_enterprise && auth.password.len() < 8 {
-                        return;
-                    }
-                    if auth.is_enterprise && auth.identity.trim().is_empty() {
-                        return;
-                    }
-                    auth.is_connecting = true;
-                    auth.error_msg = None;
-                    self.needs_list_rebuild.set(true);
-
-                    let is_ent = auth.is_enterprise;
-                    let identity = auth.identity.clone();
-                    let pass = auth.password.clone();
-                    let no_ca = auth.no_ca_cert;
-                    let s_fin = sender.clone();
-                    let ssid_task = ssid.clone();
-
-                    thread::spawn(move || {
-                        let (success, err_msg) = if is_ent {
-                            match hw::connect_enterprise_wifi(&ssid_task, &identity, &pass, no_ca) {
-                                Ok(()) => (true, String::new()),
-                                Err(e) => (false, e),
-                            }
-                        } else {
-                            let res = Command::new("nmcli")
-                                .args(["--wait", "15", "dev", "wifi", "connect", &ssid_task, "password", &pass])
-                                .stdin(std::process::Stdio::null())
-                                .output();
-                            parse_cmd_output(res)
-                        };
-                        let connectivity = if success {
-                            hw::refresh_network_connectivity()
-                        } else {
-                            hw::get_network_connectivity()
-                        };
-                        let (fresh, saved, act, hs) = fetch_wifi_scan_data(false);
-                        let active_details = if act.is_some() {
-                            hw::get_active_wifi_details()
-                        } else {
-                            None
-                        };
-                        s_fin.input(NetworkMsg::ConnectFinished {
-                            ssid: ssid_task,
-                            success,
-                            error: if !success { Some(err_msg) } else { None },
-                            networks: fresh,
-                            saved,
-                            active_ssid: act,
-                            active_details,
-                            hotspot_active: hs,
-                            connectivity,
-                        });
-                    });
+                if self.is_connecting_in_flight() {
+                    return;
                 }
+                let Some(ref mut auth) = self.auth_state else {
+                    return;
+                };
+                if auth.ssid != ssid
+                    || auth.is_connecting
+                    || !is_auth_input_valid(auth.is_enterprise, &auth.identity, &auth.password)
+                {
+                    return;
+                }
+                auth.is_connecting = true;
+                auth.error_msg = None;
+                self.action_error = None;
+                self.connect_gen += 1;
+                let connect_gen = self.connect_gen;
+                self.connecting_ssid = Some(ssid.clone());
+                self.needs_list_rebuild.set(true);
+
+                let is_ent = auth.is_enterprise;
+                let security = auth.security.clone();
+                let identity = auth.identity.clone();
+                let pass = auth.password.clone();
+                let no_ca = auth.no_ca_cert;
+                let s_fin = sender.clone();
+                let ssid_task = ssid;
+
+                thread::spawn(move || {
+                    let (success, err_msg) = if is_ent {
+                        match hw::connect_enterprise_wifi(&ssid_task, &identity, &pass, no_ca) {
+                            Ok(()) => (true, String::new()),
+                            Err(e) => (false, e),
+                        }
+                    } else {
+                        match hw::network::connect_psk_wifi(&ssid_task, &pass, &security) {
+                            Ok(()) => (true, String::new()),
+                            Err(e) => (false, e),
+                        }
+                    };
+                    let connectivity = if success {
+                        hw::refresh_network_connectivity()
+                    } else {
+                        hw::get_network_connectivity()
+                    };
+                    let (fresh, saved, act, hs) = fetch_wifi_scan_data(false);
+                    let active_details = hw::network::get_active_wifi_details_for(hs, act.as_deref());
+                    s_fin.input(NetworkMsg::ConnectFinished {
+                        generation: connect_gen,
+                        ssid: ssid_task,
+                        success,
+                        error: if !success { Some(err_msg) } else { None },
+                        networks: fresh,
+                        saved,
+                        active_ssid: act,
+                        active_details,
+                        hotspot_active: hs,
+                        connectivity,
+                    });
+                });
             }
             NetworkMsg::ConnectFinished {
+                generation,
                 ssid,
                 success,
                 error,
@@ -834,6 +1044,9 @@ impl SimpleComponent for NetworkModel {
                 hotspot_active,
                 connectivity,
             } => {
+                if generation != self.connect_gen {
+                    return;
+                }
                 if !self.wifi_enabled {
                     crate::set_modal_dialog_active(false);
                     return;
@@ -848,7 +1061,7 @@ impl SimpleComponent for NetworkModel {
                 self.sync_active_network();
                 hw::notify_network_changed();
                 if success {
-                    self.expanded_ssid = if connectivity.needs_portal_login() {
+                    self.expanded_ssid = if connectivity == hw::NetworkConnectivity::Portal {
                         Some(ssid)
                     } else {
                         None
@@ -862,26 +1075,7 @@ impl SimpleComponent for NetworkModel {
                         .trim_start_matches("Error: ")
                         .trim_start_matches("Ошибка: ");
                     self.expanded_ssid = Some(ssid.clone());
-                    if let Some(ref mut auth) = self.auth_state {
-                        auth.is_connecting = false;
-                        auth.error_msg = Some(format!("󰅖 {}", clean));
-                    } else {
-                        let is_ent = self
-                            .networks
-                            .iter()
-                            .find(|n| n.ssid == ssid)
-                            .map(|n| n.security.contains("802.1X") || n.security.contains("EAP"))
-                            .unwrap_or(false);
-                        self.auth_state = Some(AuthFormState {
-                            ssid,
-                            identity: String::new(),
-                            password: String::new(),
-                            no_ca_cert: true,
-                            is_enterprise: is_ent,
-                            error_msg: Some(format!("󰅖 {}", clean)),
-                            is_connecting: false,
-                        });
-                    }
+                    update_auth_state_on_failure(&mut self.auth_state, &ssid, &self.networks, clean);
                 }
                 self.needs_list_rebuild.set(true);
                 crate::set_modal_dialog_active(
@@ -891,12 +1085,17 @@ impl SimpleComponent for NetworkModel {
                 );
             }
             NetworkMsg::DisconnectFinished {
+                generation,
                 networks,
                 saved,
                 active_ssid,
                 hotspot_active,
                 connectivity,
             } => {
+                if generation != self.connect_gen {
+                    return;
+                }
+                self.is_disconnecting = false;
                 if !self.wifi_enabled {
                     return;
                 }
@@ -911,6 +1110,8 @@ impl SimpleComponent for NetworkModel {
                 hw::notify_network_changed();
             }
             NetworkMsg::StopHotspot => {
+                self.scan_gen += 1;
+                let scan_gen = self.scan_gen;
                 let s_fin = sender.clone();
                 thread::spawn(move || {
                     let bin = hw::home_dir().join(".local/bin/inerium-hotspot");
@@ -919,10 +1120,19 @@ impl SimpleComponent for NetworkModel {
                     } else {
                         Command::new("inerium-hotspot")
                     };
-                    let _ = cmd.arg("toggle").output();
-                    thread::sleep(Duration::from_millis(800));
-                    let (fresh, saved, act, hs) = fetch_wifi_scan_data(false);
+                    let _ = cmd
+                        .arg("stop")
+                        .stdin(std::process::Stdio::null())
+                        .output();
+                    let wifi_enabled = hw::is_wifi_enabled();
+                    let (fresh, saved, act, hs) = if wifi_enabled {
+                        fetch_wifi_scan_data(false)
+                    } else {
+                        (Vec::new(), query_saved_wifi_connections(), None, false)
+                    };
                     s_fin.input(NetworkMsg::RescanFinished {
+                        generation: scan_gen,
+                        wifi_enabled: Some(wifi_enabled),
                         networks: fresh,
                         saved,
                         active_ssid: act,
@@ -944,6 +1154,36 @@ impl Drop for NetworkModel {
     }
 }
 
+fn update_auth_state_on_failure(
+    auth_state: &mut Option<AuthFormState>,
+    ssid: &str,
+    networks: &[WifiAp],
+    clean_err: &str,
+) {
+    if let Some(auth) = auth_state.as_mut()
+        && auth.ssid == ssid
+    {
+        auth.is_connecting = false;
+        auth.error_msg = Some(format!("󰅖 {}", clean_err));
+    } else {
+        let net_opt = networks.iter().find(|n| n.ssid == ssid);
+        let is_ent = net_opt
+            .map(|n| n.security.contains("802.1X") || n.security.contains("EAP"))
+            .unwrap_or(false);
+        let security = net_opt.map(|n| n.security.clone()).unwrap_or_default();
+        *auth_state = Some(AuthFormState {
+            ssid: ssid.to_string(),
+            security,
+            identity: String::new(),
+            password: String::new(),
+            no_ca_cert: true,
+            is_enterprise: is_ent,
+            error_msg: Some(format!("󰅖 {}", clean_err)),
+            is_connecting: false,
+        });
+    }
+}
+
 pub fn build_network_view<FNav, FClose>(
     nav_cb: FNav,
     close_cb: FClose,
@@ -960,4 +1200,65 @@ where
     let controller = NetworkModel::builder().launch(init).detach();
     let root = controller.widget().clone();
     (root, 390, 420, Box::new(controller))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_retry_path_and_auth_state_isolation_by_ssid() {
+        let nets = vec![
+            WifiAp {
+                ssid: "NetA".to_string(),
+                signal: 80,
+                security: "WPA2".to_string(),
+                is_active: false,
+                is_connecting: false,
+                is_saved: false,
+            },
+            WifiAp {
+                ssid: "EduNet".to_string(),
+                signal: 70,
+                security: "WPA2 802.1X".to_string(),
+                is_active: false,
+                is_connecting: false,
+                is_saved: false,
+            },
+        ];
+
+        // Same SSID preserves entered credentials and clears is_connecting
+        let mut state = Some(AuthFormState {
+            ssid: "NetA".to_string(),
+            security: "WPA2".to_string(),
+            identity: String::new(),
+            password: "wrongpassword".to_string(),
+            no_ca_cert: true,
+            is_enterprise: false,
+            error_msg: None,
+            is_connecting: true,
+        });
+        update_auth_state_on_failure(&mut state, "NetA", &nets, "Secrets were required");
+        let a = state.as_ref().unwrap();
+        assert_eq!(a.ssid, "NetA");
+        assert_eq!(a.password, "wrongpassword");
+        assert!(!a.is_connecting);
+        assert!(a.error_msg.as_deref().unwrap().contains("Secrets were required"));
+
+        // Different SSID replaces auth_state cleanly without leaking NetA's password
+        update_auth_state_on_failure(&mut state, "EduNet", &nets, "Auth failed");
+        let b = state.as_ref().unwrap();
+        assert_eq!(b.ssid, "EduNet");
+        assert!(b.password.is_empty());
+        assert!(b.is_enterprise);
+        assert!(!b.is_connecting);
+    }
+
+    #[test]
+    fn test_is_open_security() {
+        assert!(is_open_security(""));
+        assert!(is_open_security("--"));
+        assert!(is_open_security(" -- "));
+        assert!(!is_open_security("WPA2"));
+    }
 }

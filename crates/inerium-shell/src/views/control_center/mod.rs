@@ -29,25 +29,48 @@ struct CliStateSnapshot {
     current_profile: String,
     has_envycontrol: bool,
     gpu_mode: String,
+    is_wifi: bool,
     wifi_sub: String,
+    has_bluetooth: bool,
     is_bt: bool,
+    is_dnd: bool,
+    is_mic_muted: bool,
+    is_idle_active: bool,
+    volume: u32,
+    volume_muted: bool,
 }
 
 static LAST_CLI_STATE: std::sync::Mutex<Option<CliStateSnapshot>> = std::sync::Mutex::new(None);
 
 pub(super) fn update_cached_bt(is_bt: bool) {
-    if let Ok(mut g) = LAST_CLI_STATE.lock()
-        && let Some(ref mut snap) = *g
-    {
+    let mut g = LAST_CLI_STATE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(ref mut snap) = *g {
         snap.is_bt = is_bt;
     }
 }
 
+pub fn on_night_light_updated(enabled: bool) {
+    DDC_SENDER.with(|s| {
+        if let Some((_, ref sender)) = *s.borrow() {
+            let _ = sender
+                .input_sender()
+                .send(ControlCenterMsg::NightLightStateUpdated(enabled));
+        }
+    });
+}
+
 pub(super) fn update_cached_profile(profile: &str) {
-    if let Ok(mut g) = LAST_CLI_STATE.lock()
-        && let Some(ref mut snap) = *g
-    {
+    let mut g = LAST_CLI_STATE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(ref mut snap) = *g {
         snap.current_profile = profile.to_string();
+    }
+}
+
+pub(super) fn update_last_cli_gpu_mode(mode: &str) {
+    let mut g = LAST_CLI_STATE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(ref mut snap) = *g {
+        snap.gpu_mode = mode.to_string();
+        snap.has_envycontrol = true;
     }
 }
 
@@ -69,6 +92,7 @@ pub struct ControlCenterModel {
     // Toggles
     pub is_wifi: bool,
     pub wifi_sub: String,
+    pub has_bluetooth: bool,
     pub is_bt: bool,
     pub is_dnd: bool,
     pub is_mic_muted: bool,
@@ -76,7 +100,6 @@ pub struct ControlCenterModel {
     pub is_dark_theme: bool,
     pub theme_name: String,
     pub theme_author: String,
-    pub available_themes_count: usize,
 
     // Sliders
     pub volume: u32,
@@ -123,9 +146,21 @@ pub enum ControlCenterMsg {
         has_envycontrol: bool,
         gpu_mode: String,
         initial_wifi: bool,
+        is_wifi: bool,
         wifi_sub: String,
+        has_bluetooth: bool,
         initial_bt: bool,
         is_bt: bool,
+        initial_dnd: bool,
+        is_dnd: bool,
+        initial_mic_muted: bool,
+        is_mic_muted: bool,
+        initial_idle_active: bool,
+        is_idle_active: bool,
+        initial_volume: u32,
+        initial_volume_muted: bool,
+        volume: u32,
+        volume_muted: bool,
     },
     // Header
     CheckUpdates,
@@ -137,7 +172,6 @@ pub enum ControlCenterMsg {
         is_dark: bool,
         name: String,
         author: String,
-        count: usize,
     },
     LockScreen,
     PowerMenu,
@@ -145,7 +179,7 @@ pub enum ControlCenterMsg {
 
     // Quick Tiles
     ToggleWifi,
-    WifiSubUpdated(bool, String),
+    WifiToggled(bool, String),
     ToggleBt,
     ToggleDnd,
     ToggleMic,
@@ -160,6 +194,7 @@ pub enum ControlCenterMsg {
     SetDdcBrightness(u32),
     DdcUpdated(u32),
     SetNightLightEnabled(bool),
+    NightLightStateUpdated(bool),
     NavNightLight,
 
     // Power & Cooling
@@ -443,6 +478,8 @@ impl SimpleComponent for ControlCenterModel {
                                 add_css_class: "cc-tile",
                                 add_css_class: "blue",
                                 set_orientation: Orientation::Horizontal,
+                                #[watch]
+                                set_visible: model.has_bluetooth,
                                 #[watch]
                                 set_css_classes: if model.is_bt {
                                     &["cc-tile", "blue", "on"]
@@ -1020,7 +1057,9 @@ impl SimpleComponent for ControlCenterModel {
                             #[watch]
                             set_visible: !model.gpu_status_text.is_empty(),
                             #[watch]
-                            set_css_classes: if model.gpu_status_ok {
+                            set_css_classes: if model.gpu_switching {
+                                &["cc-status"]
+                            } else if model.gpu_status_ok {
                                 &["cc-status", "ok"]
                             } else {
                                 &["cc-status", "err"]
@@ -1053,14 +1092,8 @@ impl SimpleComponent for ControlCenterModel {
         let uptime_line = hw::get_uptime_line();
         let updates = hw::get_updates_info();
 
-        let is_wifi = hw::is_wifi_enabled();
-        let bt_rfkill_unblocked = hw::is_bluetooth_rfkill_unblocked();
-        let is_dnd = hw::is_dnd_active();
-        let is_mic_muted = hw::is_mic_muted();
-        let is_idle_active = hw::is_hypridle_active();
-        let (is_dark_theme, theme_name, theme_author, available_themes_count) = get_theme_info();
+        let (is_dark_theme, theme_name, theme_author) = get_theme_info();
 
-        let (volume, volume_muted) = hw::get_sink_volume_state();
         let has_backlight = hw::has_backlight();
         let laptop_brightness = if has_backlight {
             hw::get_laptop_brightness()
@@ -1074,21 +1107,37 @@ impl SimpleComponent for ControlCenterModel {
             0
         };
 
-        let (has_ppd, current_profile, has_envycontrol, gpu_mode, wifi_sub, is_bt) = {
-            let guard = LAST_CLI_STATE.lock().unwrap();
+        let (
+            has_ppd,
+            current_profile,
+            has_envycontrol,
+            gpu_mode,
+            is_wifi,
+            wifi_sub,
+            has_bluetooth,
+            is_bt,
+            is_dnd,
+            is_mic_muted,
+            is_idle_active,
+            volume,
+            volume_muted,
+        ) = {
+            let guard = LAST_CLI_STATE.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(ref snap) = *guard {
-                let w_sub = if !is_wifi {
-                    tr("Disabled", "Выключен").to_string()
-                } else {
-                    snap.wifi_sub.clone()
-                };
                 (
                     snap.has_ppd,
                     snap.current_profile.clone(),
                     snap.has_envycontrol,
                     snap.gpu_mode.clone(),
-                    w_sub,
-                    bt_rfkill_unblocked && snap.is_bt,
+                    snap.is_wifi,
+                    snap.wifi_sub.clone(),
+                    snap.has_bluetooth,
+                    snap.is_bt,
+                    snap.is_dnd,
+                    snap.is_mic_muted,
+                    snap.is_idle_active,
+                    snap.volume,
+                    snap.volume_muted,
                 )
             } else {
                 (
@@ -1096,12 +1145,15 @@ impl SimpleComponent for ControlCenterModel {
                     String::new(),
                     false,
                     String::new(),
-                    if is_wifi {
-                        tr("Enabled", "Включен").to_string()
-                    } else {
-                        tr("Disabled", "Выключен").to_string()
-                    },
-                    bt_rfkill_unblocked,
+                    false,
+                    tr("Disabled", "Выключен").to_string(),
+                    false,
+                    false,
+                    false,
+                    false,
+                    true,
+                    75,
+                    false,
                 )
             }
         };
@@ -1114,24 +1166,40 @@ impl SimpleComponent for ControlCenterModel {
             } else {
                 String::new()
             };
-            let has_envycontrol = hw::has_envycontrol();
-            let gpu_mode = if has_envycontrol {
-                hw::get_gpu_mode()
-            } else {
-                String::new()
+            let (has_envycontrol, gpu_mode) = match hw::query_gpu_mode() {
+                Some(mode) => (true, mode),
+                None => (false, String::new()),
             };
-            let wifi_sub = get_wifi_sub(is_wifi);
-            let real_bt = hw::is_bluetooth_enabled();
+            let real_wifi = hw::is_wifi_enabled();
+            let wifi_sub = get_wifi_sub(real_wifi);
+            let real_has_bt = hw::has_bluetooth();
+            let real_bt = if real_has_bt {
+                hw::is_bluetooth_enabled()
+            } else {
+                false
+            };
+            let real_dnd = hw::is_dnd_active();
+            let real_mic_muted = hw::is_mic_muted();
+            let real_idle_active = hw::is_hypridle_active();
+            let (real_volume, real_volume_muted) = hw::get_sink_volume_state().unwrap_or((75, false));
 
             let snap = CliStateSnapshot {
                 has_ppd,
                 current_profile: current_profile.clone(),
                 has_envycontrol,
                 gpu_mode: gpu_mode.clone(),
+                is_wifi: real_wifi,
                 wifi_sub: wifi_sub.clone(),
+                has_bluetooth: real_has_bt,
                 is_bt: real_bt,
+                is_dnd: real_dnd,
+                is_mic_muted: real_mic_muted,
+                is_idle_active: real_idle_active,
+                volume: real_volume,
+                volume_muted: real_volume_muted,
             };
-            if let Ok(mut g) = LAST_CLI_STATE.lock() {
+            {
+                let mut g = LAST_CLI_STATE.lock().unwrap_or_else(|e| e.into_inner());
                 *g = Some(snap);
             }
 
@@ -1141,9 +1209,21 @@ impl SimpleComponent for ControlCenterModel {
                 has_envycontrol,
                 gpu_mode,
                 initial_wifi: is_wifi,
+                is_wifi: real_wifi,
                 wifi_sub,
+                has_bluetooth: real_has_bt,
                 initial_bt: is_bt,
                 is_bt: real_bt,
+                initial_dnd: is_dnd,
+                is_dnd: real_dnd,
+                initial_mic_muted: is_mic_muted,
+                is_mic_muted: real_mic_muted,
+                initial_idle_active: is_idle_active,
+                is_idle_active: real_idle_active,
+                initial_volume: volume,
+                initial_volume_muted: volume_muted,
+                volume: real_volume,
+                volume_muted: real_volume_muted,
             });
         });
 
@@ -1170,6 +1250,17 @@ impl SimpleComponent for ControlCenterModel {
         let nl_cfg = hw::night_light::load_config();
         let instance_gen = DDC_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
 
+        let gpu_switching = graphics::GPU_SWITCH_IN_FLIGHT.load(std::sync::atomic::Ordering::Acquire);
+        let gpu_status_text = if gpu_switching {
+            tr(
+                "󰑐 Switching GPU mode: rebuilding initramfs...",
+                "󰑐 Переключение режима GPU: пересборка initramfs...",
+            )
+            .to_string()
+        } else {
+            String::new()
+        };
+
         let model = ControlCenterModel {
             hostname,
             battery_line,
@@ -1179,6 +1270,7 @@ impl SimpleComponent for ControlCenterModel {
 
             is_wifi,
             wifi_sub,
+            has_bluetooth,
             is_bt,
             is_dnd,
             is_mic_muted,
@@ -1186,7 +1278,6 @@ impl SimpleComponent for ControlCenterModel {
             is_dark_theme,
             theme_name,
             theme_author,
-            available_themes_count,
 
             volume,
             volume_muted,
@@ -1214,8 +1305,8 @@ impl SimpleComponent for ControlCenterModel {
 
             has_envycontrol,
             gpu_mode,
-            gpu_switching: false,
-            gpu_status_text: String::new(),
+            gpu_switching,
+            gpu_status_text,
             gpu_status_ok: false,
             show_reboot: false,
 
@@ -1286,6 +1377,9 @@ impl SimpleComponent for ControlCenterModel {
     }
 
     fn post_view() {
+        if (vol_sc.value() as u32) != self.volume {
+            vol_sc.set_value(self.volume as f64);
+        }
         if self.has_external_monitor {
             let cur = ext_sc.value() as u32;
             if cur != self.ddc_brightness {
@@ -1301,27 +1395,64 @@ impl SimpleComponent for ControlCenterModel {
             has_envycontrol,
             gpu_mode,
             initial_wifi,
+            is_wifi,
             wifi_sub,
+            has_bluetooth,
             initial_bt,
             is_bt,
+            initial_dnd,
+            is_dnd,
+            initial_mic_muted,
+            is_mic_muted,
+            initial_idle_active,
+            is_idle_active,
+            initial_volume,
+            initial_volume_muted,
+            volume,
+            volume_muted,
         } = msg
         {
             self.has_ppd = has_ppd;
             self.current_profile = current_profile;
             self.has_envycontrol = has_envycontrol;
             self.gpu_mode = gpu_mode;
+            self.has_bluetooth = has_bluetooth;
             if self.is_wifi == initial_wifi {
+                self.is_wifi = is_wifi;
                 self.wifi_sub = wifi_sub;
             }
             if self.is_bt == initial_bt {
                 self.is_bt = is_bt;
             }
+            if self.is_dnd == initial_dnd {
+                self.is_dnd = is_dnd;
+            }
+            if self.is_mic_muted == initial_mic_muted {
+                self.is_mic_muted = is_mic_muted;
+            }
+            if self.is_idle_active == initial_idle_active {
+                self.is_idle_active = is_idle_active;
+            }
+            if self.volume == initial_volume {
+                self.volume = volume;
+            }
+            if self.volume_muted == initial_volume_muted {
+                self.volume_muted = volume_muted;
+            }
             return;
         }
-        if let ControlCenterMsg::WifiSubUpdated(expected_wifi, sub) = msg {
-            if self.is_wifi == expected_wifi {
-                self.wifi_sub = sub;
+        if let ControlCenterMsg::WifiToggled(actual_wifi, sub) = msg {
+            self.is_wifi = actual_wifi;
+            self.wifi_sub = sub.clone();
+            let mut g = LAST_CLI_STATE.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(ref mut snap) = *g {
+                snap.is_wifi = actual_wifi;
+                snap.wifi_sub = sub;
             }
+            return;
+        }
+        if let ControlCenterMsg::NightLightStateUpdated(enabled) = msg {
+            self.night_light_enabled = enabled;
             return;
         }
         if header::handle_header_msg(self, &msg, &sender) {

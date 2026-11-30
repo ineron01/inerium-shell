@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::process::{Command, Stdio};
 
 use crate::hw;
 
@@ -22,26 +21,31 @@ pub struct SavedConn {
 
 pub fn query_saved_wifi_connections() -> HashMap<String, SavedConn> {
     let mut saved = HashMap::new();
-    if let Ok(out) = Command::new("nmcli")
-        .env("LC_ALL", "C")
-        .args(["-t", "-f", "UUID,TYPE,AUTOCONNECT,NAME", "connection", "show"])
-        .output()
+    if let Ok(out) = hw::network::run_nmcli(3, &["-t", "-f", "UUID,TYPE,AUTOCONNECT,NAME", "connection", "show"])
+        && out.status.success()
     {
         let text = String::from_utf8_lossy(&out.stdout);
         for line in text.lines() {
-            let parts = crate::hw::split_nmcli_escaped(line);
+            let parts = hw::split_nmcli_escaped(line);
             if parts.len() >= 4 {
                 let uuid = parts[0].trim().to_string();
                 let ctype = parts[1].trim();
                 let autoconnect = parts[2].trim().eq_ignore_ascii_case("yes");
                 let name = parts[3].trim().to_string();
-                if ctype == "802-11-wireless" || ctype == "wifi" {
-                    let conn = SavedConn {
-                        uuid,
-                        _name: name.clone(),
-                        autoconnect,
-                    };
-                    saved.insert(name, conn);
+                if !uuid.is_empty() && (ctype == "802-11-wireless" || ctype == "wifi") {
+                    let (is_ap, real_ssid) = hw::network::get_wifi_connection_meta(&uuid);
+                    if is_ap {
+                        continue;
+                    }
+                    let ssid = real_ssid.unwrap_or_else(|| name.clone());
+                    if !ssid.is_empty() {
+                        let conn = SavedConn {
+                            uuid,
+                            _name: name,
+                            autoconnect,
+                        };
+                        saved.insert(ssid, conn);
+                    }
                 }
             }
         }
@@ -49,20 +53,21 @@ pub fn query_saved_wifi_connections() -> HashMap<String, SavedConn> {
     saved
 }
 
-pub fn query_wifi_networks(rescan: bool) -> Vec<WifiAp> {
-    if hw::is_hotspot_active() {
+pub fn query_wifi_networks_with_state(
+    rescan: bool,
+    hotspot_active: bool,
+    active_ssid: Option<&str>,
+    saved_map: &HashMap<String, SavedConn>,
+) -> Vec<WifiAp> {
+    if hotspot_active {
         return Vec::new();
     }
-    let saved_map = query_saved_wifi_connections();
-    let active_ssid = hw::get_active_wifi_ssid();
     let mut networks: Vec<WifiAp> = Vec::new();
 
     let rescan_arg = if rescan { "yes" } else { "no" };
-    if let Ok(out) = Command::new("timeout")
-        .env("LC_ALL", "C")
-        .args([
-            "10",
-            "nmcli",
+    if let Ok(out) = hw::network::run_nmcli(
+        10,
+        &[
             "-t",
             "-f",
             "IN-USE,SSID,SIGNAL,SECURITY",
@@ -71,24 +76,23 @@ pub fn query_wifi_networks(rescan: bool) -> Vec<WifiAp> {
             "list",
             "--rescan",
             rescan_arg,
-        ])
-        .stdin(Stdio::null())
-        .output()
+        ],
+    ) && out.status.success()
     {
         let text = String::from_utf8_lossy(&out.stdout);
 
         for line in text.lines() {
-            let parts = crate::hw::split_nmcli_escaped(line);
+            let parts = hw::split_nmcli_escaped(line);
             if parts.len() >= 4 {
                 let _in_use = parts[0] == "*";
-                let ssid = parts[1].trim().to_string();
-                if ssid.is_empty() {
+                let ssid = parts[1].clone();
+                if ssid.trim().is_empty() {
                     continue;
                 }
                 let signal: u32 = parts[2].parse().unwrap_or(50);
                 let security = parts[3].clone();
                 let is_saved = saved_map.contains_key(&ssid);
-                let is_active = active_ssid.as_deref() == Some(&ssid);
+                let is_active = active_ssid == Some(ssid.as_str());
 
                 if let Some(existing) = networks.iter_mut().find(|n| n.ssid == ssid) {
                     existing.signal = existing.signal.max(signal);
@@ -107,12 +111,12 @@ pub fn query_wifi_networks(rescan: bool) -> Vec<WifiAp> {
         }
     }
 
-    if let Some(ref act) = active_ssid {
-        if let Some(existing) = networks.iter_mut().find(|n| &n.ssid == act) {
+    if let Some(act) = active_ssid {
+        if let Some(existing) = networks.iter_mut().find(|n| n.ssid == act) {
             existing.is_active = true;
         } else {
             networks.push(WifiAp {
-                ssid: act.clone(),
+                ssid: act.to_string(),
                 signal: 100,
                 security: String::new(),
                 is_active: true,
@@ -130,6 +134,16 @@ pub fn query_wifi_networks(rescan: bool) -> Vec<WifiAp> {
     });
 
     networks
+}
+
+#[allow(dead_code)]
+pub fn query_wifi_networks(rescan: bool) -> Vec<WifiAp> {
+    if hw::is_hotspot_active() {
+        return Vec::new();
+    }
+    let saved_map = query_saved_wifi_connections();
+    let active_ssid = hw::get_active_wifi_ssid();
+    query_wifi_networks_with_state(rescan, false, active_ssid.as_deref(), &saved_map)
 }
 
 pub fn parse_cmd_output(res: Result<std::process::Output, std::io::Error>) -> (bool, String) {

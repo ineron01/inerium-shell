@@ -47,9 +47,60 @@ pub fn scrcpy_log_file() -> PathBuf {
     runtime_dir().join("camera-scrcpy.log")
 }
 
+pub fn lock_file_path() -> PathBuf {
+    runtime_dir().join("camera.lock")
+}
+
 pub struct StreamingManager;
 
 impl StreamingManager {
+    async fn acquire_camera_lock() -> Result<nix::fcntl::Flock<File>, String> {
+        let path = lock_file_path();
+        tokio::task::spawn_blocking(move || {
+            let file = OpenOptions::new()
+                .create(true)
+                .read(true)
+                .write(true)
+                .truncate(false)
+                .open(&path)
+                .map_err(|e| format!("Failed to open camera lock: {}", e))?;
+            nix::fcntl::Flock::lock(file, nix::fcntl::FlockArg::LockExclusive)
+                .map_err(|(_, e)| format!("Failed to lock camera.lock: {}", e))
+        })
+        .await
+        .map_err(|e| format!("Lock task failed: {}", e))?
+    }
+
+    async fn try_acquire_camera_lock() -> Result<Option<nix::fcntl::Flock<File>>, String> {
+        let path = lock_file_path();
+        for attempt in 0..3 {
+            let p = path.clone();
+            let res = tokio::task::spawn_blocking(move || {
+                let file = OpenOptions::new()
+                    .create(true)
+                    .read(true)
+                    .write(true)
+                    .truncate(false)
+                    .open(&p)
+                    .map_err(|e| format!("Failed to open camera lock: {}", e))?;
+                match nix::fcntl::Flock::lock(file, nix::fcntl::FlockArg::LockExclusiveNonblock) {
+                    Ok(lock) => Ok(Some(lock)),
+                    Err((_, nix::errno::Errno::EAGAIN)) => Ok(None),
+                    Err((_, e)) => Err(format!("Failed to lock camera.lock: {}", e)),
+                }
+            })
+            .await
+            .map_err(|e| format!("Lock task failed: {}", e))??;
+
+            if res.is_some() {
+                return Ok(res);
+            }
+            if attempt < 2 {
+                sleep(Duration::from_millis(100)).await;
+            }
+        }
+        Ok(None)
+    }
     pub fn is_pid_alive(pid: u32) -> bool {
         pid > 0 && kill(Pid::from_raw(pid as i32), None).is_ok()
     }
@@ -192,18 +243,31 @@ impl StreamingManager {
         }
 
         // Prefer starting the systemd --user persistent bridge unit when available
-        let _ = tokio::process::Command::new("systemctl")
-            .args(["--user", "start", "inerium-camera-bridge.service"])
-            .output()
-            .await;
+        let systemd_ok = matches!(
+            tokio::time::timeout(
+                Duration::from_secs(5),
+                tokio::process::Command::new("systemctl")
+                    .args(["--user", "start", "inerium-camera-bridge.service"])
+                    .output(),
+            )
+            .await,
+            Ok(Ok(out)) if out.status.success()
+        );
 
-        for _ in 0..30 {
-            if let Some(bpid) = Self::find_running_bridge_pid() {
-                if ingest_sock_path().exists() && preview_shm_socket().exists() {
-                    return Ok(bpid);
+        if systemd_ok {
+            for _ in 0..100 {
+                if let Some(bpid) = Self::find_running_bridge_pid() {
+                    if ingest_sock_path().exists() && preview_shm_socket().exists() {
+                        return Ok(bpid);
+                    }
                 }
+                sleep(Duration::from_millis(50)).await;
             }
-            sleep(Duration::from_millis(50)).await;
+            return Err(tr(
+                "Timeout waiting for inerium-camera-bridge.service sockets.",
+                "Превышено время ожидания сокетов inerium-camera-bridge.service.",
+            )
+            .to_string());
         }
 
         Self::kill_by_pattern("inerium-camera _bridge").await;
@@ -308,6 +372,11 @@ impl StreamingManager {
                 pids.push(aux);
             }
         }
+        if let Some(apid) = session.audio_pid {
+            if apid > 0 && !pids.contains(&apid) {
+                pids.push(apid);
+            }
+        }
         if let Some(pid) = session.pid {
             if pid > 0 && !pids.contains(&pid) {
                 pids.push(pid);
@@ -396,7 +465,7 @@ impl StreamingManager {
         orientation: Orientation,
         torch: bool,
         audio: bool,
-    ) -> Result<(u32, Vec<u32>), String> {
+    ) -> Result<(u32, Option<u32>, Vec<u32>), String> {
         let fifo_path = stream_fifo_path();
         let _ = fs::remove_file(&fifo_path);
         nix::unistd::mkfifo(&fifo_path, nix::sys::stat::Mode::from_bits_truncate(0o600))
@@ -465,7 +534,8 @@ impl StreamingManager {
             let _ = scrcpy_child.wait().await;
         });
 
-        let mut aux_pids = vec![scrcpy_pid];
+        let mut audio_pid: Option<u32> = None;
+        let aux_pids = vec![scrcpy_pid];
         if audio {
             let mut audio_cmd = tokio::process::Command::new("scrcpy");
             audio_cmd
@@ -479,9 +549,7 @@ impl StreamingManager {
                 .stderr(Stdio::null())
                 .process_group(0);
             if let Ok(mut audio_child) = audio_cmd.spawn() {
-                if let Some(apid) = audio_child.id() {
-                    aux_pids.push(apid);
-                }
+                audio_pid = audio_child.id();
                 tokio::spawn(async move {
                     let _ = audio_child.wait().await;
                 });
@@ -489,6 +557,9 @@ impl StreamingManager {
         }
 
         if let Err(err) = Self::wait_for_external_producer(gst_pid, scrcpy_pid).await {
+            if let Some(apid) = audio_pid {
+                Self::kill_pid_gracefully(apid).await;
+            }
             for &apid in &aux_pids {
                 Self::kill_pid_gracefully(apid).await;
             }
@@ -496,12 +567,11 @@ impl StreamingManager {
             return Err(err);
         }
 
-        Ok((gst_pid, aux_pids))
+        Ok((gst_pid, audio_pid, aux_pids))
 
     }
 
-    /// Stop active input producers while keeping the persistent _bridge alive on /dev/video0
-    pub async fn stop_stream() -> Result<(), String> {
+    async fn stop_stream_inner() -> Result<(), String> {
         let session = Self::get_current_session();
         Self::clear_session();
         Self::stop_producers_only(&session).await;
@@ -510,9 +580,16 @@ impl StreamingManager {
         Ok(())
     }
 
+    /// Stop active input producers while keeping the persistent _bridge alive on /dev/video0
+    pub async fn stop_stream() -> Result<(), String> {
+        let _lock = Self::acquire_camera_lock().await?;
+        Self::stop_stream_inner().await
+    }
+
     /// Complete emergency reset: kills all producers, clears ADB connections,
     /// removes stale FIFOs/state, and restarts the persistent bridge to clean studio-black.
     pub async fn force_reset() -> Result<(), String> {
+        let _lock = Self::try_acquire_camera_lock().await;
         let session = Self::get_current_session();
         Self::clear_session();
         Self::stop_producers_only(&session).await;
@@ -523,21 +600,27 @@ impl StreamingManager {
         Self::kill_by_pattern("gst-launch-1.0.*fdsink").await;
 
         // Disconnect all ADB devices to clear hung/stale TCP transports
-        let _ = tokio::process::Command::new("adb")
-            .arg("disconnect")
-            .output()
-            .await;
+        let _ = tokio::time::timeout(
+            Duration::from_secs(3),
+            tokio::process::Command::new("adb")
+                .arg("disconnect")
+                .output(),
+        )
+        .await;
 
         // Clean up FIFO and logs
         Self::cleanup_producer_files();
 
         // Restart inerium-camera-bridge service to guarantee clean state and black frame on /dev/video0
-        let restart_out = tokio::process::Command::new("systemctl")
-            .args(["--user", "restart", "inerium-camera-bridge.service"])
-            .output()
-            .await;
+        let restart_out = tokio::time::timeout(
+            Duration::from_secs(5),
+            tokio::process::Command::new("systemctl")
+                .args(["--user", "restart", "inerium-camera-bridge.service"])
+                .output(),
+        )
+        .await;
 
-        if let Ok(out) = restart_out {
+        if let Ok(Ok(out)) = restart_out {
             if !out.status.success() {
                 let _ = Self::ensure_bridge_ready().await;
             }
@@ -557,6 +640,7 @@ impl StreamingManager {
         audio: bool,
         custom_ip: Option<&str>,
     ) -> Result<CameraSessionInfo, String> {
+        let _lock = Self::acquire_camera_lock().await?;
         let v4l2_dev = DeviceManager::find_v4l2_loopback()
             .ok_or_else(|| tr("Virtual device PhoneWebcam (/dev/video0) not found.", "Виртуальное устройство PhoneWebcam (/dev/video0) не найдено.").to_string())?;
 
@@ -601,14 +685,14 @@ impl StreamingManager {
             let gst_pid = match Self::spawn_gst_producer(args).await {
                 Ok(pid) => pid,
                 Err(err) => {
-                    let _ = Self::stop_stream().await;
+                    let _ = Self::stop_stream_inner().await;
                     return Err(err);
                 }
             };
 
             if let Err(err) = Self::wait_for_builtin_producer(gst_pid).await {
                 Self::kill_pid_gracefully(gst_pid).await;
-                let _ = Self::stop_stream().await;
+                let _ = Self::stop_stream_inner().await;
                 return Err(err);
             }
 
@@ -622,6 +706,7 @@ impl StreamingManager {
                 v4l2_device: Some(v4l2_dev),
                 bridge_pid: Some(bridge_pid),
                 pid: Some(gst_pid),
+                audio_pid: None,
                 aux_pids: Vec::new(),
             };
             Self::save_session(&info);
@@ -632,7 +717,7 @@ impl StreamingManager {
 
         // Phone camera may refuse the first session right after (re)connecting ADB ("Camera disconnected"), retry once
         let mut attempt = 0;
-        let (gst_pid, aux_pids) = loop {
+        let (gst_pid, audio_pid, aux_pids) = loop {
             match Self::spawn_external_producers(&target_id, source, orientation, torch, audio).await {
                 Ok(pids) => break pids,
                 Err(err) => {
@@ -657,6 +742,7 @@ impl StreamingManager {
             v4l2_device: Some(v4l2_dev),
             bridge_pid: Some(bridge_pid),
             pid: Some(gst_pid),
+            audio_pid,
             aux_pids,
         };
 

@@ -1,8 +1,12 @@
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use inerium_i18n::tr;
 use relm4::ComponentSender;
 
 use super::{ControlCenterModel, ControlCenterMsg};
 use crate::hw;
+
+static WIFI_TOGGLE_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 
 pub fn get_wifi_sub(wifi_on: bool) -> String {
     if wifi_on {
@@ -25,21 +29,26 @@ pub fn handle_tiles_msg(
 ) -> bool {
     match msg {
         ControlCenterMsg::ToggleWifi => {
+            if WIFI_TOGGLE_IN_FLIGHT.swap(true, Ordering::AcqRel) {
+                return true;
+            }
             model.is_wifi = !model.is_wifi;
-            let wifi_on = model.is_wifi;
-            model.wifi_sub = if wifi_on {
+            let target_wifi = model.is_wifi;
+            model.wifi_sub = if target_wifi {
                 tr("Enabled", "Включен").to_string()
             } else {
                 tr("Disabled", "Выключен").to_string()
             };
             let s = sender.clone();
             std::thread::spawn(move || {
-                hw::set_wifi_enabled_sync(wifi_on);
-                if wifi_on {
+                hw::set_wifi_enabled_sync(target_wifi);
+                if target_wifi {
                     let _ = hw::wait_for_wifi_ready(std::time::Duration::from_secs(2));
                 }
-                let sub = get_wifi_sub(wifi_on);
-                s.input(ControlCenterMsg::WifiSubUpdated(wifi_on, sub));
+                let actual_wifi = hw::is_wifi_enabled();
+                let sub = get_wifi_sub(actual_wifi);
+                WIFI_TOGGLE_IN_FLIGHT.store(false, Ordering::Release);
+                s.input(ControlCenterMsg::WifiToggled(actual_wifi, sub));
             });
             true
         }

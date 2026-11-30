@@ -198,13 +198,12 @@ pub fn apply_config(cfg: &NightLightConfig) {
                 }
             } else {
                 eprintln!("[night_light] hyprctl IPC failed for {target}K, spawning hyprsunset");
-                if let Err(e) = Command::new("setsid")
-                    .args(["hyprsunset", "-t", &target.to_string()])
+                let mut cmd = Command::new("setsid");
+                cmd.args(["hyprsunset", "-t", &target.to_string()])
                     .stdin(Stdio::null())
                     .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .spawn()
-                {
+                    .stderr(Stdio::null());
+                if let Err(e) = super::spawn_reaped(cmd) {
                     eprintln!("[night_light] failed to spawn hyprsunset: {e}");
                 } else {
                     thread::sleep(std::time::Duration::from_millis(150));
@@ -288,21 +287,23 @@ pub fn sync_from_disk() {
     apply_config_async(&cfg);
 }
 
-pub fn sync_schedule_tick() {
+pub fn sync_schedule_tick() -> bool {
     let mut cfg = load_config();
     if !cfg.schedule_enabled {
-        return;
+        return false;
     }
     let Some((h, m)) = current_local_hm() else {
-        return;
+        return false;
     };
     let was_enabled = cfg.enabled;
     if reconcile_schedule_at(&mut cfg, h, m) {
         save_config(&cfg);
         if cfg.enabled != was_enabled {
             apply_config_async(&cfg);
+            return true;
         }
     }
+    false
 }
 
 fn update_and_apply(mutate: impl FnOnce(&mut NightLightConfig)) -> NightLightConfig {

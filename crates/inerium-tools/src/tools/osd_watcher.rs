@@ -28,7 +28,8 @@ struct InotifyEventHeader {
 
 fn osd(message: &str, icon: &str) {
     let _ = Command::new("swayosd-client")
-        .args(["--custom-message", message, "--custom-icon", icon])
+        .arg(format!("--custom-message={message}"))
+        .arg(format!("--custom-icon={icon}"))
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn();
@@ -94,7 +95,9 @@ fn webcam_watcher() {
     let mut buf = [0u8; 4096];
     loop {
         let n = match posix_read(fd, &mut buf) {
-            Ok(0) | Err(_) => break,
+            Ok(0) => break,
+            Err(e) if e.raw_os_error() == Some(libc::EINTR) => continue,
+            Err(_) => break,
             Ok(n) => n,
         };
 
@@ -139,12 +142,20 @@ fn webcam_watcher() {
 
 pub fn parse_layout_event(line: &str) -> Option<(&str, &str)> {
     let payload = line.strip_prefix("activelayout>>")?;
-    let layout = payload.rsplit(',').next().unwrap_or(payload).trim();
+    let layout = payload
+        .split_once(',')
+        .map(|(_, l)| l)
+        .unwrap_or(payload)
+        .trim();
     if layout.is_empty() {
         return None;
     }
 
-    let key = layout.split_whitespace().next().unwrap_or("").to_lowercase();
+    let key = layout
+        .split([' ', '(', ','])
+        .next()
+        .unwrap_or("")
+        .to_lowercase();
     let res = match key.as_str() {
         "english" => ("EN · English", "input-keyboard-symbolic"),
         "russian" => ("RU · Русский", "input-keyboard-symbolic"),
@@ -203,6 +214,14 @@ mod tests {
         assert_eq!(
             parse_layout_event("activelayout>>device,German"),
             Some(("German", "input-keyboard-symbolic"))
+        );
+        assert_eq!(
+            parse_layout_event("activelayout>>at-translated-set-2-keyboard,English (US, intl., with dead keys)"),
+            Some(("EN · English", "input-keyboard-symbolic"))
+        );
+        assert_eq!(
+            parse_layout_event("activelayout>>device,German, intl."),
+            Some(("German, intl.", "input-keyboard-symbolic"))
         );
         assert_eq!(parse_layout_event("workspace>>1"), None);
     }

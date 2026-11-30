@@ -53,6 +53,7 @@ impl DeviceManager {
 
             // Check Device Caps so metadata-only nodes (e.g. video2/video4) are excluded
             let output = Command::new("v4l2-ctl")
+                .env("LC_ALL", "C")
                 .args(["-d", &dev_path, "--info"])
                 .output();
 
@@ -77,14 +78,18 @@ impl DeviceManager {
     /// Check if physical V4L2 device supports 1280x720 MJPG stream (preferred 30fps mode)
     pub fn supports_mjpg_720p(dev_path: &str) -> bool {
         let Ok(out) = Command::new("v4l2-ctl")
+            .env("LC_ALL", "C")
             .args(["-d", dev_path, "--list-formats-ext"])
             .output()
         else {
             return false;
         };
-        let s = String::from_utf8_lossy(&out.stdout);
+        Self::parse_supports_mjpg_720p(&String::from_utf8_lossy(&out.stdout))
+    }
+
+    pub(crate) fn parse_supports_mjpg_720p(v4l2_output: &str) -> bool {
         let mut in_mjpg = false;
-        for line in s.lines() {
+        for line in v4l2_output.lines() {
             let trimmed = line.trim();
             if trimmed.starts_with('[') {
                 in_mjpg = trimmed.contains("'MJPG'");
@@ -126,6 +131,18 @@ impl DeviceManager {
 
     /// Discover external device (ADB USB, live ADB Wi-Fi, LAN or hotspot 10.42.0.x)
     pub async fn discover_external_device(custom_ip: Option<&str>) -> Result<(String, String), String> {
+        Self::discover_external_device_inner(custom_ip, true).await
+    }
+
+    /// Fast external device discovery for GUI startup (skips full /22 subnet sweep)
+    pub async fn discover_external_device_fast() -> Result<(String, String), String> {
+        Self::discover_external_device_inner(None, false).await
+    }
+
+    async fn discover_external_device_inner(
+        custom_ip: Option<&str>,
+        allow_subnet_sweep: bool,
+    ) -> Result<(String, String), String> {
         if let Some(ip) = custom_ip {
             let ip = ip.trim();
             let target = if ip.contains(':') { ip.to_string() } else { format!("{}:{}", ip, ADB_TCP_PORT) };
@@ -137,11 +154,15 @@ impl DeviceManager {
         }
 
         // 1. Check direct USB connection first (fastest and lowest latency)
-        let adb_l = tokio::process::Command::new("adb")
-            .args(["devices", "-l"])
-            .output()
-            .await
-            .map_err(|e| format!("{}: {}", tr("Failed to launch adb", "Ошибка запуска adb"), e))?;
+        let adb_l = timeout(
+            Duration::from_secs(3),
+            tokio::process::Command::new("adb")
+                .args(["devices", "-l"])
+                .output(),
+        )
+        .await
+        .map_err(|_| tr("Timed out waiting for adb devices", "Превышено время ожидания adb devices").to_string())?
+        .map_err(|e| format!("{}: {}", tr("Failed to launch adb", "Ошибка запуска adb"), e))?;
 
         let adb_str = String::from_utf8_lossy(&adb_l.stdout);
         for line in adb_str.lines() {
@@ -177,8 +198,8 @@ impl DeviceManager {
             }
         }
 
-        // 3. Auto-discover phone over Wi-Fi (last known address, mDNS, ARP neighbours, LAN/hotspot sweep)
-        if let Some(target) = Self::discover_wifi_device().await {
+        // 3. Auto-discover phone over Wi-Fi (last known address, mDNS, ARP neighbours, and optionally LAN/hotspot sweep)
+        if let Some(target) = Self::discover_wifi_device_with_sweep(allow_subnet_sweep).await {
             return Ok((target.clone(), Self::wifi_description(&target)));
         }
 
@@ -270,6 +291,11 @@ impl DeviceManager {
 
     /// Find the phone over Wi-Fi on any physical network (home LAN or laptop hotspot) and connect ADB
     pub async fn discover_wifi_device() -> Option<String> {
+        Self::discover_wifi_device_with_sweep(true).await
+    }
+
+    /// Find the phone over Wi-Fi, optionally sweeping physical subnets via TCP port 5555
+    pub async fn discover_wifi_device_with_sweep(allow_subnet_sweep: bool) -> Option<String> {
         let mut tried: Vec<String> = Vec::new();
 
         // 1. Verify existing ADB Wi-Fi transports and evict stale ones (e.g. after switching LAN <-> hotspot)
@@ -323,7 +349,7 @@ impl DeviceManager {
         }
 
         // 4. Probe live ARP neighbours on physical interfaces first (finds hotspot/LAN clients in <1s)
-        let neigh_ips = Self::physical_neighbours();
+        let neigh_ips = Self::physical_neighbours().await;
         for ip in Self::probe_adb_port(&neigh_ips, Duration::from_millis(900)).await {
             let target = format!("{}:{}", ip, ADB_TCP_PORT);
             if tried.contains(&target) {
@@ -336,17 +362,19 @@ impl DeviceManager {
             tried.push(target);
         }
 
-        // 5. Fallback: sweep ADB TCP port on every physical subnet (LAN Wi-Fi/Ethernet and hotspot 10.42.0.0/24)
-        for ip in Self::scan_adb_hosts().await {
-            let target = format!("{}:{}", ip, ADB_TCP_PORT);
-            if tried.contains(&target) {
-                continue;
+        if allow_subnet_sweep {
+            // 5. Fallback: sweep ADB TCP port on every physical subnet (LAN Wi-Fi/Ethernet and hotspot 10.42.0.0/24)
+            for ip in Self::scan_adb_hosts().await {
+                let target = format!("{}:{}", ip, ADB_TCP_PORT);
+                if tried.contains(&target) {
+                    continue;
+                }
+                if Self::adb_connect_verified(&target).await {
+                    Self::remember_wifi_target(&target);
+                    return Some(target);
+                }
+                tried.push(target);
             }
-            if Self::adb_connect_verified(&target).await {
-                Self::remember_wifi_target(&target);
-                return Some(target);
-            }
-            tried.push(target);
         }
 
         None
@@ -357,13 +385,28 @@ impl DeviceManager {
     }
 
     /// Active ARP neighbours on physical interfaces, prioritising hotspot (10.42.0.x) and REACHABLE hosts
-    fn physical_neighbours() -> Vec<Ipv4Addr> {
-        let Ok(out) = Command::new("ip").args(["-4", "neigh", "show"]).output() else {
+    async fn physical_neighbours() -> Vec<Ipv4Addr> {
+        let Ok(Ok(out)) = timeout(
+            Duration::from_secs(2),
+            tokio::process::Command::new("ip")
+                .env("LC_ALL", "C")
+                .args(["-4", "neigh", "show"])
+                .output(),
+        )
+        .await
+        else {
             return Vec::new();
         };
 
+        Self::parse_physical_neighbours(&String::from_utf8_lossy(&out.stdout), Self::is_physical_iface)
+    }
+
+    pub(crate) fn parse_physical_neighbours(
+        stdout: &str,
+        is_physical: impl Fn(&str) -> bool,
+    ) -> Vec<Ipv4Addr> {
         let mut entries: Vec<(bool, bool, Ipv4Addr)> = Vec::new();
-        for line in String::from_utf8_lossy(&out.stdout).lines() {
+        for line in stdout.lines() {
             let parts: Vec<&str> = line.split_whitespace().collect();
             let Some(ip_str) = parts.first() else {
                 continue;
@@ -377,7 +420,7 @@ impl DeviceManager {
             let Some(iface) = parts.get(dev_idx + 1) else {
                 continue;
             };
-            if !Self::is_physical_iface(iface) || line.contains("FAILED") || line.contains("INCOMPLETE") {
+            if !is_physical(iface) || line.contains("FAILED") || line.contains("INCOMPLETE") {
                 continue;
             }
             let is_hotspot = ip.octets()[0..3] == [10, 42, 0];
@@ -390,21 +433,33 @@ impl DeviceManager {
     }
 
     /// IPv4 subnets of physical interfaces (skips loopback, VPN, veth, Waydroid and other virtual links)
-    fn physical_subnets() -> Vec<(Ipv4Addr, u8)> {
-        let Ok(out) = Command::new("ip")
-            .args(["-4", "-o", "addr", "show", "up", "scope", "global"])
-            .output()
+    async fn physical_subnets() -> Vec<(Ipv4Addr, u8)> {
+        let Ok(Ok(out)) = timeout(
+            Duration::from_secs(2),
+            tokio::process::Command::new("ip")
+                .env("LC_ALL", "C")
+                .args(["-4", "-o", "addr", "show", "up", "scope", "global"])
+                .output(),
+        )
+        .await
         else {
             return Vec::new();
         };
 
+        Self::parse_physical_subnets(&String::from_utf8_lossy(&out.stdout), Self::is_physical_iface)
+    }
+
+    pub(crate) fn parse_physical_subnets(
+        stdout: &str,
+        is_physical: impl Fn(&str) -> bool,
+    ) -> Vec<(Ipv4Addr, u8)> {
         let mut subnets = Vec::new();
-        for line in String::from_utf8_lossy(&out.stdout).lines() {
+        for line in stdout.lines() {
             let parts: Vec<&str> = line.split_whitespace().collect();
             let (Some(iface), Some(cidr)) = (parts.get(1), parts.get(3)) else {
                 continue;
             };
-            if !Self::is_physical_iface(iface) {
+            if !is_physical(iface) {
                 continue;
             }
             let Some((addr, prefix)) = cidr.split_once('/') else {
@@ -446,7 +501,7 @@ impl DeviceManager {
     /// Parallel TCP probe of ADB port 5555 across physical subnets, hotspot & ARP neighbours first
     pub async fn scan_adb_hosts() -> Vec<Ipv4Addr> {
         let mut hosts: Vec<Ipv4Addr> = Vec::new();
-        for (own, prefix) in Self::physical_subnets() {
+        for (own, prefix) in Self::physical_subnets().await {
             let mask = u32::MAX << (32 - prefix);
             let network = u32::from(own) & mask;
             let broadcast = network | !mask;
@@ -459,7 +514,7 @@ impl DeviceManager {
         }
 
         let mut open = Self::probe_adb_port(&hosts, Duration::from_millis(800)).await;
-        let neigh = Self::physical_neighbours();
+        let neigh = Self::physical_neighbours().await;
         open.sort_by_key(|ip| {
             let pos = neigh.iter().position(|n| n == ip).unwrap_or(usize::MAX);
             (pos, ip.octets()[0..3] != [10, 42, 0], u32::from(*ip))
@@ -469,16 +524,92 @@ impl DeviceManager {
 
     /// Enable TCP/IP mode on USB device (`-d`) to prepare for wireless transition
     pub async fn enable_tcpip_5555() -> Result<(), String> {
-        let out = tokio::process::Command::new("adb")
-            .args(["-d", "tcpip", "5555"])
-            .output()
-            .await
-            .map_err(|e| format!("{}: {}", tr("Failed to run adb tcpip", "Ошибка adb tcpip"), e))?;
+        let out = timeout(
+            Duration::from_secs(5),
+            tokio::process::Command::new("adb")
+                .args(["-d", "tcpip", "5555"])
+                .output(),
+        )
+        .await
+        .map_err(|_| tr("Timed out waiting for adb tcpip", "Превышено время ожидания adb tcpip").to_string())?
+        .map_err(|e| format!("{}: {}", tr("Failed to run adb tcpip", "Ошибка adb tcpip"), e))?;
 
         if out.status.success() {
             Ok(())
         } else {
             Err(String::from_utf8_lossy(&out.stderr).to_string())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_supports_mjpg_720p_detects_mjpg_section_only() {
+        let sample_with_mjpg = "\
+ioctl: VIDIOC_ENUM_FMT
+\tType: Video Capture
+
+\t[0]: 'YUYV' (YUYV 4:2:2)
+\t\tSize: Discrete 640x480
+\t[1]: 'MJPG' (Motion-JPEG, compressed)
+\t\tSize: Discrete 1280x720
+\t\t\tInterval: Discrete 0.033s (30.000 fps)
+";
+        assert!(DeviceManager::parse_supports_mjpg_720p(sample_with_mjpg));
+
+        let sample_only_yuyv_720p = "\
+ioctl: VIDIOC_ENUM_FMT
+\t[0]: 'MJPG' (Motion-JPEG, compressed)
+\t\tSize: Discrete 640x480
+\t[1]: 'YUYV' (YUYV 4:2:2)
+\t\tSize: Discrete 1280x720
+";
+        assert!(!DeviceManager::parse_supports_mjpg_720p(sample_only_yuyv_720p));
+        assert!(!DeviceManager::parse_supports_mjpg_720p(""));
+    }
+
+    #[test]
+    fn parse_physical_neighbours_filters_and_prioritizes() {
+        let sample = "\
+192.168.1.20 dev wlan0 lladdr aa:bb:cc:dd:ee:01 STALE
+10.42.0.55 dev wlan0 lladdr aa:bb:cc:dd:ee:02 REACHABLE
+192.168.1.10 dev wlan0 lladdr aa:bb:cc:dd:ee:03 REACHABLE
+192.168.1.99 dev wlan0 FAILED
+192.168.1.100 dev wlan0 INCOMPLETE
+10.8.0.2 dev tun0 lladdr aa:bb:cc:dd:ee:04 REACHABLE
+";
+        let ips = DeviceManager::parse_physical_neighbours(sample, |iface| iface == "wlan0");
+        assert_eq!(
+            ips,
+            vec![
+                Ipv4Addr::new(10, 42, 0, 55),
+                Ipv4Addr::new(192, 168, 1, 10),
+                Ipv4Addr::new(192, 168, 1, 20),
+            ]
+        );
+    }
+
+    #[test]
+    fn parse_physical_subnets_filters_virtual_and_bounds_prefix() {
+        let sample = "\
+2: wlan0    inet 192.168.1.42/24 brd 192.168.1.255 scope global dynamic noprefixroute wlan0
+3: wlan1    inet 10.42.0.1/24 brd 10.42.0.255 scope global wlan1
+4: tun0     inet 10.8.0.2/24 scope global tun0
+5: eth0     inet 172.16.0.5/16 scope global eth0
+6: eth0     inet 172.16.1.5/32 scope global eth0
+7: eth0     inet 172.16.2.5/22 scope global eth0
+";
+        let subnets = DeviceManager::parse_physical_subnets(sample, |iface| iface.starts_with("wlan") || iface == "eth0");
+        assert_eq!(
+            subnets,
+            vec![
+                (Ipv4Addr::new(192, 168, 1, 42), 24),
+                (Ipv4Addr::new(10, 42, 0, 1), 24),
+                (Ipv4Addr::new(172, 16, 2, 5), 22),
+            ]
+        );
     }
 }

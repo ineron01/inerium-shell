@@ -12,6 +12,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::process::Command;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use gtk4::gio;
 use gtk4::prelude::*;
@@ -24,6 +25,30 @@ use crate::hw;
 use custom_bg::populate_custom_bg_controls;
 use theme_picker::populate_theme_list;
 use wallpaper_strip::{populate_monitor_pills, populate_wallpapers_strip};
+
+thread_local! {
+    static APPEARANCE_SENDER: RefCell<Option<(u64, ComponentSender<AppearanceModel>)>> = const { RefCell::new(None) };
+}
+static APPEARANCE_GEN: AtomicU64 = AtomicU64::new(0);
+static APPLY_THEME_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+
+pub fn on_theme_reloaded() {
+    APPEARANCE_SENDER.with(|s| {
+        if let Some((_, ref sender)) = *s.borrow() {
+            let _ = sender.input_sender().send(AppearanceMsg::RefreshThemes);
+        }
+    });
+}
+
+pub fn on_night_light_updated(enabled: bool) {
+    APPEARANCE_SENDER.with(|s| {
+        if let Some((_, ref sender)) = *s.borrow() {
+            let _ = sender
+                .input_sender()
+                .send(AppearanceMsg::NightLightStateUpdated(enabled));
+        }
+    });
+}
 
 pub struct AppearanceModel {
     pub themes: Vec<ThemeItem>,
@@ -55,6 +80,11 @@ pub struct AppearanceModel {
     pub night_light_start_m: u8,
     pub night_light_end_h: u8,
     pub night_light_end_m: u8,
+    nl_day_debounce: Rc<Cell<Option<glib::SourceId>>>,
+    nl_night_debounce: Rc<Cell<Option<glib::SourceId>>>,
+    pending_day_temp: Option<u32>,
+    pending_night_temp: Option<u32>,
+    instance_gen: u64,
     nav_cb: std::boxed::Box<dyn Fn(&str) + 'static>,
     #[allow(dead_code)]
     close_cb: std::boxed::Box<dyn Fn() + 'static>,
@@ -74,7 +104,7 @@ pub enum AppearanceMsg {
     AddWallpapersDialog,
     WallpapersAdded,
     WallpapersReloaded(Vec<hw::WallpaperItem>),
-    CustomBgGenerated { path_str: String, notify: bool },
+    CustomBgGenerated { path_str: String, apply: bool, notify: bool },
     ToggleCustomBg,
     SetBgMode(BgMode),
     SetBgColorStart((u8, u8, u8)),
@@ -84,8 +114,11 @@ pub enum AppearanceMsg {
     ApplyCustomBg,
     SaveCustomBg,
     SetDayTemp(u32),
+    FlushDayTemp(u32),
     SetNightLightEnabled(bool),
     SetNightLightTemp(u32),
+    FlushNightLightTemp(u32),
+    NightLightStateUpdated(bool),
     SetNightLightSchedule(bool),
     SetNightLightStartText(String),
     SetNightLightEndText(String),
@@ -320,6 +353,7 @@ impl SimpleComponent for AppearanceModel {
                                     set_label: tr("Daylight", "Дневная"),
                                 },
 
+                                #[name = "day_temp_scale"]
                                 gtk4::Scale {
                                     add_css_class: "cc-scale",
                                     set_orientation: Orientation::Horizontal,
@@ -471,7 +505,12 @@ impl SimpleComponent for AppearanceModel {
         let themes = query_themes();
         let connected_monitors = hw::list_connected_monitors();
         let has_multiple_monitors = connected_monitors.len() > 1;
-        let selected_monitor = init.current_monitor.clone().unwrap_or_else(|| "all".to_string());
+        let selected_monitor = match init.current_monitor.as_deref().map(str::trim) {
+            Some(m) if !m.is_empty() && connected_monitors.iter().any(|cm| cm.name == m) => {
+                m.to_string()
+            }
+            _ => "all".to_string(),
+        };
         let active_wallpapers = hw::get_active_wallpapers();
         let wallpapers = Vec::new();
 
@@ -489,6 +528,7 @@ impl SimpleComponent for AppearanceModel {
         }));
 
         let nl_cfg = hw::night_light::load_config();
+        let instance_gen = APPEARANCE_GEN.fetch_add(1, Ordering::SeqCst) + 1;
 
         let model = Self {
             themes,
@@ -519,9 +559,18 @@ impl SimpleComponent for AppearanceModel {
             night_light_start_m: nl_cfg.start_minute,
             night_light_end_h: nl_cfg.end_hour,
             night_light_end_m: nl_cfg.end_minute,
+            nl_day_debounce: Rc::new(Cell::new(None)),
+            nl_night_debounce: Rc::new(Cell::new(None)),
+            pending_day_temp: None,
+            pending_night_temp: None,
+            instance_gen,
             nav_cb: init.nav_cb,
             close_cb: init.close_cb,
         };
+
+        APPEARANCE_SENDER.with(|s| {
+            *s.borrow_mut() = Some((instance_gen, sender.clone()));
+        });
 
         let widgets = view_output!();
         let bg_w_destroy = model.bg_widgets.clone();
@@ -541,7 +590,7 @@ impl SimpleComponent for AppearanceModel {
         populate_custom_bg_controls(&widgets.custom_bg_box, &model, &sender);
         populate_wallpapers_strip(&widgets.wall_scroller, &widgets.wall_strip, &model, &sender);
 
-        // Apply HH:MM on focus leave for time entries
+        // Apply HH:MM on focus leave and on valid complete input
         for (entry, is_start) in [(&widgets.nl_start_entry, true), (&widgets.nl_end_entry, false)] {
             gtk4::prelude::EntryExt::set_alignment(entry, 0.5);
             let e = entry.clone();
@@ -557,7 +606,33 @@ impl SimpleComponent for AppearanceModel {
                 s.input(msg);
             });
             entry.add_controller(fc);
+
+            let s_ch = sender.clone();
+            entry.connect_changed(move |ent| {
+                let text = ent.text().to_string();
+                let trimmed = text.trim();
+                let complete_hhmm = trimmed
+                    .split_once(':')
+                    .is_some_and(|(h, m)| !h.is_empty() && m.len() == 2);
+                if complete_hhmm && hw::night_light::parse_hhmm(trimmed).is_some() {
+                    let msg = if is_start {
+                        AppearanceMsg::SetNightLightStartText(text)
+                    } else {
+                        AppearanceMsg::SetNightLightEndText(text)
+                    };
+                    s_ch.input(msg);
+                }
+            });
         }
+
+        let gen_dest = instance_gen;
+        root.connect_destroy(move |_| {
+            APPEARANCE_SENDER.with(|s| {
+                if s.borrow().as_ref().is_some_and(|(g, _)| *g == gen_dest) {
+                    *s.borrow_mut() = None;
+                }
+            });
+        });
 
         if init.scroll_to_night_light {
             let scroller = widgets.main_scroll.clone();
@@ -572,6 +647,9 @@ impl SimpleComponent for AppearanceModel {
     }
 
     fn post_view() {
+        if (day_temp_scale.value() as u32) != self.day_temp {
+            day_temp_scale.set_value(self.day_temp as f64);
+        }
         if !nl_start_entry.has_focus() {
             let expected = format!("{:02}:{:02}", self.night_light_start_h, self.night_light_start_m);
             if nl_start_entry.text() != expected {
@@ -607,16 +685,22 @@ impl SimpleComponent for AppearanceModel {
     fn update(&mut self, msg: Self::Input, sender: ComponentSender<Self>) {
         match msg {
             AppearanceMsg::ApplyTheme(id) => {
+                if APPLY_THEME_IN_FLIGHT.swap(true, Ordering::AcqRel) {
+                    return;
+                }
                 let id_clone = id.clone();
                 let sender_clone = sender.clone();
                 std::thread::spawn(move || {
                     let _ = Command::new("inerium-theme").arg("set").arg(&id_clone).status();
+                    APPLY_THEME_IN_FLIGHT.store(false, Ordering::Release);
                     let _ = sender_clone.input_sender().send(AppearanceMsg::RefreshThemes);
                 });
             }
             AppearanceMsg::RefreshThemes => {
                 self.themes = query_themes();
                 self.dirty_themes.set(true);
+                let cfg = hw::night_light::load_config();
+                self.day_temp = cfg.day_temperature;
             }
             AppearanceMsg::OpenThemesFolder => {
                 let home = hw::home_dir();
@@ -729,6 +813,7 @@ impl SimpleComponent for AppearanceModel {
                                         if same_file {
                                             continue;
                                         }
+                                        hw::invalidate_wallpaper_thumb(file_name);
                                         let _ = std::fs::copy(&src_path, &dest_path);
                                     }
                                 }
@@ -882,14 +967,20 @@ impl SimpleComponent for AppearanceModel {
                     color_end: self.custom_color_end,
                     direction: self.custom_direction,
                 };
-                let dir = hw::inerium_wallpapers_dir();
+                let dir = hw::custom_bg_cache_dir();
                 let sender_gen = sender.clone();
                 std::thread::spawn(move || {
-                    if let Ok(path) = spec.generate_and_save(&dir) {
-                        let _ = sender_gen.input_sender().send(AppearanceMsg::CustomBgGenerated {
-                            path_str: path.to_string_lossy().to_string(),
-                            notify: false,
-                        });
+                    match spec.generate_and_save(&dir) {
+                        Ok(path) => {
+                            let _ = sender_gen.input_sender().send(AppearanceMsg::CustomBgGenerated {
+                                path_str: path.to_string_lossy().to_string(),
+                                apply: true,
+                                notify: false,
+                            });
+                        }
+                        Err(e) => {
+                            eprintln!("[appearance] failed to generate custom background: {e}");
+                        }
                     }
                 });
             }
@@ -903,43 +994,56 @@ impl SimpleComponent for AppearanceModel {
                 let dir = hw::inerium_wallpapers_dir();
                 let sender_gen = sender.clone();
                 std::thread::spawn(move || {
-                    if let Ok(path) = spec.generate_and_save(&dir) {
-                        let _ = sender_gen.input_sender().send(AppearanceMsg::CustomBgGenerated {
-                            path_str: path.to_string_lossy().to_string(),
-                            notify: true,
-                        });
+                    match spec.generate_and_save(&dir) {
+                        Ok(path) => {
+                            let _ = sender_gen.input_sender().send(AppearanceMsg::CustomBgGenerated {
+                                path_str: path.to_string_lossy().to_string(),
+                                apply: false,
+                                notify: true,
+                            });
+                        }
+                        Err(e) => {
+                            eprintln!("[appearance] failed to save custom background: {e}");
+                        }
                     }
                 });
             }
-            AppearanceMsg::CustomBgGenerated { path_str, notify } => {
-                let mon_opt = if self.selected_monitor == "all" {
-                    None
-                } else {
-                    Some(self.selected_monitor.clone())
-                };
-                hw::set_wallpaper_async(path_str.clone(), mon_opt);
-                if self.selected_monitor == "all" {
-                    for m in &self.connected_monitors {
-                        self.active_wallpapers.insert(m.name.clone(), path_str.clone());
+            AppearanceMsg::CustomBgGenerated { path_str, apply, notify } => {
+                if apply {
+                    let mon_opt = if self.selected_monitor == "all" {
+                        None
+                    } else {
+                        Some(self.selected_monitor.clone())
+                    };
+                    hw::set_wallpaper_async(path_str.clone(), mon_opt);
+                    if self.selected_monitor == "all" {
+                        for m in &self.connected_monitors {
+                            self.active_wallpapers.insert(m.name.clone(), path_str.clone());
+                        }
+                    } else {
+                        self.active_wallpapers.insert(self.selected_monitor.clone(), path_str.clone());
                     }
-                } else {
-                    self.active_wallpapers.insert(self.selected_monitor.clone(), path_str.clone());
+                    self.dirty_wallpapers.set(true);
                 }
 
                 if notify {
                     let notify_title = tr("Wallpaper Saved", "Фон сохранен");
                     let notify_body = tr("Background added to wallpapers folder", "Фон добавлен в папку обоев");
                     let app_name = tr("Wallpaper", "Обои");
-                    let _ = Command::new("notify-send")
+                    if let Ok(mut child) = Command::new("notify-send")
                         .args(["-a", app_name, "-i", &path_str, notify_title, notify_body])
-                        .spawn();
+                        .spawn()
+                    {
+                        std::thread::spawn(move || {
+                            let _ = child.wait();
+                        });
+                    }
+                    let sender_reload = sender.clone();
+                    std::thread::spawn(move || {
+                        let walls = hw::list_available_wallpapers();
+                        let _ = sender_reload.input_sender().send(AppearanceMsg::WallpapersReloaded(walls));
+                    });
                 }
-
-                let sender_reload = sender.clone();
-                std::thread::spawn(move || {
-                    let walls = hw::list_available_wallpapers();
-                    let _ = sender_reload.input_sender().send(AppearanceMsg::WallpapersReloaded(walls));
-                });
             }
             AppearanceMsg::SetDayTemp(raw) => {
                 let rounded = ((raw + 25) / 50 * 50).clamp(
@@ -947,9 +1051,28 @@ impl SimpleComponent for AppearanceModel {
                     hw::night_light::MAX_TEMP,
                 );
                 if self.day_temp != rounded {
-                    let cfg = hw::night_light::set_day_temperature(rounded);
-                    self.day_temp = cfg.day_temperature;
+                    self.day_temp = rounded;
+                    self.pending_day_temp = Some(rounded);
+                    if let Some(src) = self.nl_day_debounce.take() {
+                        src.remove();
+                    }
+                    let s = sender.clone();
+                    let slot = Rc::clone(&self.nl_day_debounce);
+                    let src_id = glib::timeout_add_local_once(
+                        std::time::Duration::from_millis(150),
+                        move || {
+                            slot.set(None);
+                            s.input(AppearanceMsg::FlushDayTemp(rounded));
+                        },
+                    );
+                    self.nl_day_debounce.set(Some(src_id));
                 }
+            }
+            AppearanceMsg::FlushDayTemp(temp) => {
+                self.nl_day_debounce.set(None);
+                self.pending_day_temp = None;
+                let cfg = hw::night_light::set_day_temperature(temp);
+                self.day_temp = cfg.day_temperature;
             }
             AppearanceMsg::SetNightLightEnabled(enabled) => {
                 if self.night_light_enabled != enabled {
@@ -957,15 +1080,37 @@ impl SimpleComponent for AppearanceModel {
                     self.night_light_enabled = cfg.enabled;
                 }
             }
+            AppearanceMsg::NightLightStateUpdated(enabled) => {
+                self.night_light_enabled = enabled;
+            }
             AppearanceMsg::SetNightLightTemp(raw) => {
                 let rounded = ((raw + 25) / 50 * 50).clamp(
                     hw::night_light::MIN_NIGHT_TEMP,
                     hw::night_light::MAX_TEMP,
                 );
                 if self.night_light_temp != rounded {
-                    let cfg = hw::night_light::set_temperature(rounded);
-                    self.night_light_temp = cfg.temperature;
+                    self.night_light_temp = rounded;
+                    self.pending_night_temp = Some(rounded);
+                    if let Some(src) = self.nl_night_debounce.take() {
+                        src.remove();
+                    }
+                    let s = sender.clone();
+                    let slot = Rc::clone(&self.nl_night_debounce);
+                    let src_id = glib::timeout_add_local_once(
+                        std::time::Duration::from_millis(150),
+                        move || {
+                            slot.set(None);
+                            s.input(AppearanceMsg::FlushNightLightTemp(rounded));
+                        },
+                    );
+                    self.nl_night_debounce.set(Some(src_id));
                 }
+            }
+            AppearanceMsg::FlushNightLightTemp(temp) => {
+                self.nl_night_debounce.set(None);
+                self.pending_night_temp = None;
+                let cfg = hw::night_light::set_temperature(temp);
+                self.night_light_temp = cfg.temperature;
             }
             AppearanceMsg::SetNightLightSchedule(enabled) => {
                 if self.night_light_schedule != enabled {
@@ -1008,6 +1153,29 @@ impl SimpleComponent for AppearanceModel {
                 (self.nav_cb)("control");
             }
         }
+    }
+}
+
+impl Drop for AppearanceModel {
+    fn drop(&mut self) {
+        if let Some(src) = self.nl_day_debounce.take() {
+            src.remove();
+        }
+        if let Some(src) = self.nl_night_debounce.take() {
+            src.remove();
+        }
+        if let Some(temp) = self.pending_day_temp.take() {
+            let _ = hw::night_light::set_day_temperature(temp);
+        }
+        if let Some(temp) = self.pending_night_temp.take() {
+            let _ = hw::night_light::set_temperature(temp);
+        }
+        let instance_gen = self.instance_gen;
+        APPEARANCE_SENDER.with(|s| {
+            if s.borrow().as_ref().is_some_and(|(g, _)| *g == instance_gen) {
+                *s.borrow_mut() = None;
+            }
+        });
     }
 }
 

@@ -41,7 +41,10 @@ fn set_month_offset(offset: i32) {
     if offset == 0 {
         let _ = fs::remove_file(p);
     } else {
-        let _ = fs::write(p, offset.to_string());
+        let tmp = p.with_extension(format!("tmp.{}", std::process::id()));
+        if fs::write(&tmp, offset.to_string()).is_ok() && fs::rename(&tmp, &p).is_err() {
+            let _ = fs::remove_file(&tmp);
+        }
     }
     let _ = PidRegistry::notify_all("clock-detailed", SIGUSR1);
 }

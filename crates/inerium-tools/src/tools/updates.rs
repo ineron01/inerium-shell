@@ -3,7 +3,8 @@
 //! - Fast cache in /run/user/<uid>/inerium-updates-cache.json
 //! - Instant read (< 1ms) for Center of Control and scripts
 
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -35,14 +36,52 @@ pub fn read_cache() -> Option<UpdatesCache> {
     None
 }
 
+struct UpdatesLockGuard(PathBuf);
+
+impl Drop for UpdatesLockGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+fn acquire_updates_lock() -> Option<UpdatesLockGuard> {
+    let lock_path = crate::sys::runtime_dir().join("inerium-updates.lock");
+    for attempt in 0..2 {
+        match OpenOptions::new().write(true).create_new(true).open(&lock_path) {
+            Ok(_) => return Some(UpdatesLockGuard(lock_path)),
+            Err(e) if e.kind() == ErrorKind::AlreadyExists && attempt == 0 => {
+                let is_stale = fs::metadata(&lock_path)
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|modified| SystemTime::now().duration_since(modified).ok())
+                    .is_some_and(|elapsed| elapsed.as_secs() > 150);
+                if is_stale {
+                    let _ = fs::remove_file(&lock_path);
+                    continue;
+                }
+                return None;
+            }
+            Err(_) => return None,
+        }
+    }
+    None
+}
+
 pub fn perform_check() -> UpdatesCache {
+    let Some(_lock) = acquire_updates_lock() else {
+        return read_cache().unwrap_or_default();
+    };
+
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
 
     let mut repo_pkgs = Vec::new();
-    if let Ok(output) = Command::new("checkupdates").output()
+    if let Ok(output) = Command::new("timeout")
+        .env("LC_ALL", "C")
+        .args(["60", "checkupdates"])
+        .output()
         && output.status.success()
     {
         let text = String::from_utf8_lossy(&output.stdout);
@@ -56,7 +95,10 @@ pub fn perform_check() -> UpdatesCache {
     }
 
     let mut aur_pkgs = Vec::new();
-    if let Ok(output) = Command::new("paru").args(["-Qua"]).output()
+    if let Ok(output) = Command::new("timeout")
+        .env("LC_ALL", "C")
+        .args(["60", "paru", "-Qua"])
+        .output()
         && output.status.success()
     {
         let text = String::from_utf8_lossy(&output.stdout);

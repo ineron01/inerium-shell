@@ -166,19 +166,22 @@ pub enum GuiEvent {
     },
     BuiltinRefreshed(BuiltinStatus),
     StreamStarted(Result<CameraSessionInfo, String>),
-    StreamStopped,
-    StreamAborted(String),
+    StreamStopped(u64),
+    StreamAborted(u64, String),
+    AudioLost,
     ResetCompleted(Result<(), String>),
     WifiClientDiscovered(Option<String>),
     TcpipEnabled(Result<(), String>),
 }
 
-fn spawn_stream_watchdog(tx: mpsc::Sender<GuiEvent>) {
+fn spawn_stream_watchdog(tx: mpsc::Sender<GuiEvent>, generation: u64) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
+        let mut audio_warned = false;
         loop {
             tokio::time::sleep(std::time::Duration::from_millis(600)).await;
             let session = StreamingManager::get_current_session();
             if !session.is_streaming {
+                let _ = tx.send(GuiEvent::StreamStopped(generation)).await;
                 break;
             }
             let mut failed = false;
@@ -198,13 +201,21 @@ fn spawn_stream_watchdog(tx: mpsc::Sender<GuiEvent>) {
                     }
                 }
             }
+            if !failed && !audio_warned {
+                if let Some(apid) = session.audio_pid {
+                    if apid > 0 && !StreamingManager::is_pid_alive(apid) {
+                        audio_warned = true;
+                        let _ = tx.send(GuiEvent::AudioLost).await;
+                    }
+                }
+            }
             if failed {
                 let _ = StreamingManager::stop_stream().await;
-                let _ = tx.send(GuiEvent::StreamAborted(reason.to_string())).await;
+                let _ = tx.send(GuiEvent::StreamAborted(generation, reason.to_string())).await;
                 break;
             }
         }
-    });
+    })
 }
 
 pub fn run_gui() {
@@ -438,12 +449,72 @@ fn build_ui(app: &Application) {
     let current_orientation = Rc::new(Cell::new(init_session.orientation));
     let is_streaming = Rc::new(Cell::new(init_session.is_streaming));
     let is_busy = Rc::new(Cell::new(false));
+    let is_wifi_scanning = Rc::new(Cell::new(false));
+    let is_tcpip_busy = Rc::new(Cell::new(false));
+    let syncing_ui = Rc::new(Cell::new(false));
+    let watchdog_gen = Rc::new(Cell::new(0u64));
+    let watchdog_handle: Rc<RefCell<Option<tokio::task::JoinHandle<()>>>> = Rc::new(RefCell::new(None));
     let cached_builtin = Rc::new(RefCell::new(BuiltinStatus::NotFound));
     let preview_pipeline = Rc::new(RefCell::new(LivePreviewPipeline::new()));
 
+    let update_spinner = {
+        let spinner = spinner.clone();
+        let is_busy = is_busy.clone();
+        let is_wifi_scanning = is_wifi_scanning.clone();
+        let is_tcpip_busy = is_tcpip_busy.clone();
+        move || {
+            let active = is_busy.get() || is_wifi_scanning.get() || is_tcpip_busy.get();
+            spinner.set_visible(active);
+            if active {
+                spinner.start();
+            } else {
+                spinner.stop();
+            }
+        }
+    };
+
+    let set_stream_controls_sensitive = {
+        let btn_src_builtin = btn_src_builtin.clone();
+        let btn_src_back = btn_src_back.clone();
+        let btn_src_front = btn_src_front.clone();
+        let btn_orient_land = btn_orient_land.clone();
+        let btn_orient_port = btn_orient_port.clone();
+        let chk_torch = chk_torch.clone();
+        let chk_audio = chk_audio.clone();
+        let btn_action = btn_action.clone();
+        let btn_reset = btn_reset.clone();
+        let current_source = current_source.clone();
+        move |sensitive: bool| {
+            let src = current_source.get();
+            let is_external = src != CameraSource::Builtin;
+            btn_src_builtin.set_sensitive(sensitive);
+            btn_src_back.set_sensitive(sensitive);
+            btn_src_front.set_sensitive(sensitive);
+            btn_orient_land.set_sensitive(sensitive && is_external);
+            btn_orient_port.set_sensitive(sensitive && is_external);
+            chk_audio.set_sensitive(sensitive && is_external);
+            chk_torch.set_sensitive(sensitive && src == CameraSource::ExternalBack);
+            btn_action.set_sensitive(sensitive);
+            btn_reset.set_sensitive(sensitive);
+        }
+    };
+
+    let abort_watchdog = {
+        let watchdog_handle = watchdog_handle.clone();
+        let watchdog_gen = watchdog_gen.clone();
+        move || {
+            watchdog_gen.set(watchdog_gen.get().wrapping_add(1));
+            if let Some(handle) = watchdog_handle.borrow_mut().take() {
+                handle.abort();
+            }
+        }
+    };
+
     {
         let preview_pipeline_close = preview_pipeline.clone();
+        let abort_watchdog_close = abort_watchdog.clone();
         window.connect_close_request(move |_| {
+            abort_watchdog_close();
             preview_pipeline_close.borrow_mut().stop();
             gtk4::glib::Propagation::Proceed
         });
@@ -461,7 +532,11 @@ fn build_ui(app: &Application) {
     }
 
     chk_torch.set_active(init_session.torch);
+    chk_torch.set_sensitive(init_session.source == CameraSource::ExternalBack);
     chk_audio.set_active(init_session.audio);
+    chk_audio.set_sensitive(init_session.source != CameraSource::Builtin);
+    btn_orient_land.set_sensitive(init_session.source != CameraSource::Builtin);
+    btn_orient_port.set_sensitive(init_session.source != CameraSource::Builtin);
 
     if init_session.is_streaming {
         btn_action.set_label(tr("Stop Streaming", "Остановить трансляцию"));
@@ -471,7 +546,7 @@ fn build_ui(app: &Application) {
         if let Err(err) = preview_pipeline.borrow_mut().start(picture.clone()) {
             preview_placeholder.set_text(&format!("{}: {}", tr("Preview unavailable", "Превью недоступно"), err));
         }
-        spawn_stream_watchdog(tx.clone());
+        *watchdog_handle.borrow_mut() = Some(spawn_stream_watchdog(tx.clone(), watchdog_gen.get()));
     } else {
         tokio::spawn(async {
             let _ = StreamingManager::ensure_bridge_ready().await;
@@ -482,18 +557,32 @@ fn build_ui(app: &Application) {
     let subtitle_w = status_subtitle.clone();
     let status_bar_w = status_bar_label.clone();
     let btn_action_w = btn_action.clone();
-    let btn_reset_w = btn_reset.clone();
     let btn_builtin_w = btn_src_builtin.clone();
+    let btn_back_ev = btn_src_back.clone();
+    let btn_front_ev = btn_src_front.clone();
+    let btn_orient_land_ev = btn_orient_land.clone();
+    let btn_orient_port_ev = btn_orient_port.clone();
+    let chk_torch_ev = chk_torch.clone();
+    let chk_audio_ev = chk_audio.clone();
     let btn_scan_wifi_w = btn_scan_wifi.clone();
-    let spinner_w = spinner.clone();
+    let btn_enable_tcpip_w = btn_enable_tcpip.clone();
     let picture_w = picture.clone();
     let placeholder_w = preview_placeholder.clone();
 
     let is_busy_w = is_busy.clone();
+    let is_wifi_w = is_wifi_scanning.clone();
+    let is_tcpip_w = is_tcpip_busy.clone();
+    let syncing_ui_ev = syncing_ui.clone();
+    let watchdog_gen_ev = watchdog_gen.clone();
     let is_streaming_w = is_streaming.clone();
     let cached_builtin_ev = cached_builtin.clone();
     let current_source_ev = current_source.clone();
+    let current_orient_ev = current_orientation.clone();
     let preview_pipeline_ev = preview_pipeline.clone();
+    let watchdog_ev = watchdog_handle.clone();
+    let abort_watchdog_ev = abort_watchdog.clone();
+    let update_spinner_ev = update_spinner.clone();
+    let set_controls_ev = set_stream_controls_sensitive.clone();
     let tx_watch = tx.clone();
 
     // Centralized GTK event loop handler
@@ -506,25 +595,27 @@ fn build_ui(app: &Application) {
                 } => {
                     let builtin_hw_disabled = matches!(builtin_status, BuiltinStatus::HardwareDisabled);
                     *cached_builtin_ev.borrow_mut() = builtin_status;
-                    btn_builtin_w.set_sensitive(true);
+                    btn_builtin_w.set_sensitive(!is_busy_w.get());
                     if builtin_hw_disabled {
                         btn_builtin_w.set_tooltip_text(Some(tr("Built-in camera (disabled by Fn + F6 switch)", "Встроенная камера (аппаратно отключена Fn + F6)")));
                     } else {
                         btn_builtin_w.set_tooltip_text(Some(tr("Built-in laptop webcam", "Встроенная камера ноутбука")));
                     }
 
-                    match external_desc {
-                        Ok(desc) => {
-                            subtitle_w.set_text(&format!("{}: {}", tr("Connected", "Подключено"), desc));
-                            subtitle_w.remove_css_class("status-danger");
-                            subtitle_w.remove_css_class("status-warning");
-                        }
-                        Err(_) => {
-                            if builtin_hw_disabled {
-                                subtitle_w.set_text(tr("External camera not connected. Built-in camera disabled (Fn + F6).", "Внешняя камера не подключена. Встроенная камера выключена (Fn + F6)."));
-                                subtitle_w.add_css_class("status-warning");
-                            } else {
-                                subtitle_w.set_text(tr("External camera not connected. Built-in camera available.", "Внешняя камера не подключена. Доступна встроенная камера."));
+                    if !is_streaming_w.get() {
+                        match external_desc {
+                            Ok(desc) => {
+                                subtitle_w.set_text(&format!("{}: {}", tr("Connected", "Подключено"), desc));
+                                subtitle_w.remove_css_class("status-danger");
+                                subtitle_w.remove_css_class("status-warning");
+                            }
+                            Err(_) => {
+                                if builtin_hw_disabled {
+                                    subtitle_w.set_text(tr("External camera not connected. Built-in camera disabled (Fn + F6).", "Внешняя камера не подключена. Встроенная камера выключена (Fn + F6)."));
+                                    subtitle_w.add_css_class("status-warning");
+                                } else {
+                                    subtitle_w.set_text(tr("External camera not connected. Built-in camera available.", "Внешняя камера не подключена. Доступна встроенная камера."));
+                                }
                             }
                         }
                     }
@@ -549,13 +640,12 @@ fn build_ui(app: &Application) {
                 }
                 GuiEvent::StreamStarted(res) => {
                     is_busy_w.set(false);
-                    spinner_w.stop();
-                    spinner_w.set_visible(false);
-                    btn_action_w.set_sensitive(true);
+                    update_spinner_ev();
 
                     match res {
                         Ok(info) => {
                             is_streaming_w.set(true);
+                            set_controls_ev(true);
                             btn_action_w.set_label(tr("Stop Streaming", "Остановить трансляцию"));
                             btn_action_w.remove_css_class("btn-primary-start");
                             btn_action_w.add_css_class("btn-primary-stop");
@@ -569,27 +659,64 @@ fn build_ui(app: &Application) {
                                     placeholder_w.set_text(&format!("{}: {}", tr("Preview unavailable", "Превью недоступно"), err));
                                 }
                             }
-                            spawn_stream_watchdog(tx_watch.clone());
+                            abort_watchdog_ev();
+                            let generation = watchdog_gen_ev.get();
+                            *watchdog_ev.borrow_mut() = Some(spawn_stream_watchdog(tx_watch.clone(), generation));
                         }
                         Err(err) => {
-                            is_streaming_w.set(false);
-                            btn_action_w.set_label(tr("Start Streaming", "Запустить трансляцию"));
-                            btn_action_w.remove_css_class("btn-primary-stop");
-                            btn_action_w.add_css_class("btn-primary-start");
-                            status_bar_w.set_text(&format!("{}: {}", tr("Error", "Ошибка"), err));
-                            placeholder_w.set_text(tr("Error starting camera", "Ошибка при запуске камеры"));
-                            preview_pipeline_ev.borrow_mut().stop();
-                            picture_w.set_paintable(None::<&gdk4::Paintable>);
+                            let live = StreamingManager::get_current_session();
+                            if live.is_streaming {
+                                // Hot-swap validation failed before stopping the previous producer: keep UI synced to live stream
+                                is_streaming_w.set(true);
+                                current_source_ev.set(live.source);
+                                current_orient_ev.set(live.orientation);
+
+                                syncing_ui_ev.set(true);
+                                match live.source {
+                                    CameraSource::Builtin => btn_builtin_w.set_active(true),
+                                    CameraSource::ExternalBack => btn_back_ev.set_active(true),
+                                    CameraSource::ExternalFront => btn_front_ev.set_active(true),
+                                }
+                                match live.orientation {
+                                    Orientation::Landscape => btn_orient_land_ev.set_active(true),
+                                    Orientation::Portrait => btn_orient_port_ev.set_active(true),
+                                }
+                                chk_torch_ev.set_active(live.torch);
+                                chk_audio_ev.set_active(live.audio);
+                                syncing_ui_ev.set(false);
+
+                                set_controls_ev(true);
+                                btn_action_w.set_label(tr("Stop Streaming", "Остановить трансляцию"));
+                                btn_action_w.remove_css_class("btn-primary-start");
+                                btn_action_w.add_css_class("btn-primary-stop");
+                                status_bar_w.set_text(&format!("{}: {}", tr("Error", "Ошибка"), err));
+
+                                abort_watchdog_ev();
+                                let generation = watchdog_gen_ev.get();
+                                *watchdog_ev.borrow_mut() = Some(spawn_stream_watchdog(tx_watch.clone(), generation));
+                            } else {
+                                is_streaming_w.set(false);
+                                set_controls_ev(true);
+                                btn_action_w.set_label(tr("Start Streaming", "Запустить трансляцию"));
+                                btn_action_w.remove_css_class("btn-primary-stop");
+                                btn_action_w.add_css_class("btn-primary-start");
+                                status_bar_w.set_text(&format!("{}: {}", tr("Error", "Ошибка"), err));
+                                placeholder_w.set_text(tr("Error starting camera", "Ошибка при запуске камеры"));
+                                preview_pipeline_ev.borrow_mut().stop();
+                                picture_w.set_paintable(None::<&gdk4::Paintable>);
+                            }
                         }
                     }
                 }
-                GuiEvent::StreamStopped => {
+                GuiEvent::StreamStopped(generation) => {
+                    if generation != watchdog_gen_ev.get() {
+                        continue;
+                    }
+                    abort_watchdog_ev();
                     is_busy_w.set(false);
                     is_streaming_w.set(false);
-                    spinner_w.stop();
-                    spinner_w.set_visible(false);
-                    btn_action_w.set_sensitive(true);
-                    btn_reset_w.set_sensitive(true);
+                    update_spinner_ev();
+                    set_controls_ev(true);
 
                     btn_action_w.set_label(tr("Start Streaming", "Запустить трансляцию"));
                     btn_action_w.remove_css_class("btn-primary-stop");
@@ -599,13 +726,15 @@ fn build_ui(app: &Application) {
                     preview_pipeline_ev.borrow_mut().stop();
                     picture_w.set_paintable(None::<&gdk4::Paintable>);
                 }
-                GuiEvent::StreamAborted(reason) => {
+                GuiEvent::StreamAborted(generation, reason) => {
+                    if generation != watchdog_gen_ev.get() {
+                        continue;
+                    }
+                    abort_watchdog_ev();
                     is_busy_w.set(false);
                     is_streaming_w.set(false);
-                    spinner_w.stop();
-                    spinner_w.set_visible(false);
-                    btn_action_w.set_sensitive(true);
-                    btn_reset_w.set_sensitive(true);
+                    update_spinner_ev();
+                    set_controls_ev(true);
 
                     btn_action_w.set_label(tr("Start Streaming", "Запустить трансляцию"));
                     btn_action_w.remove_css_class("btn-primary-stop");
@@ -617,13 +746,20 @@ fn build_ui(app: &Application) {
                     preview_pipeline_ev.borrow_mut().stop();
                     picture_w.set_paintable(None::<&gdk4::Paintable>);
                 }
+                GuiEvent::AudioLost => {
+                    if is_streaming_w.get() {
+                        status_bar_w.set_text(tr(
+                            "Warning: microphone audio stream stopped (video continues)",
+                            "Внимание: аудиопоток микрофона отключился (видео продолжается)",
+                        ));
+                    }
+                }
                 GuiEvent::ResetCompleted(res) => {
+                    abort_watchdog_ev();
                     is_busy_w.set(false);
                     is_streaming_w.set(false);
-                    spinner_w.stop();
-                    spinner_w.set_visible(false);
-                    btn_action_w.set_sensitive(true);
-                    btn_reset_w.set_sensitive(true);
+                    update_spinner_ev();
+                    set_controls_ev(true);
 
                     btn_action_w.set_label(tr("Start Streaming", "Запустить трансляцию"));
                     btn_action_w.remove_css_class("btn-primary-stop");
@@ -647,11 +783,9 @@ fn build_ui(app: &Application) {
                     }
                 }
                 GuiEvent::WifiClientDiscovered(client_opt) => {
+                    is_wifi_w.set(false);
                     btn_scan_wifi_w.set_sensitive(true);
-                    if !is_busy_w.get() {
-                        spinner_w.stop();
-                        spinner_w.set_visible(false);
-                    }
+                    update_spinner_ev();
                     if let Some(ip) = client_opt {
                         status_bar_w.set_text(&format!("{}: {}", tr("Found device", "Найдено устройство"), ip));
                         let net = if ip.starts_with("10.42.0.") { tr("Hotspot", "Точка доступа") } else { tr("Local network", "Локальная сеть") };
@@ -663,6 +797,9 @@ fn build_ui(app: &Application) {
                     }
                 }
                 GuiEvent::TcpipEnabled(res) => {
+                    is_tcpip_w.set(false);
+                    btn_enable_tcpip_w.set_sensitive(true);
+                    update_spinner_ev();
                     match res {
                         Ok(()) => {
                             status_bar_w.set_text(tr("TCP/IP 5555 mode enabled successfully. Cable can now be disconnected.", "Режим TCP/IP 5555 успешно включен. Теперь можно отключить кабель."));
@@ -682,7 +819,7 @@ fn build_ui(app: &Application) {
         let builtin_status = tokio::task::spawn_blocking(DeviceManager::detect_builtin_webcam)
             .await
             .unwrap_or(BuiltinStatus::NotFound);
-        let ext = DeviceManager::discover_external_device(None).await;
+        let ext = DeviceManager::discover_external_device_fast().await;
         let ext_desc = ext.map(|(_, desc)| desc);
         let _ = tx_init.send(GuiEvent::DevicesRefreshed {
             builtin_status,
@@ -693,13 +830,14 @@ fn build_ui(app: &Application) {
     // Helper closure to trigger stream restart or update
     let trigger_refresh = {
         let tx = tx.clone();
-        let btn_action = btn_action.clone();
-        let spinner = spinner.clone();
         let status_bar = status_bar_label.clone();
         let chk_torch = chk_torch.clone();
         let chk_audio = chk_audio.clone();
         let is_busy = is_busy.clone();
         let is_streaming = is_streaming.clone();
+        let abort_watchdog_tr = abort_watchdog.clone();
+        let update_spinner_tr = update_spinner.clone();
+        let set_controls_tr = set_stream_controls_sensitive.clone();
 
         move |source: CameraSource, orientation: Orientation| {
             if is_busy.get() {
@@ -710,11 +848,10 @@ fn build_ui(app: &Application) {
             }
 
             // Keep preview SHM reader connected across source swaps because _bridge stays alive
-
+            abort_watchdog_tr();
             is_busy.set(true);
-            spinner.set_visible(true);
-            spinner.start();
-            btn_action.set_sensitive(false);
+            update_spinner_tr();
+            set_controls_tr(false);
 
             let torch = chk_torch.is_active();
             let audio = chk_audio.is_active();
@@ -731,21 +868,28 @@ fn build_ui(app: &Application) {
     // Source button handlers
     {
         let chk_torch_c = chk_torch.clone();
+        let chk_audio_c = chk_audio.clone();
+        let btn_land_c = btn_orient_land.clone();
+        let btn_port_c = btn_orient_port.clone();
         let trig = trigger_refresh.clone();
         let cur_src = current_source.clone();
         let cur_orient = current_orientation.clone();
         let status_bar_c = status_bar_label.clone();
         let subtitle_c = status_subtitle.clone();
         let cached_b = cached_builtin.clone();
+        let syncing_c = syncing_ui.clone();
         let tx_b = tx.clone();
 
         btn_src_builtin.connect_toggled(move |btn| {
-            if !btn.is_active() {
+            if syncing_c.get() || !btn.is_active() {
                 return;
             }
 
             cur_src.set(CameraSource::Builtin);
             chk_torch_c.set_sensitive(false);
+            chk_audio_c.set_sensitive(false);
+            btn_land_c.set_sensitive(false);
+            btn_port_c.set_sensitive(false);
 
             match &*cached_b.borrow() {
                 BuiltinStatus::Available { device_path } => {
@@ -770,17 +914,24 @@ fn build_ui(app: &Application) {
 
     {
         let chk_torch_c = chk_torch.clone();
+        let chk_audio_c = chk_audio.clone();
+        let btn_land_c = btn_orient_land.clone();
+        let btn_port_c = btn_orient_port.clone();
         let trig = trigger_refresh.clone();
         let cur_src = current_source.clone();
         let cur_orient = current_orientation.clone();
         let status_bar_c = status_bar_label.clone();
+        let syncing_c = syncing_ui.clone();
 
         btn_src_back.connect_toggled(move |btn| {
-            if !btn.is_active() {
+            if syncing_c.get() || !btn.is_active() {
                 return;
             }
             cur_src.set(CameraSource::ExternalBack);
             chk_torch_c.set_sensitive(true);
+            chk_audio_c.set_sensitive(true);
+            btn_land_c.set_sensitive(true);
+            btn_port_c.set_sensitive(true);
             status_bar_c.set_text(tr("Selected external (main) camera", "Выбрана внешняя (основная) камера"));
             trig(CameraSource::ExternalBack, cur_orient.get());
         });
@@ -788,17 +939,24 @@ fn build_ui(app: &Application) {
 
     {
         let chk_torch_c = chk_torch.clone();
+        let chk_audio_c = chk_audio.clone();
+        let btn_land_c = btn_orient_land.clone();
+        let btn_port_c = btn_orient_port.clone();
         let trig = trigger_refresh.clone();
         let cur_src = current_source.clone();
         let cur_orient = current_orientation.clone();
         let status_bar_c = status_bar_label.clone();
+        let syncing_c = syncing_ui.clone();
 
         btn_src_front.connect_toggled(move |btn| {
-            if !btn.is_active() {
+            if syncing_c.get() || !btn.is_active() {
                 return;
             }
             cur_src.set(CameraSource::ExternalFront);
             chk_torch_c.set_sensitive(false);
+            chk_audio_c.set_sensitive(true);
+            btn_land_c.set_sensitive(true);
+            btn_port_c.set_sensitive(true);
             status_bar_c.set_text(tr("Selected external (front) camera", "Выбрана внешняя (фронтальная) камера"));
             trig(CameraSource::ExternalFront, cur_orient.get());
         });
@@ -810,9 +968,10 @@ fn build_ui(app: &Application) {
         let cur_src = current_source.clone();
         let cur_orient = current_orientation.clone();
         let status_bar_c = status_bar_label.clone();
+        let syncing_c = syncing_ui.clone();
 
         btn_orient_land.connect_toggled(move |btn| {
-            if !btn.is_active() {
+            if syncing_c.get() || !btn.is_active() {
                 return;
             }
             cur_orient.set(Orientation::Landscape);
@@ -826,9 +985,10 @@ fn build_ui(app: &Application) {
         let cur_src = current_source.clone();
         let cur_orient = current_orientation.clone();
         let status_bar_c = status_bar_label.clone();
+        let syncing_c = syncing_ui.clone();
 
         btn_orient_port.connect_toggled(move |btn| {
-            if !btn.is_active() {
+            if syncing_c.get() || !btn.is_active() {
                 return;
             }
             cur_orient.set(Orientation::Portrait);
@@ -843,8 +1003,9 @@ fn build_ui(app: &Application) {
         let cur_src = current_source.clone();
         let cur_orient = current_orientation.clone();
         let is_stream = is_streaming.clone();
+        let syncing_c = syncing_ui.clone();
         chk_torch.connect_toggled(move |_| {
-            if cur_src.get() == CameraSource::ExternalBack && is_stream.get() {
+            if !syncing_c.get() && cur_src.get() == CameraSource::ExternalBack && is_stream.get() {
                 trig(cur_src.get(), cur_orient.get());
             }
         });
@@ -855,8 +1016,9 @@ fn build_ui(app: &Application) {
         let cur_src = current_source.clone();
         let cur_orient = current_orientation.clone();
         let is_stream = is_streaming.clone();
+        let syncing_c = syncing_ui.clone();
         chk_audio.connect_toggled(move |_| {
-            if is_stream.get() {
+            if !syncing_c.get() && is_stream.get() {
                 trig(cur_src.get(), cur_orient.get());
             }
         });
@@ -867,12 +1029,16 @@ fn build_ui(app: &Application) {
         let tx_wifi = tx.clone();
         let status_bar = status_bar_label.clone();
         let btn_scan = btn_scan_wifi.clone();
-        let spinner_scan = spinner.clone();
+        let is_wifi = is_wifi_scanning.clone();
+        let update_spinner_wifi = update_spinner.clone();
 
         btn_scan_wifi.connect_clicked(move |_| {
+            if is_wifi.get() {
+                return;
+            }
+            is_wifi.set(true);
             btn_scan.set_sensitive(false);
-            spinner_scan.set_visible(true);
-            spinner_scan.start();
+            update_spinner_wifi();
             status_bar.set_text(tr("Searching for phone on Wi-Fi networks...", "Поиск телефона в Wi-Fi сетях..."));
             let tx_w = tx_wifi.clone();
             tokio::spawn(async move {
@@ -886,8 +1052,17 @@ fn build_ui(app: &Application) {
     {
         let tx_tcp = tx.clone();
         let status_bar = status_bar_label.clone();
+        let btn_tcpip = btn_enable_tcpip.clone();
+        let is_tcpip = is_tcpip_busy.clone();
+        let update_spinner_tcp = update_spinner.clone();
 
         btn_enable_tcpip.connect_clicked(move |_| {
+            if is_tcpip.get() {
+                return;
+            }
+            is_tcpip.set(true);
+            btn_tcpip.set_sensitive(false);
+            update_spinner_tcp();
             status_bar.set_text(tr("Enabling TCP/IP 5555 mode over USB...", "Включение режима TCP/IP 5555 на USB..."));
             let tx_w = tx_tcp.clone();
             tokio::spawn(async move {
@@ -900,8 +1075,6 @@ fn build_ui(app: &Application) {
     // Main action button (Start / Stop)
     {
         let tx_act = tx.clone();
-        let btn_action_btn = btn_action.clone();
-        let spinner_ref = spinner.clone();
         let status_bar = status_bar_label.clone();
         let chk_torch_c = chk_torch.clone();
         let chk_audio_c = chk_audio.clone();
@@ -910,6 +1083,10 @@ fn build_ui(app: &Application) {
         let is_stream = is_streaming.clone();
         let is_busy_act = is_busy.clone();
         let preview_pipeline_act = preview_pipeline.clone();
+        let abort_watchdog_act = abort_watchdog.clone();
+        let watchdog_gen_act = watchdog_gen.clone();
+        let update_spinner_act = update_spinner.clone();
+        let set_controls_act = set_stream_controls_sensitive.clone();
 
         btn_action.connect_clicked(move |_| {
             if is_busy_act.get() {
@@ -920,10 +1097,11 @@ fn build_ui(app: &Application) {
             let orientation = cur_orient.get();
             let streaming = is_stream.get();
 
+            abort_watchdog_act();
+            let stop_gen = watchdog_gen_act.get();
             is_busy_act.set(true);
-            spinner_ref.set_visible(true);
-            spinner_ref.start();
-            btn_action_btn.set_sensitive(false);
+            update_spinner_act();
+            set_controls_act(false);
 
             let torch = chk_torch_c.is_active();
             let audio = chk_audio_c.is_active();
@@ -934,7 +1112,7 @@ fn build_ui(app: &Application) {
                 status_bar.set_text(tr("Stopping stream...", "Остановка трансляции..."));
                 tokio::spawn(async move {
                     let _ = StreamingManager::stop_stream().await;
-                    let _ = tx_w.send(GuiEvent::StreamStopped).await;
+                    let _ = tx_w.send(GuiEvent::StreamStopped(stop_gen)).await;
                 });
             } else {
                 status_bar.set_text(tr("Starting stream...", "Запуск трансляции..."));
@@ -949,23 +1127,22 @@ fn build_ui(app: &Application) {
     // Emergency Reset button handler
     {
         let tx_rst = tx.clone();
-        let btn_action_ref = btn_action.clone();
-        let btn_reset_ref = btn_reset.clone();
-        let spinner_ref = spinner.clone();
         let status_bar = status_bar_label.clone();
         let is_busy_rst = is_busy.clone();
         let preview_pipeline_rst = preview_pipeline.clone();
+        let abort_watchdog_rst = abort_watchdog.clone();
+        let update_spinner_rst = update_spinner.clone();
+        let set_controls_rst = set_stream_controls_sensitive.clone();
 
         btn_reset.connect_clicked(move |_| {
             if is_busy_rst.get() {
                 return;
             }
 
+            abort_watchdog_rst();
             is_busy_rst.set(true);
-            spinner_ref.set_visible(true);
-            spinner_ref.start();
-            btn_action_ref.set_sensitive(false);
-            btn_reset_ref.set_sensitive(false);
+            update_spinner_rst();
+            set_controls_rst(false);
             preview_pipeline_rst.borrow_mut().stop();
             status_bar.set_text(tr("Performing emergency reset...", "Выполняется аварийный сброс..."));
 

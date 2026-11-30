@@ -60,28 +60,31 @@ impl BacklightBackend {
             Err(_) => return (None, None),
         };
 
-        let mut best: Option<(usize, PathBuf, String)> = None;
+        let mut best: Option<(usize, String, PathBuf)> = None;
         for entry in entries.flatten() {
             let path = entry.path();
             let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
-            let prio = if name.starts_with("intel_backlight")
-                || name.starts_with("amdgpu_bl")
-                || name.starts_with("nvidia_wmi")
-            {
+            let prio = if name.starts_with("amdgpu_bl") || name.starts_with("intel_backlight") {
                 0
-            } else if name.starts_with("apple_backlight") || name.contains("backlight") {
+            } else if name.starts_with("nvidia_wmi") {
                 1
-            } else {
+            } else if name.starts_with("apple_backlight") || name.contains("backlight") {
                 2
+            } else {
+                3
             };
 
-            if best.as_ref().is_none_or(|(p, _, _)| prio < *p) {
-                best = Some((prio, path, name));
+            let replace = match &best {
+                None => true,
+                Some((best_prio, best_name, _)) => (prio, &name) < (*best_prio, best_name),
+            };
+            if replace {
+                best = Some((prio, name, path));
             }
         }
 
         match best {
-            Some((_, path, name)) => (Some(path), Some(name)),
+            Some((_, name, path)) => (Some(path), Some(name)),
             None => (None, None),
         }
     }

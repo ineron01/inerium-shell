@@ -5,27 +5,45 @@ use gstreamer::prelude::*;
 use gstreamer_app as gst_app;
 use gtk4::Picture;
 use inerium_i18n::tr;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 pub struct LivePreviewPipeline {
     pipeline: Option<gst::Pipeline>,
+    bus_watch: Option<gst::bus::BusWatchGuard>,
+    has_error: Arc<AtomicBool>,
 }
 
 impl LivePreviewPipeline {
     pub fn new() -> Self {
         let _ = gst::init();
-        Self { pipeline: None }
+        Self {
+            pipeline: None,
+            bus_watch: None,
+            has_error: Arc::new(AtomicBool::new(false)),
+        }
     }
 
-    /// Check whether preview pipeline is already attached to SHM socket
+    /// Check whether preview pipeline is already attached to SHM socket and playing
     pub fn is_running(&self) -> bool {
-        self.pipeline.is_some()
+        if self.has_error.load(Ordering::Acquire) {
+            return false;
+        }
+        let Some(ref pipe) = self.pipeline else {
+            return false;
+        };
+        let (_, state, pending) = pipe.state(gst::ClockTime::ZERO);
+        matches!(state, gst::State::Playing | gst::State::Paused)
+            || matches!(pending, gst::State::Playing | gst::State::Paused)
     }
 
     /// Stop any running preview pipeline
     pub fn stop(&mut self) {
+        self.bus_watch = None;
         if let Some(pipe) = self.pipeline.take() {
             let _ = pipe.set_state(gst::State::Null);
         }
+        self.has_error.store(false, Ordering::Release);
     }
 
     /// Start preview pipeline reading unified 1920x1080 SHM stream (zero conflict with /dev/video0 readers)
@@ -65,6 +83,13 @@ impl LivePreviewPipeline {
         let pic_clone = picture.clone();
         glib::spawn_future_local(async move {
             while let Some((w, h, data)) = rx.recv().await {
+                if w <= 0 || h <= 0 {
+                    continue;
+                }
+                let expected = (w as usize).saturating_mul(h as usize).saturating_mul(4);
+                if data.len() != expected {
+                    continue;
+                }
                 let bytes = glib::Bytes::from_owned(data);
                 let texture = gdk4::MemoryTexture::new(
                     w,
@@ -92,11 +117,11 @@ impl LivePreviewPipeline {
                         .and_then(|caps| caps.structure(0))
                         .map(|s| {
                             (
-                                s.get::<i32>("width").unwrap_or(1920),
-                                s.get::<i32>("height").unwrap_or(1080),
+                                s.get::<i32>("width").unwrap_or(480),
+                                s.get::<i32>("height").unwrap_or(270),
                             )
                         })
-                        .unwrap_or((1920, 1080));
+                        .unwrap_or((480, 270));
 
                     let data = map.as_slice().to_vec();
                     let _ = tx.try_send((w, h, data));
@@ -105,6 +130,19 @@ impl LivePreviewPipeline {
                 })
                 .build(),
         );
+
+        self.has_error.store(false, Ordering::Release);
+        self.bus_watch = pipeline.bus().and_then(|bus| {
+            let err_flag = self.has_error.clone();
+            bus.add_watch_local(move |_, msg| match msg.view() {
+                gst::MessageView::Error(_) | gst::MessageView::Eos(_) => {
+                    err_flag.store(true, Ordering::Release);
+                    glib::ControlFlow::Break
+                }
+                _ => glib::ControlFlow::Continue,
+            })
+            .ok()
+        });
 
         pipeline
             .set_state(gst::State::Playing)

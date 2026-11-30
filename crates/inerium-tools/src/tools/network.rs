@@ -6,10 +6,11 @@
 
 use std::fs;
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 
 use inerium_i18n::tr;
-use inerium_tools::format::escape_json;
+use inerium_tools::format::{escape_json, escape_pango};
 use inerium_tools::ipc::{PidRegistry, SelfPipe};
 use inerium_tools::sys::posix::get_interface_ipv4;
 
@@ -17,44 +18,70 @@ fn read_trimmed(path: &Path) -> Option<String> {
     fs::read_to_string(path).ok().map(|s| s.trim().to_string())
 }
 
+fn sorted_net_entries(net_dir: &Path) -> Vec<(String, PathBuf)> {
+    let Ok(entries) = fs::read_dir(net_dir) else {
+        return Vec::new();
+    };
+    let mut items: Vec<_> = entries
+        .flatten()
+        .map(|e| (e.file_name().to_string_lossy().into_owned(), e.path()))
+        .collect();
+    items.sort_by(|a, b| a.0.cmp(&b.0));
+    items
+}
+
+fn is_iface_ap_mode(iface: &str) -> bool {
+    if let Ok(out) = Command::new("timeout")
+        .env("LC_ALL", "C")
+        .args(["1", "iw", "dev", iface, "info"])
+        .stdin(Stdio::null())
+        .output()
+        && out.status.success()
+    {
+        return String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .any(|l| l.trim() == "type AP");
+    }
+    false
+}
+
 fn is_wifi_radio_enabled() -> bool {
-    // 1. Check rfkill subsystem
+    // 1. Check rfkill subsystem: enabled if at least one wlan rfkill is unblocked
     let mut found_wlan_rfkill = false;
     if let Ok(entries) = fs::read_dir("/sys/class/rfkill") {
-        for entry in entries.flatten() {
-            let path = entry.path();
+        let mut rfkill_paths: Vec<_> = entries.flatten().map(|e| e.path()).collect();
+        rfkill_paths.sort();
+        for path in rfkill_paths {
             if let Some(t) = read_trimmed(&path.join("type"))
                 && t == "wlan"
             {
                 found_wlan_rfkill = true;
                 let soft = read_trimmed(&path.join("soft")).unwrap_or_default();
                 let hard = read_trimmed(&path.join("hard")).unwrap_or_default();
-                if soft == "1" || hard == "1" {
-                    return false;
+                if soft != "1" && hard != "1" {
+                    return true;
                 }
             }
         }
     }
     if found_wlan_rfkill {
-        return true;
+        return false;
     }
 
     // 2. Fallback: check wl* interface IFF_UP flag (0x1)
-    if let Ok(entries) = fs::read_dir("/sys/class/net") {
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if name.starts_with("wl")
-                && let Some(flags_str) = read_trimmed(&entry.path().join("flags"))
-                && let Ok(flags) = u32::from_str_radix(flags_str.trim_start_matches("0x"), 16)
-            {
-                return (flags & 0x1) != 0;
-            }
+    for (name, path) in sorted_net_entries(Path::new("/sys/class/net")) {
+        if (name.starts_with("wl") || path.join("wireless").exists())
+            && let Some(flags_str) = read_trimmed(&path.join("flags"))
+            && let Ok(flags) = u32::from_str_radix(flags_str.trim_start_matches("0x"), 16)
+        {
+            return (flags & 0x1) != 0;
         }
     }
 
     false
 }
 
+#[derive(Debug, PartialEq, Eq)]
 enum NetState {
     Ethernet(String),
     WifiConnected(String),
@@ -63,35 +90,28 @@ enum NetState {
     Disconnected,
 }
 
-fn detect_network() -> NetState {
+fn detect_network_in(
+    net_dir: &Path,
+    has_ip: &dyn Fn(&str) -> bool,
+    is_ap: &dyn Fn(&str) -> bool,
+    radio_enabled: &dyn Fn() -> bool,
+) -> NetState {
+    let entries = sorted_net_entries(net_dir);
     let mut eth_up_with_ip: Option<String> = None;
     let mut eth_up_no_ip: Option<String> = None;
-    let mut wifi_connected: Option<String> = None;
-    let mut wifi_iface: Option<String> = None;
 
-    if let Ok(entries) = fs::read_dir("/sys/class/net") {
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if name.starts_with("en") || name.starts_with("eth") {
-                let carrier = read_trimmed(&entry.path().join("carrier")).unwrap_or_default();
-                let oper = read_trimmed(&entry.path().join("operstate")).unwrap_or_default();
-                if carrier == "1" && oper == "up" {
-                    if get_interface_ipv4(&name).is_some() {
-                        if eth_up_with_ip.is_none() {
-                            eth_up_with_ip = Some(name);
-                        }
-                    } else if eth_up_no_ip.is_none() {
-                        eth_up_no_ip = Some(name);
+    // 1. Check Ethernet first; return immediately on active IP without calling is_ap()
+    for (name, path) in &entries {
+        if name.starts_with("en") || name.starts_with("eth") {
+            let carrier = read_trimmed(&path.join("carrier")).unwrap_or_default();
+            let oper = read_trimmed(&path.join("operstate")).unwrap_or_default();
+            if carrier == "1" && oper == "up" {
+                if has_ip(name) {
+                    if eth_up_with_ip.is_none() {
+                        eth_up_with_ip = Some(name.clone());
                     }
-                }
-            } else if name.starts_with("wl") || entry.path().join("wireless").exists() {
-                let oper = read_trimmed(&entry.path().join("operstate")).unwrap_or_default();
-                let carrier = read_trimmed(&entry.path().join("carrier")).unwrap_or_default();
-                if (oper == "up" || (oper == "unknown" && carrier == "1")) && wifi_connected.is_none() {
-                    wifi_connected = Some(name.clone());
-                }
-                if wifi_iface.is_none() {
-                    wifi_iface = Some(name);
+                } else if eth_up_no_ip.is_none() {
+                    eth_up_no_ip = Some(name.clone());
                 }
             }
         }
@@ -99,6 +119,34 @@ fn detect_network() -> NetState {
 
     if let Some(eth) = eth_up_with_ip {
         return NetState::Ethernet(eth);
+    }
+
+    // 2. Check Wi-Fi interfaces (excluding active AP/hotspot interfaces)
+    let mut wifi_connected: Option<String> = None;
+    let mut wifi_searching: Option<String> = None;
+    let mut wifi_client_iface: Option<String> = None;
+
+    for (name, path) in &entries {
+        if name.starts_with("wl") || path.join("wireless").exists() {
+            let oper = read_trimmed(&path.join("operstate")).unwrap_or_default();
+            let carrier = read_trimmed(&path.join("carrier")).unwrap_or_default();
+            let link_up = oper == "up" || (oper == "unknown" && carrier == "1");
+            if link_up {
+                if is_ap(name) {
+                    continue;
+                }
+                if has_ip(name) {
+                    if wifi_connected.is_none() {
+                        wifi_connected = Some(name.clone());
+                    }
+                } else if wifi_searching.is_none() {
+                    wifi_searching = Some(name.clone());
+                }
+            }
+            if wifi_client_iface.is_none() {
+                wifi_client_iface = Some(name.clone());
+            }
+        }
     }
 
     if let Some(wifi) = wifi_connected {
@@ -109,8 +157,12 @@ fn detect_network() -> NetState {
         return NetState::Ethernet(eth);
     }
 
-    if let Some(iface) = wifi_iface {
-        if is_wifi_radio_enabled() {
+    if let Some(wifi) = wifi_searching {
+        return NetState::WifiSearching(wifi);
+    }
+
+    if let Some(iface) = wifi_client_iface {
+        if radio_enabled() {
             return NetState::WifiSearching(iface);
         } else {
             return NetState::WifiDisabled(iface);
@@ -118,6 +170,15 @@ fn detect_network() -> NetState {
     }
 
     NetState::Disconnected
+}
+
+fn detect_network() -> NetState {
+    detect_network_in(
+        Path::new("/sys/class/net"),
+        &|iface| get_interface_ipv4(iface).is_some(),
+        &is_iface_ap_mode,
+        &is_wifi_radio_enabled,
+    )
 }
 
 fn format_status_for(state: &NetState) -> &'static str {
@@ -151,7 +212,7 @@ fn format_tooltip_for(state: &NetState) -> String {
                 </span>",
                 tr("󰈀 Ethernet", "󰈀 Проводная сеть"),
                 tr("Interface:", "Интерфейс:"),
-                iface,
+                escape_pango(iface),
                 tr("IP Address:", "IP-адрес:"),
                 ip,
                 tr("Status:", "Статус:"),
@@ -171,7 +232,7 @@ fn format_tooltip_for(state: &NetState) -> String {
                 </span>",
                 tr("󰤨 Wireless Network", "󰤨 Беспроводная сеть"),
                 tr("Interface:", "Интерфейс:"),
-                iface,
+                escape_pango(iface),
                 tr("IP Address:", "IP-адрес:"),
                 ip,
                 tr("Status:", "Статус:"),
@@ -189,7 +250,7 @@ fn format_tooltip_for(state: &NetState) -> String {
                 </span>",
                 tr("󰤩 Wireless Network", "󰤩 Беспроводная сеть"),
                 tr("Interface:", "Интерфейс:"),
-                iface,
+                escape_pango(iface),
                 tr("Status:", "Статус:"),
                 tr("Searching / Connecting...", "Поиск сетей / Подключение..."),
                 tr("LMB: Networks & Wi-Fi · RMB: Toggle · MMB: Connection Settings", "ЛКМ: Сети и Wi-Fi · ПКМ: Вкл/выкл · СКМ: Настройка соединений")
@@ -205,7 +266,7 @@ fn format_tooltip_for(state: &NetState) -> String {
                 </span>",
                 tr("󰤭 Wi-Fi Disabled", "󰤭 Wi-Fi выключен"),
                 tr("Interface:", "Интерфейс:"),
-                iface,
+                escape_pango(iface),
                 tr("Status:", "Статус:"),
                 tr("Radio off", "Модуль выключен"),
                 tr("LMB: Networks & Wi-Fi · RMB: Turn On · MMB: Connection Settings", "ЛКМ: Сети и Wi-Fi · ПКМ: Включить · СКМ: Настройка соединений")
@@ -305,4 +366,59 @@ pub fn run(args: &[String]) {
     }
 
     println!("{}", format_status());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_sorted_interfaces_and_wifi_searching_without_ip() {
+        let dir = std::env::temp_dir().join(format!("inerium-tools-net-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("wlan1/wireless")).unwrap();
+        fs::write(dir.join("wlan1/operstate"), "up\n").unwrap();
+        fs::create_dir_all(dir.join("wlan0/wireless")).unwrap();
+        fs::write(dir.join("wlan0/operstate"), "up\n").unwrap();
+
+        // 1. Both up, neither has IP -> WifiSearching("wlan0") (deterministic sort)
+        let state_no_ip = detect_network_in(&dir, &|_| false, &|_| false, &|| true);
+        assert_eq!(state_no_ip, NetState::WifiSearching("wlan0".to_string()));
+
+        // 2. wlan0 is AP mode, wlan1 has no IP -> WifiSearching("wlan1") (no false WifiConnected)
+        let state_ap = detect_network_in(&dir, &|i| i == "wlan0", &|i| i == "wlan0", &|| true);
+        assert_eq!(state_ap, NetState::WifiSearching("wlan1".to_string()));
+
+        // 3. wlan0 has IP and is managed -> WifiConnected("wlan0")
+        let state_ip = detect_network_in(&dir, &|i| i == "wlan0", &|_| false, &|| true);
+        assert_eq!(state_ip, NetState::WifiConnected("wlan0".to_string()));
+
+        // 4. Single AP-mode Wi-Fi interface without Ethernet -> Disconnected (no 500ms WifiSearching loop)
+        let dir_ap = std::env::temp_dir().join(format!("inerium-tools-net-ap-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir_ap);
+        fs::create_dir_all(dir_ap.join("wlan0/wireless")).unwrap();
+        fs::write(dir_ap.join("wlan0/operstate"), "up\n").unwrap();
+        let state_only_ap = detect_network_in(&dir_ap, &|_| true, &|_| true, &|| true);
+        assert_eq!(state_only_ap, NetState::Disconnected);
+
+        // 5. Ethernet with IP returns Ethernet immediately without calling is_ap()
+        fs::create_dir_all(dir_ap.join("eno1")).unwrap();
+        fs::write(dir_ap.join("eno1/carrier"), "1\n").unwrap();
+        fs::write(dir_ap.join("eno1/operstate"), "up\n").unwrap();
+        let ap_called = std::cell::Cell::new(false);
+        let state_eth = detect_network_in(
+            &dir_ap,
+            &|i| i == "eno1",
+            &|_| {
+                ap_called.set(true);
+                false
+            },
+            &|| true,
+        );
+        assert_eq!(state_eth, NetState::Ethernet("eno1".to_string()));
+        assert!(!ap_called.get());
+
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&dir_ap);
+    }
 }

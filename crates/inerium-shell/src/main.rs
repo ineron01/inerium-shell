@@ -70,7 +70,7 @@ struct AppState {
     is_visible: bool,
     safe_zone: Option<SafeZone>,
     session_id: u64,
-    modal_dialog_active: bool,
+    modal_dialog_count: usize,
     css_provider: Option<CssProvider>,
 }
 
@@ -83,14 +83,26 @@ thread_local! {
         is_visible: false,
         safe_zone: None,
         session_id: 0,
-        modal_dialog_active: false,
+        modal_dialog_count: 0,
         css_provider: None,
     }) };
 }
 
+fn is_appearance_view(name: &str) -> bool {
+    matches!(
+        name,
+        "appearance" | "appearance:night-light" | "wallpaper" | "themes" | "theme"
+    )
+}
+
 pub fn set_modal_dialog_active(active: bool) {
     STATE.with(|s| {
-        s.borrow_mut().modal_dialog_active = active;
+        let mut st = s.borrow_mut();
+        if active {
+            st.modal_dialog_count += 1;
+        } else {
+            st.modal_dialog_count = st.modal_dialog_count.saturating_sub(1);
+        }
     });
 }
 
@@ -166,7 +178,20 @@ fn main() {
         // Initialize Night Light state/schedule and sync every 5s (fast minute-boundary response)
         hw::night_light::init_on_startup();
         glib::timeout_add_seconds_local(5, || {
-            hw::night_light::sync_schedule_tick();
+            if hw::night_light::sync_schedule_tick() {
+                let enabled = hw::night_light::load_config().enabled;
+                let (is_vis, cur_view) = STATE.with(|s| {
+                    let st = s.borrow();
+                    (st.is_visible, st.current_view.clone())
+                });
+                if is_vis {
+                    if cur_view == "control" {
+                        views::control_center::on_night_light_updated(enabled);
+                    } else if is_appearance_view(&cur_view) {
+                        views::appearance::on_night_light_updated(enabled);
+                    }
+                }
+            }
             glib::ControlFlow::Continue
         });
 
@@ -268,7 +293,7 @@ fn hide_window(state: &mut AppState) -> (Option<ApplicationWindow>, Option<Box<d
     state.is_visible = false;
     state.current_view.clear();
     state.safe_zone = None;
-    state.modal_dialog_active = false;
+    state.modal_dialog_count = 0;
     (win, ctrl)
 }
 
@@ -319,7 +344,11 @@ fn handle_command(cmd: &str) {
             (state.is_visible, state.current_view.clone())
         });
         if is_vis && !cur_view.is_empty() {
-            show_view_and_cleanup(&cur_view, true);
+            if is_appearance_view(&cur_view) {
+                views::appearance::on_theme_reloaded();
+            } else {
+                show_view_and_cleanup(&cur_view, true);
+            }
         }
         return;
     }
@@ -342,7 +371,7 @@ fn show_view(state: &mut AppState, view_name: &str, preserve_position: bool) -> 
     let old_ctrl = state.active_controller.take();
 
     if !preserve_position {
-        state.modal_dialog_active = false;
+        state.modal_dialog_count = 0;
     }
 
     let app = match state.app.as_ref() {
@@ -504,7 +533,7 @@ fn show_view(state: &mut AppState, view_name: &str, preserve_position: bool) -> 
                     (0, 0)
                 };
 
-                let is_modal = st.modal_dialog_active;
+                let is_modal = st.modal_dialog_count > 0;
 
                 if let Some(ref mut sz) = st.safe_zone {
                     if alloc_w > 50 {

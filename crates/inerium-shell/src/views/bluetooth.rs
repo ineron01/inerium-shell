@@ -1,5 +1,8 @@
-use std::process::{Command, Stdio};
+use std::collections::{HashMap, HashSet};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{channel, Sender};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
@@ -19,6 +22,112 @@ pub struct BtDevice {
     pub paired: bool,
     pub trusted: bool,
     pub battery: Option<u8>,
+    pub icon: Option<String>,
+}
+
+pub(crate) fn parse_bluetoothctl_devices(text: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for line in text.lines() {
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        if parts.len() >= 3 && parts[0] == "Device" {
+            let mac = parts[1].to_string();
+            if seen.insert(mac.clone()) {
+                out.push((mac, parts[2..].join(" ")));
+            }
+        }
+    }
+    out
+}
+
+pub(crate) fn is_friendly_name(name: &str, mac: &str) -> bool {
+    let n = name.trim();
+    if n.is_empty() || n.eq_ignore_ascii_case(mac) {
+        return false;
+    }
+    let mac_hyphens = mac.replace(':', "-");
+    !n.eq_ignore_ascii_case(&mac_hyphens)
+}
+
+pub(crate) fn sort_bt_devices(devices: &mut [BtDevice]) {
+    devices.sort_by(|a, b| {
+        let tier = |d: &BtDevice| {
+            if d.connected {
+                0
+            } else if d.paired {
+                1
+            } else if is_friendly_name(&d.name, &d.mac) {
+                2
+            } else {
+                3
+            }
+        };
+        tier(a)
+            .cmp(&tier(b))
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+}
+
+pub(crate) fn classify_bt_icon(name: &str, icon_hint: Option<&str>) -> (&'static str, &'static str) {
+    if let Some(hint) = icon_hint {
+        let h = hint.to_lowercase();
+        if h.contains("headset") || h.contains("headphone") || h.contains("audio") {
+            return ("󰋋", "audio");
+        }
+        if h.contains("mouse") {
+            return ("󰍽", "input");
+        }
+        if h.contains("keyboard") {
+            return ("󰌌", "input");
+        }
+        if h.contains("input") || h.contains("gaming") {
+            return ("󰊴", "input");
+        }
+        if h.contains("phone") {
+            return ("󰏲", "phone");
+        }
+        if h.contains("computer") || h.contains("laptop") {
+            return ("󰌢", "computer");
+        }
+    }
+
+    let lower = name.to_lowercase();
+    if ["buds", "pods", "head", "speaker", "jbl", "sony", "bose", "sound"]
+        .iter()
+        .any(|kw| lower.contains(kw))
+    {
+        ("󰋋", "audio")
+    } else if lower.contains("mouse") {
+        ("󰍽", "input")
+    } else if lower.contains("key") {
+        ("󰌌", "input")
+    } else if ["phone", "iphone", "pixel", "galaxy", "android"]
+        .iter()
+        .any(|kw| lower.contains(kw))
+    {
+        ("󰏲", "phone")
+    } else if ["laptop", "desktop", "macbook", "thinkpad", "computer"]
+        .iter()
+        .any(|kw| lower.contains(kw))
+    {
+        ("󰌢", "computer")
+    } else {
+        ("󰂯", "default")
+    }
+}
+
+fn run_bt_list(args: &[&str]) -> Vec<(String, String)> {
+    if let Ok(out) = Command::new("timeout")
+        .args(["2", "bluetoothctl"])
+        .args(args)
+        .env("LC_ALL", "C.UTF-8")
+        .stdin(Stdio::null())
+        .output()
+        && out.status.success()
+    {
+        return parse_bluetoothctl_devices(&String::from_utf8_lossy(&out.stdout));
+    }
+    Vec::new()
 }
 
 pub fn query_devices() -> Vec<BtDevice> {
@@ -27,115 +136,35 @@ pub fn query_devices() -> Vec<BtDevice> {
         return devices;
     }
 
-    // Query connected devices
-    let mut connected_macs = std::collections::HashSet::new();
-    if let Ok(out) = Command::new("timeout")
-        .args(["2", "bluetoothctl", "devices", "Connected"])
-        .stdin(std::process::Stdio::null())
-        .output()
-    {
-        let text = String::from_utf8_lossy(&out.stdout);
-        for line in text.lines() {
-            let parts: Vec<&str> = line.split_whitespace().collect();
-            if parts.len() >= 3 && parts[0] == "Device" {
-                connected_macs.insert(parts[1].to_string());
-            }
-        }
-    }
+    let connected_macs: HashSet<String> = run_bt_list(&["devices", "Connected"])
+        .into_iter()
+        .map(|(mac, _)| mac)
+        .collect();
+    let paired_macs: HashSet<String> = run_bt_list(&["devices", "Paired"])
+        .into_iter()
+        .map(|(mac, _)| mac)
+        .collect();
 
-    // Query paired devices
-    let mut paired_macs = std::collections::HashSet::new();
-    if let Ok(out) = Command::new("timeout")
-        .args(["2", "bluetoothctl", "devices", "Paired"])
-        .stdin(std::process::Stdio::null())
-        .output()
-    {
-        let text = String::from_utf8_lossy(&out.stdout);
-        for line in text.lines() {
-            let parts: Vec<&str> = line.split_whitespace().collect();
-            if parts.len() >= 3 && parts[0] == "Device" {
-                paired_macs.insert(parts[1].to_string());
-            }
-        }
-    }
-
-    // Query all discovered/cached devices
-    if let Ok(out) = Command::new("timeout")
-        .args(["2", "bluetoothctl", "devices"])
-        .stdin(std::process::Stdio::null())
-        .output()
-    {
-        let text = String::from_utf8_lossy(&out.stdout);
-        let mut seen = std::collections::HashSet::new();
-
-        for line in text.lines() {
-            let parts: Vec<&str> = line.split_whitespace().collect();
-            if parts.len() >= 3 && parts[0] == "Device" {
-                let mac = parts[1].to_string();
-                if seen.contains(&mac) {
-                    continue;
-                }
-                seen.insert(mac.clone());
-                let name = parts[2..].join(" ");
-                let connected = connected_macs.contains(&mac);
-                let paired = paired_macs.contains(&mac);
-                let (trusted, battery) = if connected || paired {
-                    hw::get_bluetooth_device_meta(&mac)
-                } else {
-                    (false, None)
-                };
-                devices.push(BtDevice {
-                    mac,
-                    name,
-                    connected,
-                    paired,
-                    trusted,
-                    battery,
-                });
-            }
-        }
-    }
-
-    fn is_friendly_name(name: &str, mac: &str) -> bool {
-        let n = name.trim();
-        if n.is_empty() || n.eq_ignore_ascii_case(mac) {
-            return false;
-        }
-        let mac_hyphens = mac.replace(':', "-");
-        !n.eq_ignore_ascii_case(&mac_hyphens)
-    }
-
-    // Sort order:
-    // 1. Connected devices
-    // 2. Paired devices
-    // 3. Named discovered devices
-    // 4. Raw MAC address beacons
-    // Alphabetical within same tier
-    devices.sort_by(|a, b| {
-        let a_tier = if a.connected {
-            0
-        } else if a.paired {
-            1
-        } else if is_friendly_name(&a.name, &a.mac) {
-            2
+    for (mac, name) in run_bt_list(&["devices"]) {
+        let connected = connected_macs.contains(&mac);
+        let paired = paired_macs.contains(&mac);
+        let (trusted, battery, icon) = if connected || paired {
+            hw::get_bluetooth_device_meta(&mac)
         } else {
-            3
+            (false, None, None)
         };
-        let b_tier = if b.connected {
-            0
-        } else if b.paired {
-            1
-        } else if is_friendly_name(&b.name, &b.mac) {
-            2
-        } else {
-            3
-        };
+        devices.push(BtDevice {
+            mac,
+            name,
+            connected,
+            paired,
+            trusted,
+            battery,
+            icon,
+        });
+    }
 
-        a_tier
-            .cmp(&b_tier)
-            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-    });
-
+    sort_bt_devices(&mut devices);
     devices
 }
 
@@ -156,34 +185,183 @@ fn binary_in_path(bin: &str) -> bool {
     false
 }
 
+struct ScanHandle {
+    cancelled: AtomicBool,
+    child: Mutex<Option<Child>>,
+}
+
+impl ScanHandle {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            cancelled: AtomicBool::new(false),
+            child: Mutex::new(None),
+        })
+    }
+
+    fn cancel(&self) {
+        self.cancelled.store(true, Ordering::SeqCst);
+        if let Ok(mut guard) = self.child.lock()
+            && let Some(mut child) = guard.take()
+        {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst)
+    }
+}
+
+enum PowerCmd {
+    TurnOff,
+    TurnOn {
+        scan_gen: u64,
+        handle: Arc<ScanHandle>,
+    },
+}
+
+fn run_scan_sequence(scan_gen: u64, handle: &Arc<ScanHandle>, sender: &ComponentSender<BluetoothModel>) {
+    let start = std::time::Instant::now();
+    if handle.is_cancelled() {
+        return;
+    }
+
+    let cached = query_devices();
+    if handle.is_cancelled() {
+        return;
+    }
+    if !cached.is_empty() {
+        sender.input(BtMsg::ScanProgress(scan_gen, cached));
+    }
+
+    let child_res = Command::new("timeout")
+        .args(["10", "bluetoothctl", "--timeout", "7", "scan", "on"])
+        .env("LC_ALL", "C.UTF-8")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+
+    if let Ok(child) = child_res
+        && let Ok(mut guard) = handle.child.lock()
+    {
+        if handle.is_cancelled() {
+            drop(guard);
+            let mut c = child;
+            let _ = c.kill();
+            let _ = c.wait();
+            return;
+        }
+        *guard = Some(child);
+    }
+
+    for _ in 0..3 {
+        for _ in 0..20 {
+            if handle.is_cancelled() {
+                return;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        if handle.is_cancelled() {
+            return;
+        }
+        let interim = query_devices();
+        if handle.is_cancelled() {
+            return;
+        }
+        sender.input(BtMsg::ScanProgress(scan_gen, interim));
+    }
+
+    if let Ok(mut guard) = handle.child.lock()
+        && let Some(mut proc) = guard.take()
+    {
+        let _ = proc.wait();
+    }
+
+    if handle.is_cancelled() {
+        return;
+    }
+
+    let min_scan_time = Duration::from_millis(1500);
+    let elapsed = start.elapsed();
+    if elapsed < min_scan_time {
+        thread::sleep(min_scan_time - elapsed);
+    }
+
+    if handle.is_cancelled() {
+        return;
+    }
+
+    let fresh = query_devices();
+    if !handle.is_cancelled() {
+        sender.input(BtMsg::ScanFinished(scan_gen, fresh));
+    }
+}
+
 pub struct BluetoothModel {
+    has_adapter: bool,
     enabled: bool,
     scanning: bool,
     initial_loading: bool,
     user_toggled_power: bool,
+    power_gen: u64,
+    scan_gen: u64,
+    scan_handle: Arc<ScanHandle>,
+    power_tx: Sender<PowerCmd>,
+    poll_in_flight: Arc<AtomicBool>,
     syncing_switch: std::rc::Rc<std::cell::Cell<bool>>,
     devices: Vec<BtDevice>,
+    busy_macs: HashMap<String, String>,
+    last_error: Option<(String, String)>,
+    status_notice: Option<String>,
     expanded_mac: Option<String>,
     needs_list_rebuild: std::cell::Cell<bool>,
+    scroll_to_expanded: std::cell::Cell<bool>,
     nav_cb: std::boxed::Box<dyn Fn(&str) + 'static>,
-    #[allow(dead_code)]
     close_cb: std::boxed::Box<dyn Fn() + 'static>,
+}
+
+impl Drop for BluetoothModel {
+    fn drop(&mut self) {
+        self.scan_handle.cancel();
+    }
+}
+
+impl BluetoothModel {
+    fn cancel_active_scan(&mut self) -> Arc<ScanHandle> {
+        self.scan_gen = self.scan_gen.wrapping_add(1);
+        self.scan_handle.cancel();
+        let next = ScanHandle::new();
+        self.scan_handle = next.clone();
+        next
+    }
 }
 
 #[derive(Debug)]
 pub enum BtMsg {
-    InitialDevicesLoaded(bool, Vec<BtDevice>),
+    InitialDevicesLoaded(u64, bool, bool, Vec<BtDevice>),
     TogglePower(bool),
     StartScan,
-    ScanProgress(Vec<BtDevice>),
-    ScanFinished(Vec<BtDevice>),
+    CancelScan,
+    ScanProgress(u64, Vec<BtDevice>),
+    ScanFinished(u64, Vec<BtDevice>),
     PollStatus,
-    DevicesUpdated(Vec<BtDevice>),
+    PollResult {
+        power_gen: u64,
+        has_adapter: bool,
+        enabled: bool,
+        devices: Vec<BtDevice>,
+    },
     ToggleExpandDevice(String),
     ToggleTrusted(String, bool),
     ForgetDevice(String),
     ConnectDevice(String, bool, bool),
-    ConnectFinished(Vec<BtDevice>),
+    DeviceActionFinished {
+        mac: String,
+        devices: Vec<BtDevice>,
+        error: Option<String>,
+    },
     OpenManager,
     Back,
 }
@@ -231,6 +409,8 @@ impl SimpleComponent for BluetoothModel {
                 #[name = "pwr_switch"]
                 gtk4::Switch {
                     set_active: model.enabled,
+                    #[watch]
+                    set_sensitive: model.has_adapter,
                     set_valign: Align::Center,
                     connect_state_set[sender, syncing_switch] => move |_, state| {
                         if syncing_switch.get() {
@@ -258,7 +438,7 @@ impl SimpleComponent for BluetoothModel {
                 gtk4::Button {
                     add_css_class: "cc-chip",
                     #[watch]
-                    set_sensitive: model.enabled,
+                    set_sensitive: model.has_adapter && model.enabled,
                     set_tooltip_text: Some(tr("Open Bluetooth Manager", "Открыть менеджер Bluetooth")),
                     set_label: tr("󰒓  Manager", "󰒓  Менеджер"),
                     connect_clicked => BtMsg::OpenManager,
@@ -268,7 +448,7 @@ impl SimpleComponent for BluetoothModel {
                 gtk4::Button {
                     add_css_class: "cc-chip",
                     #[watch]
-                    set_sensitive: model.enabled && !model.scanning,
+                    set_sensitive: model.has_adapter && model.enabled && !model.scanning,
                     #[watch]
                     set_label: if model.scanning {
                         tr("󰑐  Scanning...", "󰑐  Поиск...")
@@ -277,6 +457,17 @@ impl SimpleComponent for BluetoothModel {
                     },
                     connect_clicked => BtMsg::StartScan,
                 },
+            },
+
+            // Inline status notice (e.g. missing manager)
+            gtk4::Label {
+                add_css_class: "cc-meta",
+                #[watch]
+                set_visible: model.status_notice.is_some(),
+                #[watch]
+                set_label: model.status_notice.as_deref().unwrap_or(""),
+                set_xalign: 0.0,
+                set_wrap: true,
             },
 
             // Devices List
@@ -305,19 +496,61 @@ impl SimpleComponent for BluetoothModel {
         root: Self::Root,
         sender: ComponentSender<Self>,
     ) -> ComponentParts<Self> {
-        let enabled = hw::is_bluetooth_rfkill_unblocked();
+        let has_adapter = hw::has_bluetooth();
+        let enabled = has_adapter && hw::is_bluetooth_rfkill_unblocked();
         let devices = Vec::new();
         let syncing_switch = std::rc::Rc::new(std::cell::Cell::new(false));
+        let scan_handle = ScanHandle::new();
+
+        let (power_tx, power_rx) = channel::<PowerCmd>();
+        let pwr_sender = sender.clone();
+        thread::spawn(move || {
+            while let Ok(cmd) = power_rx.recv() {
+                match cmd {
+                    PowerCmd::TurnOff => {
+                        hw::set_bluetooth_enabled_sync(false);
+                    }
+                    PowerCmd::TurnOn { scan_gen, handle } => {
+                        if handle.is_cancelled() {
+                            continue;
+                        }
+                        hw::set_bluetooth_enabled_sync(true);
+                        if handle.is_cancelled() {
+                            continue;
+                        }
+                        let ready = hw::wait_for_bluetooth_ready(Duration::from_secs(3));
+                        if handle.is_cancelled() {
+                            continue;
+                        }
+                        if ready {
+                            run_scan_sequence(scan_gen, &handle, &pwr_sender);
+                        } else {
+                            pwr_sender.input(BtMsg::ScanFinished(scan_gen, Vec::new()));
+                        }
+                    }
+                }
+            }
+        });
 
         let model = BluetoothModel {
+            has_adapter,
             enabled,
             scanning: false,
             initial_loading: enabled,
             user_toggled_power: false,
+            power_gen: 0,
+            scan_gen: 0,
+            scan_handle,
+            power_tx,
+            poll_in_flight: Arc::new(AtomicBool::new(false)),
             syncing_switch: syncing_switch.clone(),
             devices: devices.clone(),
+            busy_macs: HashMap::new(),
+            last_error: None,
+            status_notice: None,
             expanded_mac: None,
             needs_list_rebuild: std::cell::Cell::new(false),
+            scroll_to_expanded: std::cell::Cell::new(false),
             nav_cb: init.nav_cb,
             close_cb: init.close_cb,
         };
@@ -328,32 +561,44 @@ impl SimpleComponent for BluetoothModel {
             &widgets.list_box,
             &devices,
             None,
+            has_adapter,
             enabled,
             false,
             enabled,
+            &model.busy_macs,
+            None,
             &sender,
         );
 
         if enabled {
             let s_init = sender.clone();
+            let init_gen = model.power_gen;
             std::thread::spawn(move || {
-                let real_enabled = hw::is_bluetooth_enabled();
+                let real_has = hw::has_bluetooth();
+                let real_enabled = real_has && hw::is_bluetooth_enabled();
                 let fresh = if real_enabled {
                     query_devices()
                 } else {
                     Vec::new()
                 };
-                s_init.input(BtMsg::InitialDevicesLoaded(real_enabled, fresh));
+                s_init.input(BtMsg::InitialDevicesLoaded(init_gen, real_has, real_enabled, fresh));
             });
         }
 
-        let root_ref = root.clone();
+        let s_unmap = sender.clone();
+        root.connect_unmap(move |_| {
+            s_unmap.input(BtMsg::CancelScan);
+        });
+
+        let root_weak = root.downgrade();
         let s_poll = sender.clone();
         glib::timeout_add_local(Duration::from_millis(1500), move || {
-            if !root_ref.is_mapped() {
+            let Some(r) = root_weak.upgrade() else {
                 return glib::ControlFlow::Break;
+            };
+            if r.is_mapped() {
+                s_poll.input(BtMsg::PollStatus);
             }
-            s_poll.input(BtMsg::PollStatus);
             glib::ControlFlow::Continue
         });
 
@@ -370,6 +615,7 @@ impl SimpleComponent for BluetoothModel {
             return;
         }
         self.needs_list_rebuild.set(false);
+        let should_scroll = self.scroll_to_expanded.replace(false);
 
         let vadj = scroll_win.vadjustment();
         let prev_val = vadj.value();
@@ -378,9 +624,12 @@ impl SimpleComponent for BluetoothModel {
             list_box,
             &self.devices,
             self.expanded_mac.as_deref(),
+            self.has_adapter,
             self.enabled,
             self.scanning,
             self.initial_loading,
+            &self.busy_macs,
+            self.last_error.as_ref(),
             &sender,
         );
 
@@ -388,7 +637,9 @@ impl SimpleComponent for BluetoothModel {
         let scroll_win_clone = scroll_win.clone();
         glib::idle_add_local(move || {
             let max_val = (vadj_clone.upper() - vadj_clone.page_size()).max(0.0);
-            if let Some(rect) = exp_widget.as_ref().and_then(|c| c.compute_bounds(&scroll_win_clone)) {
+            if should_scroll
+                && let Some(rect) = exp_widget.as_ref().and_then(|c| c.compute_bounds(&scroll_win_clone))
+            {
                 let bottom = rect.y() + rect.height();
                 let viewport_h = vadj_clone.page_size();
                 if (bottom as f64) > viewport_h {
@@ -406,30 +657,41 @@ impl SimpleComponent for BluetoothModel {
     fn update(&mut self, msg: Self::Input, sender: ComponentSender<Self>) {
         match msg {
             BtMsg::PollStatus => {
-                static POLL_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
-                if !self.scanning && !self.initial_loading && self.enabled {
-                    if POLL_IN_FLIGHT.swap(true, Ordering::SeqCst) {
+                if !self.scanning && !self.initial_loading {
+                    if self
+                        .poll_in_flight
+                        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                        .is_err()
+                    {
                         return;
                     }
-                    struct PollGuard;
-                    impl Drop for PollGuard {
-                        fn drop(&mut self) {
-                            POLL_IN_FLIGHT.store(false, Ordering::SeqCst);
-                        }
-                    }
+                    let guard_flag = self.poll_in_flight.clone();
                     let s_poll = sender.clone();
+                    let p_gen = self.power_gen;
                     std::thread::spawn(move || {
-                        let _guard = PollGuard;
-                        let fresh = query_devices();
-                        s_poll.input(BtMsg::DevicesUpdated(fresh));
+                        let has_adapter = hw::has_bluetooth();
+                        let real_enabled = has_adapter && hw::is_bluetooth_enabled();
+                        let fresh = if real_enabled {
+                            query_devices()
+                        } else {
+                            Vec::new()
+                        };
+                        guard_flag.store(false, Ordering::Release);
+                        s_poll.input(BtMsg::PollResult {
+                            power_gen: p_gen,
+                            has_adapter,
+                            enabled: real_enabled,
+                            devices: fresh,
+                        });
                     });
                 }
             }
-            BtMsg::InitialDevicesLoaded(real_enabled, fresh) => {
-                if self.user_toggled_power {
+            BtMsg::InitialDevicesLoaded(op_gen, has_adapter, real_enabled, fresh) => {
+                if self.user_toggled_power || op_gen != self.power_gen {
                     return;
                 }
                 self.initial_loading = false;
+                self.has_adapter = has_adapter;
                 self.enabled = real_enabled;
                 if self.enabled {
                     self.devices = fresh;
@@ -438,113 +700,94 @@ impl SimpleComponent for BluetoothModel {
                 }
                 self.needs_list_rebuild.set(true);
             }
-            BtMsg::DevicesUpdated(fresh) => {
-                if !self.scanning && self.enabled && fresh != self.devices {
-                    self.devices = fresh;
+            BtMsg::PollResult {
+                power_gen,
+                has_adapter,
+                enabled,
+                devices,
+            } => {
+                if power_gen != self.power_gen || self.scanning {
+                    return;
+                }
+                let mut changed = false;
+                if self.has_adapter != has_adapter {
+                    self.has_adapter = has_adapter;
+                    changed = true;
+                }
+                if self.enabled != enabled {
+                    self.enabled = enabled;
+                    changed = true;
+                }
+                if !self.enabled {
+                    if !self.devices.is_empty() {
+                        self.devices.clear();
+                        changed = true;
+                    }
+                } else if devices != self.devices {
+                    self.devices = devices;
+                    changed = true;
+                }
+                if changed {
                     self.needs_list_rebuild.set(true);
                 }
             }
             BtMsg::TogglePower(state) => {
                 self.user_toggled_power = true;
+                self.power_gen = self.power_gen.wrapping_add(1);
                 self.enabled = state;
                 self.initial_loading = false;
+                self.status_notice = None;
+                self.last_error = None;
+                let handle = self.cancel_active_scan();
                 self.needs_list_rebuild.set(true);
+
                 if !state {
                     self.scanning = false;
                     self.devices.clear();
-                    hw::toggle_bluetooth(false);
+                    self.busy_macs.clear();
+                    let _ = self.power_tx.send(PowerCmd::TurnOff);
                 } else {
                     self.scanning = true;
                     self.devices.clear();
-                    let s = sender.clone();
-                    thread::spawn(move || {
-                        let start = std::time::Instant::now();
-                        hw::set_bluetooth_enabled_sync(true);
-
-                        let ready = hw::wait_for_bluetooth_ready(Duration::from_secs(3));
-                        if ready {
-                            let cached = query_devices();
-                            if !cached.is_empty() {
-                                s.input(BtMsg::ScanProgress(cached));
-                            }
-
-                            let mut child = Command::new("timeout")
-                                .args(["10", "bluetoothctl", "--timeout", "7", "scan", "on"])
-                                .stdin(Stdio::null())
-                                .stdout(Stdio::null())
-                                .stderr(Stdio::null())
-                                .spawn();
-
-                            for _ in 0..3 {
-                                thread::sleep(Duration::from_secs(2));
-                                let interim = query_devices();
-                                s.input(BtMsg::ScanProgress(interim));
-                            }
-
-                            if let Ok(ref mut proc) = child {
-                                let _ = proc.wait();
-                            }
-
-                            let min_scan_time = Duration::from_millis(1500);
-                            let elapsed = start.elapsed();
-                            if elapsed < min_scan_time {
-                                thread::sleep(min_scan_time - elapsed);
-                            }
-
-                            let fresh = query_devices();
-                            s.input(BtMsg::ScanFinished(fresh));
-                        } else {
-                            s.input(BtMsg::ScanFinished(Vec::new()));
-                        }
+                    let _ = self.power_tx.send(PowerCmd::TurnOn {
+                        scan_gen: self.scan_gen,
+                        handle,
                     });
                 }
             }
             BtMsg::StartScan => {
-                if !self.enabled {
+                if !self.has_adapter || !self.enabled {
                     return;
                 }
+                self.status_notice = None;
+                let handle = self.cancel_active_scan();
+                let scan_gen = self.scan_gen;
                 self.scanning = true;
                 self.needs_list_rebuild.set(true);
                 let s = sender.clone();
                 thread::spawn(move || {
-                    let start = std::time::Instant::now();
                     let _ = hw::wait_for_bluetooth_ready(Duration::from_secs(2));
-
-                    let mut child = Command::new("timeout")
-                        .args(["10", "bluetoothctl", "--timeout", "7", "scan", "on"])
-                        .stdin(Stdio::null())
-                        .stdout(Stdio::null())
-                        .stderr(Stdio::null())
-                        .spawn();
-
-                    for _ in 0..3 {
-                        thread::sleep(Duration::from_secs(2));
-                        let interim = query_devices();
-                        s.input(BtMsg::ScanProgress(interim));
-                    }
-
-                    if let Ok(ref mut proc) = child {
-                        let _ = proc.wait();
-                    }
-
-                    let min_scan_time = Duration::from_millis(1500);
-                    let elapsed = start.elapsed();
-                    if elapsed < min_scan_time {
-                        thread::sleep(min_scan_time - elapsed);
-                    }
-
-                    let fresh = query_devices();
-                    s.input(BtMsg::ScanFinished(fresh));
+                    run_scan_sequence(scan_gen, &handle, &s);
                 });
             }
-            BtMsg::ScanProgress(devices) => {
-                if !self.enabled {
+            BtMsg::CancelScan => {
+                if self.scanning {
+                    self.cancel_active_scan();
+                    self.scanning = false;
+                    self.needs_list_rebuild.set(true);
+                }
+            }
+            BtMsg::ScanProgress(op_gen, devices) => {
+                if op_gen != self.scan_gen || !self.enabled {
                     return;
                 }
                 self.devices = devices;
                 self.needs_list_rebuild.set(true);
             }
-            BtMsg::ScanFinished(fresh) => {
+            BtMsg::ScanFinished(op_gen, fresh) => {
+                if op_gen != self.scan_gen {
+                    return;
+                }
                 self.scanning = false;
                 if !self.enabled {
                     self.devices.clear();
@@ -555,36 +798,105 @@ impl SimpleComponent for BluetoothModel {
                 self.needs_list_rebuild.set(true);
             }
             BtMsg::ConnectDevice(mac, is_conn, is_paired) => {
-                let s = sender.clone();
-                thread::spawn(move || {
-                    if is_conn {
-                        let _ = Command::new("timeout")
-                            .args(["5", "bluetoothctl", "disconnect", &mac])
-                            .output();
-                    } else {
-                        // For un-paired devices, trust and pair first before connecting
-                        if !is_paired {
-                            let _ = Command::new("timeout")
-                                .args(["3", "bluetoothctl", "trust", &mac])
-                                .output();
-                            let _ = Command::new("timeout")
-                                .args(["6", "bluetoothctl", "pair", &mac])
-                                .output();
-                        }
-                        let _ = Command::new("timeout")
-                            .args(["8", "bluetoothctl", "connect", &mac])
-                            .output();
-                    }
-                    let fresh = query_devices();
-                    s.input(BtMsg::ConnectFinished(fresh));
-                });
-            }
-            BtMsg::ConnectFinished(fresh) => {
-                if !self.enabled {
-                    self.devices.clear();
+                if self.busy_macs.contains_key(&mac) {
                     return;
                 }
-                self.devices = fresh;
+                let status_lbl = if is_conn {
+                    tr("󰑐 Disconnecting...", "󰑐 Отключение...")
+                } else if !is_paired {
+                    tr("󰑐 Pairing...", "󰑐 Сопряжение...")
+                } else {
+                    tr("󰑐 Connecting...", "󰑐 Подключение...")
+                };
+                self.busy_macs.insert(mac.clone(), status_lbl.to_string());
+                if self.last_error.as_ref().is_some_and(|(m, _)| m == &mac) {
+                    self.last_error = None;
+                }
+                self.needs_list_rebuild.set(true);
+
+                let s = sender.clone();
+                thread::spawn(move || {
+                    let mut error: Option<String> = None;
+                    if is_conn {
+                        let ok = Command::new("timeout")
+                            .args(["5", "bluetoothctl", "disconnect", &mac])
+                            .env("LC_ALL", "C.UTF-8")
+                            .stdin(Stdio::null())
+                            .status()
+                            .is_ok_and(|st| st.success());
+                        if !ok {
+                            error = Some(
+                                tr("Failed to disconnect device", "Не удалось отключить устройство")
+                                    .to_string(),
+                            );
+                        }
+                    } else if !is_paired {
+                        let pair_ok = Command::new("timeout")
+                            .args(["12", "bluetoothctl", "pair", &mac])
+                            .env("LC_ALL", "C.UTF-8")
+                            .stdin(Stdio::null())
+                            .status()
+                            .is_ok_and(|st| st.success());
+                        if !pair_ok {
+                            error = Some(
+                                tr(
+                                    "Pairing failed (PIN may be required in Manager)",
+                                    "Ошибка сопряжения (возможно, нужен PIN в Менеджере)",
+                                )
+                                .to_string(),
+                            );
+                        } else {
+                            let _ = Command::new("timeout")
+                                .args(["3", "bluetoothctl", "trust", &mac])
+                                .env("LC_ALL", "C.UTF-8")
+                                .stdin(Stdio::null())
+                                .status();
+                            let conn_ok = Command::new("timeout")
+                                .args(["8", "bluetoothctl", "connect", &mac])
+                                .env("LC_ALL", "C.UTF-8")
+                                .stdin(Stdio::null())
+                                .status()
+                                .is_ok_and(|st| st.success());
+                            if !conn_ok {
+                                error = Some(
+                                    tr("Paired, but connection failed", "Сопряжено, но не удалось подключиться")
+                                        .to_string(),
+                                );
+                            }
+                        }
+                    } else {
+                        let conn_ok = Command::new("timeout")
+                            .args(["8", "bluetoothctl", "connect", &mac])
+                            .env("LC_ALL", "C.UTF-8")
+                            .stdin(Stdio::null())
+                            .status()
+                            .is_ok_and(|st| st.success());
+                        if !conn_ok {
+                            error = Some(
+                                tr("Connection failed", "Не удалось подключиться").to_string(),
+                            );
+                        }
+                    }
+                    let fresh = query_devices();
+                    s.input(BtMsg::DeviceActionFinished {
+                        mac,
+                        devices: fresh,
+                        error,
+                    });
+                });
+            }
+            BtMsg::DeviceActionFinished {
+                mac,
+                devices,
+                error,
+            } => {
+                self.busy_macs.remove(&mac);
+                self.last_error = error.map(|e| (mac, e));
+                if !self.enabled {
+                    self.devices.clear();
+                } else {
+                    self.devices = devices;
+                }
                 self.needs_list_rebuild.set(true);
             }
             BtMsg::ToggleExpandDevice(mac) => {
@@ -592,62 +904,126 @@ impl SimpleComponent for BluetoothModel {
                     self.expanded_mac = None;
                 } else {
                     self.expanded_mac = Some(mac);
+                    self.scroll_to_expanded.set(true);
                 }
                 self.needs_list_rebuild.set(true);
             }
             BtMsg::ToggleTrusted(mac, trust) => {
-                let s = sender.clone();
-                thread::spawn(move || {
-                    hw::set_bluetooth_trusted(&mac, trust);
-                    let fresh = query_devices();
-                    s.input(BtMsg::ConnectFinished(fresh));
-                });
-            }
-            BtMsg::ForgetDevice(mac) => {
-                self.expanded_mac = None;
+                if self.busy_macs.contains_key(&mac) {
+                    return;
+                }
+                self.busy_macs.insert(
+                    mac.clone(),
+                    tr("󰑐 Updating...", "󰑐 Обновление...").to_string(),
+                );
                 self.needs_list_rebuild.set(true);
                 let s = sender.clone();
                 thread::spawn(move || {
-                    hw::remove_bluetooth_device(&mac);
+                    let ok = hw::set_bluetooth_trusted(&mac, trust);
                     let fresh = query_devices();
-                    s.input(BtMsg::ConnectFinished(fresh));
+                    s.input(BtMsg::DeviceActionFinished {
+                        mac,
+                        devices: fresh,
+                        error: if ok {
+                            None
+                        } else {
+                            Some(
+                                tr("Failed to update auto-connect", "Не удалось обновить автоподключение")
+                                    .to_string(),
+                            )
+                        },
+                    });
+                });
+            }
+            BtMsg::ForgetDevice(mac) => {
+                if self.busy_macs.contains_key(&mac) {
+                    return;
+                }
+                self.expanded_mac = None;
+                self.busy_macs.insert(
+                    mac.clone(),
+                    tr("󰑐 Forgetting...", "󰑐 Удаление...").to_string(),
+                );
+                self.needs_list_rebuild.set(true);
+                let s = sender.clone();
+                thread::spawn(move || {
+                    let ok = hw::remove_bluetooth_device(&mac);
+                    let fresh = query_devices();
+                    s.input(BtMsg::DeviceActionFinished {
+                        mac,
+                        devices: fresh,
+                        error: if ok {
+                            None
+                        } else {
+                            Some(
+                                tr("Failed to remove device", "Не удалось удалить устройство")
+                                    .to_string(),
+                            )
+                        },
+                    });
                 });
             }
             BtMsg::OpenManager => {
+                let mut launched = false;
                 for bin in ["blueman-manager", "overskride", "blueberry"] {
                     if binary_in_path(bin) {
-                        if Command::new("uwsm")
-                            .args(["app", "--", bin])
-                            .spawn()
-                            .is_err()
-                        {
-                            let _ = Command::new(bin).spawn();
+                        let mut uwsm = Command::new("uwsm");
+                        uwsm.args(["app", "--", bin]);
+                        if crate::hw::spawn_reaped(uwsm).is_err() {
+                            let _ = crate::hw::spawn_reaped(Command::new(bin));
                         }
+                        launched = true;
                         break;
                     }
                 }
-                (self.close_cb)();
+                if launched {
+                    self.status_notice = None;
+                    (self.close_cb)();
+                } else {
+                    self.status_notice = Some(
+                        tr(
+                            "No Bluetooth manager found (blueman-manager / overskride)",
+                            "Менеджер Bluetooth не найден (blueman-manager / overskride)",
+                        )
+                        .to_string(),
+                    );
+                }
             }
             BtMsg::Back => {
+                self.cancel_active_scan();
+                self.scanning = false;
                 (self.nav_cb)("control");
             }
         }
     }
-
-
 }
 
+#[allow(clippy::too_many_arguments)]
 fn populate_list(
     list_box: &gtk4::Box,
     devices: &[BtDevice],
     expanded_mac: Option<&str>,
+    has_adapter: bool,
     enabled: bool,
     scanning: bool,
     initial_loading: bool,
+    busy_macs: &HashMap<String, String>,
+    last_error: Option<&(String, String)>,
     sender: &ComponentSender<BluetoothModel>,
 ) -> Option<gtk4::Box> {
     while let Some(child) = list_box.first_child() {
         list_box.remove(&child);
+    }
+
+    if !has_adapter {
+        let empty_lbl = Label::new(Some(tr(
+            "Bluetooth adapter not found",
+            "Bluetooth-адаптер не найден",
+        )));
+        empty_lbl.add_css_class("cc-meta");
+        empty_lbl.set_margin_top(20);
+        list_box.append(&empty_lbl);
+        return None;
     }
 
     if devices.is_empty() {
@@ -673,10 +1049,15 @@ fn populate_list(
     let mut expanded_card = None;
 
     for dev in devices {
+        let busy_status = busy_macs.get(&dev.mac);
+        let is_busy = busy_status.is_some();
+
         let card = gtk4::Box::new(Orientation::Vertical, 0);
         card.add_css_class("card-item");
         if dev.connected {
             card.add_css_class("active");
+        } else if is_busy {
+            card.add_css_class("connecting");
         }
         let is_exp = expanded_mac == Some(dev.mac.as_str());
         if is_exp {
@@ -690,19 +1071,12 @@ fn populate_list(
         // Clickable main area (icon + text + badge)
         let main_box = gtk4::Box::new(Orientation::Horizontal, 8);
         main_box.set_hexpand(true);
-        main_box.set_cursor_from_name(Some("pointer"));
+        main_box.set_sensitive(!is_busy);
+        if !is_busy {
+            main_box.set_cursor_from_name(Some("pointer"));
+        }
 
-        let (ico_str, ico_class) = if dev.name.to_lowercase().contains("buds")
-            || dev.name.to_lowercase().contains("head")
-        {
-            ("󰋋", "audio")
-        } else if dev.name.to_lowercase().contains("mouse") {
-            ("󰍽", "input")
-        } else if dev.name.to_lowercase().contains("key") {
-            ("󰌌", "input")
-        } else {
-            ("󰂯", "default")
-        };
+        let (ico_str, ico_class) = classify_bt_icon(&dev.name, dev.icon.as_deref());
         let ico = Label::new(Some(ico_str));
         ico.add_css_class("card-icon");
         if dev.connected {
@@ -737,7 +1111,11 @@ fn populate_list(
 
         let badge = Label::new(None);
         badge.add_css_class("card-badge");
-        if dev.connected {
+        if let Some(status_txt) = busy_status {
+            badge.set_label(status_txt);
+            badge.add_css_class("connecting");
+            badge.set_visible(true);
+        } else if dev.connected {
             badge.set_label(tr("󰄬  Connected", "󰄬  Подключено"));
             badge.add_css_class("connected");
             badge.set_visible(true);
@@ -768,6 +1146,18 @@ fn populate_list(
         header_row.append(&chevron_btn);
 
         card.append(&header_row);
+
+        // Inline error hint if last operation for this device failed
+        if let Some((err_mac, err_msg)) = last_error
+            && err_mac == &dev.mac
+        {
+            let err_lbl = Label::new(Some(&format!("󰀦 {}", err_msg)));
+            err_lbl.add_css_class("card-sub");
+            err_lbl.set_xalign(0.0);
+            err_lbl.set_wrap(true);
+            err_lbl.set_margin_top(4);
+            card.append(&err_lbl);
+        }
 
         // Tooltip on the entire card
         let mut tip = format!(
@@ -801,23 +1191,18 @@ fn populate_list(
         card.set_tooltip_text(Some(&tip));
 
         // Primary click on main_box -> connect / disconnect / pair
-        let mac = dev.mac.clone();
-        let is_conn = dev.connected;
-        let is_paired = dev.paired;
-        let s = sender.clone();
-        let b_ui = badge.clone();
-        let main_gesture = gtk4::GestureClick::new();
-        main_gesture.set_button(gdk4::BUTTON_PRIMARY);
-        main_gesture.connect_released(move |_, _, _, _| {
-            b_ui.set_label(if is_conn {
-                tr("󰑐 Disconnecting...", "󰑐 Отключение...")
-            } else {
-                tr("󰑐 Connecting...", "󰑐 Подключение...")
+        if !is_busy {
+            let mac = dev.mac.clone();
+            let is_conn = dev.connected;
+            let is_paired = dev.paired;
+            let s = sender.clone();
+            let main_gesture = gtk4::GestureClick::new();
+            main_gesture.set_button(gdk4::BUTTON_PRIMARY);
+            main_gesture.connect_released(move |_, _, _, _| {
+                s.input(BtMsg::ConnectDevice(mac.clone(), is_conn, is_paired));
             });
-            b_ui.set_visible(true);
-            s.input(BtMsg::ConnectDevice(mac.clone(), is_conn, is_paired));
-        });
-        main_box.add_controller(main_gesture);
+            main_box.add_controller(main_gesture);
+        }
 
         // Right-click gesture (ПКМ) on the entire card -> toggle expand
         let s_right = sender.clone();
@@ -845,6 +1230,7 @@ fn populate_list(
                 let trust_btn = Button::new();
                 trust_btn.add_css_class("drawer-chip");
                 trust_btn.set_hexpand(true);
+                trust_btn.set_sensitive(!is_busy);
                 if dev.trusted {
                     trust_btn.add_css_class("on");
                     trust_btn.set_label(tr("󰑐  Auto: On", "󰑐  Авто: Вкл"));
@@ -858,16 +1244,7 @@ fn populate_list(
                 let s_trust = sender.clone();
                 let mac_trust = dev.mac.clone();
                 let cur_trust = dev.trusted;
-                let b_trust = trust_btn.clone();
                 trust_btn.connect_clicked(move |_| {
-                    b_trust.set_sensitive(false);
-                    if cur_trust {
-                        b_trust.remove_css_class("on");
-                        b_trust.set_label(tr("󰑐  Auto: Off", "󰑐  Авто: Выкл"));
-                    } else {
-                        b_trust.add_css_class("on");
-                        b_trust.set_label(tr("󰑐  Auto: On", "󰑐  Авто: Вкл"));
-                    }
                     s_trust.input(BtMsg::ToggleTrusted(mac_trust.clone(), !cur_trust));
                 });
                 drawer.append(&trust_btn);
@@ -877,16 +1254,14 @@ fn populate_list(
                 forget_btn.add_css_class("drawer-chip");
                 forget_btn.add_css_class("danger");
                 forget_btn.set_hexpand(true);
+                forget_btn.set_sensitive(!is_busy);
                 forget_btn.set_tooltip_text(Some(tr(
                     "Remove and unpair this Bluetooth device",
                     "Удалить сопряжение с устройством",
                 )));
                 let s_forget = sender.clone();
                 let mac_forget = dev.mac.clone();
-                let b_forget = forget_btn.clone();
                 forget_btn.connect_clicked(move |_| {
-                    b_forget.set_sensitive(false);
-                    b_forget.set_label(tr("󰑐  Forgetting...", "󰑐  Удаление..."));
                     s_forget.input(BtMsg::ForgetDevice(mac_forget.clone()));
                 });
                 drawer.append(&forget_btn);
@@ -896,12 +1271,10 @@ fn populate_list(
                     let disc_btn = Button::with_label(tr("󰑐  Disconnect", "󰑐  Отключить"));
                     disc_btn.add_css_class("drawer-chip");
                     disc_btn.set_hexpand(true);
+                    disc_btn.set_sensitive(!is_busy);
                     let s_d = sender.clone();
                     let m_d = dev.mac.clone();
-                    let b_disc = disc_btn.clone();
                     disc_btn.connect_clicked(move |_| {
-                        b_disc.set_sensitive(false);
-                        b_disc.set_label(tr("󰑐  Disconnecting...", "󰑐  Отключение..."));
                         s_d.input(BtMsg::ConnectDevice(m_d.clone(), true, true));
                     });
                     drawer.append(&disc_btn);
@@ -909,12 +1282,10 @@ fn populate_list(
                     let conn_btn = Button::with_label(tr("󰄬  Connect", "󰄬  Подключить"));
                     conn_btn.add_css_class("drawer-chip");
                     conn_btn.set_hexpand(true);
+                    conn_btn.set_sensitive(!is_busy);
                     let s_c = sender.clone();
                     let m_c = dev.mac.clone();
-                    let b_conn = conn_btn.clone();
                     conn_btn.connect_clicked(move |_| {
-                        b_conn.set_sensitive(false);
-                        b_conn.set_label(tr("󰑐  Connecting...", "󰑐  Подключение..."));
                         s_c.input(BtMsg::ConnectDevice(m_c.clone(), false, true));
                     });
                     drawer.append(&conn_btn);
@@ -924,12 +1295,10 @@ fn populate_list(
                 let pair_btn = Button::with_label(tr("󰄬  Pair", "󰄬  Сопряжение"));
                 pair_btn.add_css_class("drawer-chip");
                 pair_btn.set_hexpand(true);
+                pair_btn.set_sensitive(!is_busy);
                 let s_p = sender.clone();
                 let m_p = dev.mac.clone();
-                let b_pair = pair_btn.clone();
                 pair_btn.connect_clicked(move |_| {
-                    b_pair.set_sensitive(false);
-                    b_pair.set_label(tr("󰑐 Pairing...", "󰑐 Сопряжение..."));
                     s_p.input(BtMsg::ConnectDevice(m_p.clone(), false, false));
                 });
                 drawer.append(&pair_btn);
@@ -966,4 +1335,56 @@ where
     let controller = BluetoothModel::builder().launch(init).detach();
     let root = controller.widget().clone();
     (root, 380, 400, Box::new(controller))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_parse_bluetoothctl_devices() {
+        let raw = "\
+No default controller available
+Device AA:BB:CC:DD:EE:01 Sony WH-1000XM5
+Device AA:BB:CC:DD:EE:01 Sony WH-1000XM5
+Device 11:22:33:44:55:66 11-22-33-44-55-66
+invalid line
+";
+        let parsed = parse_bluetoothctl_devices(raw);
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0], ("AA:BB:CC:DD:EE:01".to_string(), "Sony WH-1000XM5".to_string()));
+        assert_eq!(parsed[1], ("11:22:33:44:55:66".to_string(), "11-22-33-44-55-66".to_string()));
+    }
+
+    #[test]
+    fn test_is_friendly_name() {
+        assert!(is_friendly_name("AirPods Pro", "AA:BB:CC:DD:EE:FF"));
+        assert!(!is_friendly_name("AA:BB:CC:DD:EE:FF", "AA:BB:CC:DD:EE:FF"));
+        assert!(!is_friendly_name("aa-bb-cc-dd-ee-ff", "AA:BB:CC:DD:EE:FF"));
+        assert!(!is_friendly_name("   ", "AA:BB:CC:DD:EE:FF"));
+    }
+
+    #[test]
+    fn test_sort_bt_devices() {
+        let mk = |mac: &str, name: &str, connected: bool, paired: bool| BtDevice {
+            mac: mac.to_string(),
+            name: name.to_string(),
+            connected,
+            paired,
+            trusted: false,
+            battery: None,
+            icon: None,
+        };
+        let mut list = vec![
+            mk("00:00:00:00:00:01", "00-00-00-00-00-01", false, false),
+            mk("00:00:00:00:00:02", "Zebra Speaker", false, false),
+            mk("00:00:00:00:00:03", "Paired Mouse", false, true),
+            mk("00:00:00:00:00:04", "Connected Buds", true, true),
+        ];
+        sort_bt_devices(&mut list);
+        assert_eq!(list[0].name, "Connected Buds");
+        assert_eq!(list[1].name, "Paired Mouse");
+        assert_eq!(list[2].name, "Zebra Speaker");
+        assert_eq!(list[3].name, "00-00-00-00-00-01");
+    }
 }

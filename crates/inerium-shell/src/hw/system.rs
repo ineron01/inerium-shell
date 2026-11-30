@@ -71,21 +71,33 @@ pub fn list_connected_monitors() -> Vec<MonitorTarget> {
     list
 }
 
-pub fn get_active_wallpapers() -> std::collections::HashMap<String, String> {
+pub(crate) fn parse_hyprctl_listactive(output: &str) -> std::collections::HashMap<String, String> {
     let mut map = std::collections::HashMap::new();
-    if let Ok(output) = Command::new("hyprctl").args(["hyprpaper", "listactive"]).output() {
-        let s = String::from_utf8_lossy(&output.stdout);
-        for line in s.lines() {
-            let parts: Vec<&str> = line.splitn(2, ':').collect();
-            if parts.len() == 2 {
-                let mon = parts[0].trim().to_string();
-                let path = parts[1].trim().to_string();
-                if !mon.is_empty() && !path.is_empty() {
-                    map.insert(mon, path);
-                }
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let parsed = trimmed
+            .split_once(':')
+            .or_else(|| trimmed.split_once('='));
+        if let Some((mon_raw, path_raw)) = parsed {
+            let mon = mon_raw.trim().to_string();
+            let path = path_raw.trim().to_string();
+            if !mon.is_empty() && !path.is_empty() {
+                map.insert(mon, path);
             }
         }
     }
+    map
+}
+
+pub fn get_active_wallpapers() -> std::collections::HashMap<String, String> {
+    let mut map = if let Ok(output) = Command::new("hyprctl").args(["hyprpaper", "listactive"]).output() {
+        parse_hyprctl_listactive(&String::from_utf8_lossy(&output.stdout))
+    } else {
+        std::collections::HashMap::new()
+    };
 
     if map.is_empty() {
         let conf_path = config_dir().join("hypr/hyprpaper.conf");
@@ -94,18 +106,19 @@ pub fn get_active_wallpapers() -> std::collections::HashMap<String, String> {
             for line in content.lines() {
                 let tr = line.trim();
                 if tr.starts_with("monitor =") {
-                    if let Some(val) = tr.split('=').nth(1) {
+                    if let Some((_, val)) = tr.split_once('=') {
                         cur_mon = val.trim().to_string();
                     }
                 } else if tr.starts_with("path =")
-                    && let Some(val) = tr.split('=').nth(1) {
-                        let p = val.trim().to_string();
-                        if !cur_mon.is_empty() {
-                            map.insert(cur_mon.clone(), p);
-                        } else {
-                            map.insert("fallback".to_string(), p);
-                        }
+                    && let Some((_, val)) = tr.split_once('=')
+                {
+                    let p = val.trim().to_string();
+                    if !cur_mon.is_empty() {
+                        map.insert(cur_mon.clone(), p);
+                    } else {
+                        map.insert("fallback".to_string(), p);
                     }
+                }
             }
         }
     }
@@ -120,6 +133,18 @@ pub fn get_active_wallpaper() -> String {
 
 pub fn inerium_wallpapers_dir() -> PathBuf {
     home_dir().join(".local/share/inerium/wallpapers")
+}
+
+pub fn custom_bg_cache_dir() -> PathBuf {
+    cache_dir().join("inerium-custom-bg")
+}
+
+pub fn invalidate_wallpaper_thumb(filename: &std::ffi::OsStr) {
+    let name = filename.to_string_lossy();
+    let thumb = cache_dir()
+        .join("inerium-wall-thumbs")
+        .join(format!("{name}.160x90.png"));
+    let _ = fs::remove_file(thumb);
 }
 
 fn ensure_wallpapers_dir_populated(dir: &Path) {
@@ -180,21 +205,39 @@ fn ensure_wallpapers_dir_populated(dir: &Path) {
 }
 
 fn generate_wallpaper_thumb(src: &Path, dst: &Path) -> bool {
+    static THUMB_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     if let Some(parent) = dst.parent() {
         let _ = fs::create_dir_all(parent);
     }
-    Command::new("magick")
-        .arg(src)
+    let abs_src = src.canonicalize().unwrap_or_else(|_| src.to_path_buf());
+    let src_arg = abs_src.to_string_lossy();
+    let pid = std::process::id();
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let seq = THUMB_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp_path = dst.with_file_name(format!(".thumb.tmp.{pid}.{nanos}.{seq}.png"));
+    let dst_arg = format!("png:{}", tmp_path.display());
+
+    let ok = Command::new("magick")
+        .arg(src_arg.as_ref())
         .arg("-resize")
         .arg("160x90^")
         .arg("-gravity")
         .arg("center")
         .arg("-extent")
         .arg("160x90")
-        .arg(dst)
+        .arg(&dst_arg)
         .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
+        .is_ok_and(|s| s.success());
+
+    if ok && fs::rename(&tmp_path, dst).is_ok() {
+        true
+    } else {
+        let _ = fs::remove_file(&tmp_path);
+        false
+    }
 }
 
 pub fn list_available_wallpapers() -> Vec<WallpaperItem> {
@@ -338,4 +381,26 @@ pub fn get_uptime_line() -> String {
                 return tr_fmt!("uptime {}h {}m", "аптайм {}ч {}м", hrs, mins);
             }
     tr_fmt!("uptime 0h 0m", "аптайм 0ч 0м")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_parse_hyprctl_listactive_formats() {
+        let output = "\
+eDP-2: /home/ineron/.local/share/inerium/wallpapers/wall:01.png
+HDMI-A-1 = /home/ineron/Pictures/bg=2.jpg
+";
+        let map = parse_hyprctl_listactive(output);
+        assert_eq!(
+            map.get("eDP-2").map(String::as_str),
+            Some("/home/ineron/.local/share/inerium/wallpapers/wall:01.png")
+        );
+        assert_eq!(
+            map.get("HDMI-A-1").map(String::as_str),
+            Some("/home/ineron/Pictures/bg=2.jpg")
+        );
+    }
 }

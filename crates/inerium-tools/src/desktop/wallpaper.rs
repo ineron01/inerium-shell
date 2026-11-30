@@ -124,6 +124,11 @@ pub fn apply_wallpaper(image_path: &Path, target_monitor: Option<&str>, notify: 
     }
     let abs_path = image_path.canonicalize().map_err(|e| e.to_string())?;
     let path_str = abs_path.to_str().ok_or_else(|| "Invalid UTF-8 in image path".to_string())?;
+    if path_str.contains('\n') || path_str.contains('\r') || path_str.contains(',') {
+        return Err(format!(
+            "Wallpaper path contains unsupported characters (newline or comma): {path_str}"
+        ));
+    }
 
     let conf_path = get_hyprpaper_conf_path();
     let existing_content = fs::read_to_string(&conf_path).unwrap_or_default();
@@ -138,18 +143,47 @@ pub fn apply_wallpaper(image_path: &Path, target_monitor: Option<&str>, notify: 
         } else {
             mon_map.keys().cloned().collect()
         };
+        let mut applied_any = targets.is_empty();
+        let mut last_err = String::new();
         for mon in &targets {
-            let _ = Command::new("hyprctl")
+            match Command::new("hyprctl")
                 .args(["hyprpaper", "wallpaper", &format!("{mon},{path_str}")])
-                .output();
-            mon_map.insert(mon.clone(), path_str.to_string());
+                .output()
+            {
+                Ok(out) if out.status.success() => {
+                    applied_any = true;
+                    mon_map.insert(mon.clone(), path_str.to_string());
+                }
+                Ok(out) => {
+                    last_err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                }
+                Err(e) => {
+                    last_err = e.to_string();
+                }
+            }
+        }
+        if !applied_any {
+            return Err(if last_err.is_empty() {
+                "Failed to apply wallpaper via hyprctl hyprpaper".to_string()
+            } else {
+                format!("Failed to apply wallpaper via hyprctl hyprpaper: {last_err}")
+            });
         }
         fallback = Some(path_str.to_string());
         tr("Wallpaper updated (all displays)", "Обои обновлены (все экраны)").to_string()
     } else {
-        let _ = Command::new("hyprctl")
+        let out = Command::new("hyprctl")
             .args(["hyprpaper", "wallpaper", &format!("{target},{path_str}")])
-            .output();
+            .output()
+            .map_err(|e| format!("Failed to invoke hyprctl hyprpaper: {e}"))?;
+        if !out.status.success() {
+            let err_msg = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            return Err(if err_msg.is_empty() {
+                format!("hyprctl hyprpaper failed for monitor {target}")
+            } else {
+                format!("hyprctl hyprpaper failed for monitor {target}: {err_msg}")
+            });
+        }
         mon_map.insert(target.to_string(), path_str.to_string());
 
         // Mirror eDP-2 <-> eDP-1 if alternate connector is present

@@ -15,10 +15,12 @@ use inerium_tools::format::{escape_json, escape_pango};
 use inerium_tools::ipc::{PidRegistry, SelfPipe};
 use inerium_tools::sys::posix::{posix_poll, PollFd, POLLERR, POLLHUP, POLLIN};
 
+#[derive(Debug, PartialEq, Eq)]
 enum BtState {
+    NoAdapter,
     PoweredOff,
     PoweredOnNoDev,
-    Connected(String),
+    Connected(Vec<String>),
 }
 
 fn has_bluetooth() -> bool {
@@ -27,37 +29,55 @@ fn has_bluetooth() -> bool {
         .unwrap_or(false)
 }
 
-fn get_bt_state() -> BtState {
-    if !has_bluetooth() {
-        return BtState::PoweredOff;
-    }
-
-    // Check rfkill
-    let mut rfkill_on = true;
+fn is_rfkill_unblocked() -> bool {
+    let mut found_bt = false;
+    let mut any_unblocked = false;
     if let Ok(entries) = fs::read_dir("/sys/class/rfkill") {
         for entry in entries.flatten() {
             let tpath = entry.path().join("type");
             if let Ok(t) = fs::read_to_string(&tpath)
-                && t.trim() == "bluetooth" {
-                    let spath = entry.path().join("state");
-                    if let Ok(s) = fs::read_to_string(&spath)
-                        && s.trim() == "0" {
-                            rfkill_on = false;
-                        }
+                && t.trim() == "bluetooth"
+            {
+                found_bt = true;
+                let spath = entry.path().join("state");
+                if let Ok(s) = fs::read_to_string(&spath)
+                    && s.trim() != "0"
+                {
+                    any_unblocked = true;
                 }
+            }
         }
     }
+    if found_bt { any_unblocked } else { true }
+}
 
-    if !rfkill_on {
+fn parse_connected_devices_str(text: &str) -> Vec<String> {
+    let mut devices = Vec::new();
+    for line in text.lines() {
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        if parts.len() >= 3 && parts[0] == "Device" {
+            devices.push(parts[2..].join(" "));
+        }
+    }
+    devices
+}
+
+fn get_bt_state() -> BtState {
+    if !has_bluetooth() {
+        return BtState::NoAdapter;
+    }
+
+    if !is_rfkill_unblocked() {
         return BtState::PoweredOff;
     }
 
     // Check if controller is powered
     let is_powered = Command::new("timeout")
+        .env("LC_ALL", "C.UTF-8")
         .args(["2", "bluetoothctl", "show"])
         .stdin(Stdio::null())
         .output()
-        .map(|out| String::from_utf8_lossy(&out.stdout).contains("Powered: yes"))
+        .map(|out| out.status.success() && String::from_utf8_lossy(&out.stdout).contains("Powered: yes"))
         .unwrap_or(false);
 
     if !is_powered {
@@ -66,40 +86,49 @@ fn get_bt_state() -> BtState {
 
     // Check connected devices
     if let Ok(output) = Command::new("timeout")
+        .env("LC_ALL", "C.UTF-8")
         .args(["2", "bluetoothctl", "devices", "Connected"])
         .stdin(Stdio::null())
         .output()
+        && output.status.success()
     {
         let text = String::from_utf8_lossy(&output.stdout);
-        let first_line = text.lines().next().unwrap_or("").trim();
-        if !first_line.is_empty() {
-            let parts: Vec<&str> = first_line.splitn(3, ' ').collect();
-            if parts.len() == 3 {
-                return BtState::Connected(parts[2].to_string());
-            }
+        let devices = parse_connected_devices_str(&text);
+        if !devices.is_empty() {
+            return BtState::Connected(devices);
         }
     }
 
     BtState::PoweredOnNoDev
 }
 
+fn short_device_name(name: &str) -> String {
+    if name.chars().count() > 12 {
+        format!("{}…", name.chars().take(11).collect::<String>())
+    } else {
+        name.to_string()
+    }
+}
+
 fn format_status() -> String {
     match get_bt_state() {
+        BtState::NoAdapter => String::new(),
         BtState::PoweredOff => "󰂲".to_string(),
         BtState::PoweredOnNoDev => "󰂯".to_string(),
-        BtState::Connected(name) => {
-            let short_name = if name.chars().count() > 12 {
-                format!("{}…", name.chars().take(11).collect::<String>())
+        BtState::Connected(devices) => {
+            let short = short_device_name(&devices[0]);
+            if devices.len() > 1 {
+                format!("󰂱 {} +{}", short, devices.len() - 1)
             } else {
-                name
-            };
-            format!("󰂱 {}", short_name)
+                format!("󰂱 {}", short)
+            }
         }
     }
 }
 
 fn format_tooltip_for(state: &BtState) -> String {
     match state {
+        BtState::NoAdapter => String::new(),
         BtState::PoweredOff => {
             format!(
                 "<span font_desc='JetBrainsMono Nerd Font 10.5'>\
@@ -124,16 +153,33 @@ fn format_tooltip_for(state: &BtState) -> String {
                 tr("LMB: Devices · RMB: Toggle · MMB: Bluetooth Manager", "ЛКМ: Устройства · ПКМ: Вкл/выкл · СКМ: Диспетчер Bluetooth")
             )
         }
-        BtState::Connected(name) => {
+        BtState::Connected(devices) => {
+            let dev_block = if devices.len() == 1 {
+                format!(
+                    "<span color='#727169'>{}</span> <span color='#e6e2cc'>{}</span>",
+                    tr("Device:", "Устройство:"),
+                    escape_pango(&devices[0])
+                )
+            } else {
+                let list = devices
+                    .iter()
+                    .map(|d| format!("• {}", escape_pango(d)))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                format!(
+                    "<span color='#727169'>{}</span>\n<span color='#e6e2cc'>{}</span>",
+                    tr("Devices:", "Устройства:"),
+                    list
+                )
+            };
             format!(
                 "<span font_desc='JetBrainsMono Nerd Font 10.5'>\
                 <span color='#7fb4ca' weight='bold'>{}</span>\n\
-                <span color='#727169'>{}</span> <span color='#e6e2cc'>{}</span>\n\
+                {}\n\
                 <span color='#727169' size='small'>{}</span>\
                 </span>",
                 tr("󰂱 Connected", "󰂱 Подключено"),
-                tr("Device:", "Устройство:"),
-                escape_pango(name),
+                dev_block,
                 tr("LMB: Devices · RMB: Toggle · MMB: Bluetooth Manager", "ЛКМ: Устройства · ПКМ: Вкл/выкл · СКМ: Диспетчер Bluetooth")
             )
         }
@@ -145,16 +191,21 @@ fn format_tooltip() -> String {
 }
 
 fn format_json_for(state: &BtState) -> String {
+    if matches!(state, BtState::NoAdapter) {
+        return "{\"text\":\"\",\"tooltip\":\"\",\"class\":\"none\"}".to_string();
+    }
     let (class, text) = match state {
+        BtState::NoAdapter => unreachable!(),
         BtState::PoweredOff => ("off", "󰂲".to_string()),
         BtState::PoweredOnNoDev => ("on", "󰂯".to_string()),
-        BtState::Connected(name) => {
-            let short_name = if name.chars().count() > 12 {
-                format!("{}…", name.chars().take(11).collect::<String>())
+        BtState::Connected(devices) => {
+            let short = short_device_name(&devices[0]);
+            let label = if devices.len() > 1 {
+                format!("󰂱 {} +{}", escape_pango(&short), devices.len() - 1)
             } else {
-                name.clone()
+                format!("󰂱 {}", escape_pango(&short))
             };
-            ("connected", format!("󰂱 {}", escape_pango(&short_name)))
+            ("connected", label)
         }
     };
     let tooltip = format_tooltip_for(state);
@@ -171,11 +222,28 @@ fn format_json() -> String {
     format_json_for(&state)
 }
 
-fn spawn_dbus_monitor() -> Option<(Child, i32)> {
+struct DbusMonitorGuard {
+    child: Child,
+    fd: i32,
+}
+
+impl Drop for DbusMonitorGuard {
+    fn drop(&mut self) {
+        unsafe {
+            libc::close(self.fd);
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn spawn_dbus_monitor() -> Option<DbusMonitorGuard> {
     let mut cmd = Command::new("dbus-monitor");
     cmd.args([
         "--system",
-        "type='signal',sender='org.bluez',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged'",
+        "type='signal',sender='org.bluez',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged',arg0='org.bluez.Adapter1'",
+        "type='signal',sender='org.bluez',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged',arg0='org.bluez.Device1'",
+        "type='signal',sender='org.freedesktop.DBus',interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='org.bluez'",
     ]);
     cmd.stdout(Stdio::piped());
     cmd.stderr(Stdio::null());
@@ -194,9 +262,10 @@ fn spawn_dbus_monitor() -> Option<(Child, i32)> {
                     let flags = libc::fcntl(fd, libc::F_GETFL, 0);
                     libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK);
                 }
-                Some((child, fd))
+                Some(DbusMonitorGuard { child, fd })
             } else {
                 let _ = child.kill();
+                let _ = child.wait();
                 None
             }
         }
@@ -235,7 +304,11 @@ fn watch_mode(waybar: bool) {
 
     let stdout = io::stdout();
     let mut handle = stdout.lock();
-    let mut dbus_proc: Option<(Child, i32)> = spawn_dbus_monitor();
+    let mut dbus_proc: Option<DbusMonitorGuard> = if has_bluetooth() {
+        spawn_dbus_monitor()
+    } else {
+        None
+    };
     let mut last_output = String::new();
 
     loop {
@@ -254,7 +327,7 @@ fn watch_mode(waybar: bool) {
             revents: 0,
         });
 
-        let dbus_fd_opt = dbus_proc.as_ref().map(|(_, fd)| *fd);
+        let dbus_fd_opt = dbus_proc.as_ref().map(|g| g.fd);
         if let Some(fd) = dbus_fd_opt {
             fds.push(PollFd {
                 fd,
@@ -263,7 +336,7 @@ fn watch_mode(waybar: bool) {
             });
         }
 
-        let timeout_ms = if dbus_proc.is_some() { -1 } else { 5000 };
+        let timeout_ms = if dbus_proc.is_some() { 15000 } else { 5000 };
         match posix_poll(&mut fds, timeout_ms) {
             Ok(n) if n > 0 => {
                 // Check self_pipe for SIGUSR1 / Lang reinit
@@ -276,36 +349,26 @@ fn watch_mode(waybar: bool) {
                 if fds.len() > 1 {
                     let rev = fds[1].revents;
                     if (rev & (POLLERR | POLLHUP)) != 0 {
-                        // Monitor process exited or closed
-                        if let Some((mut child, fd)) = dbus_proc.take() {
-                            unsafe {
-                                libc::close(fd);
-                            }
-                            let _ = child.wait();
-                        }
+                        // Monitor process exited or closed (Drop cleans up child and fd)
+                        dbus_proc.take();
                     } else if (rev & POLLIN) != 0
-                        && let Some((_, fd)) = dbus_proc.as_ref()
+                        && let Some(guard) = dbus_proc.as_ref()
                     {
-                        let fd_val = *fd;
+                        let fd_val = guard.fd;
                         let eof = drain_fd(fd_val) || {
                             // Debounce 150ms to coalesce burst of DBus signals
                             std::thread::sleep(Duration::from_millis(150));
                             drain_fd(fd_val)
                         };
-                        if eof
-                            && let Some((mut child, fd)) = dbus_proc.take()
-                        {
-                            unsafe {
-                                libc::close(fd);
-                            }
-                            let _ = child.wait();
+                        if eof {
+                            dbus_proc.take();
                         }
                     }
                 }
             }
             Ok(_) => {
-                // Heartbeat timeout: if dbus_proc died, attempt respawn
-                if dbus_proc.is_none() {
+                // Heartbeat timeout: if bluetooth is present and dbus_proc died, attempt respawn
+                if dbus_proc.is_none() && has_bluetooth() {
                     dbus_proc = spawn_dbus_monitor();
                 }
             }
@@ -346,15 +409,30 @@ mod tests {
 
     #[test]
     fn test_format_tooltip_escaping() {
-        let state = BtState::Connected("Device <A & B> \"Pro\" 'Special'".to_string());
+        let state = BtState::Connected(vec!["Device <A & B> \"Pro\" 'Special'".to_string()]);
         let tt = format_tooltip_for(&state);
         assert!(tt.contains("&lt;A &amp; B&gt; &quot;Pro&quot; &apos;Special&apos;"));
     }
 
     #[test]
     fn test_format_json_escaping() {
-        let state = BtState::Connected("A & <B>".to_string());
+        let state = BtState::Connected(vec!["A & <B>".to_string()]);
         let json = format_json_for(&state);
         assert!(json.contains("A &amp; &lt;B&gt;"));
+    }
+
+    #[test]
+    fn test_parse_connected_devices_ignores_errors_and_collects_all() {
+        assert!(parse_connected_devices_str("No default controller available\n").is_empty());
+        let multi = "Device AA:BB:CC:DD:EE:01 Sony WH-1000XM5\nDevice 11:22:33:44:55:66 Logitech MX Master\n";
+        let devs = parse_connected_devices_str(multi);
+        assert_eq!(devs, vec!["Sony WH-1000XM5", "Logitech MX Master"]);
+
+        let state = BtState::Connected(devs);
+        let json = format_json_for(&state);
+        assert!(json.contains("+1"));
+        let tt = format_tooltip_for(&state);
+        assert!(tt.contains("Sony WH-1000XM5"));
+        assert!(tt.contains("Logitech MX Master"));
     }
 }

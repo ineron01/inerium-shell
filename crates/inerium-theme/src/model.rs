@@ -36,7 +36,12 @@ impl Typography {
     }
 
     pub fn to_css_font_family(&self) -> String {
-        let ui = self.get_ui_font();
+        let ui: String = self
+            .get_ui_font()
+            .chars()
+            .filter(|&c| c != '\r' && c != '\n' && c != '"' && c != ';')
+            .collect();
+        let ui = ui.replace("*/", "");
         if ui.contains("Nerd Font") {
             format!("\"{}\", monospace", ui)
         } else {
@@ -367,11 +372,12 @@ impl Rgba {
             }
         }
 
-        // Functional rgb(...) and rgba(...) handling
-        if s.starts_with("rgb") {
-            let inner = s
+        // Functional rgb(...) and rgba(...) handling (case-insensitive)
+        let lower = s.to_ascii_lowercase();
+        if lower.starts_with("rgb") {
+            let inner = lower
                 .strip_prefix("rgba(")
-                .or_else(|| s.strip_prefix("rgb("))
+                .or_else(|| lower.strip_prefix("rgb("))
                 .and_then(|str_val| str_val.strip_suffix(')'));
 
             if let Some(inner) = inner {
