@@ -201,8 +201,11 @@ run_tui_prompts() {
                 --margin "0 0 1 0" \
                 "${config_info[@]}"
 
-            local modify_choice=0
-            if gum confirm "Хотите добавить новые компоненты или изменить состав модулей?" --default=false; then
+            local modify_choice=0 rc=0
+            gum confirm "Хотите добавить новые компоненты или изменить состав модулей?" --default=false || rc=$?
+            if [[ "$rc" -eq 130 ]]; then
+                exit 130
+            elif [[ "$rc" -eq 0 ]]; then
                 modify_choice=1
             fi
 
@@ -303,8 +306,11 @@ run_tui_prompts() {
                 --margin "0 0 1 0" \
                 "${config_info[@]}"
 
-            local modify_choice=0
-            if gum confirm "Do you want to add new components or modify installed modules?" --default=false; then
+            local modify_choice=0 rc=0
+            gum confirm "Do you want to add new components or modify installed modules?" --default=false || rc=$?
+            if [[ "$rc" -eq 130 ]]; then
+                exit 130
+            elif [[ "$rc" -eq 0 ]]; then
                 modify_choice=1
             fi
 

@@ -35,6 +35,7 @@ check_not_root() {
 }
 
 restore_terminal() {
+    [[ -t 1 ]] || return 0
     tput cnorm 2>/dev/null || printf '\033[?25h'
     stty echo 2>/dev/null || true
 }
@@ -115,11 +116,16 @@ run_step() {
     fi
     if use_tui; then
         printf '\n=== %s (%s) ===\n' "$title" "$(date '+%H:%M:%S')" >> "$LOG_FILE"
+        local had_monitor=0
+        [[ $- == *m* ]] && had_monitor=1
+        set -m
         "$@" < /dev/null >> "$LOG_FILE" 2>&1 &
         local step_pid=$!
+        (( had_monitor == 0 )) && set +m
         if ! gum spin --spinner dot --title "$title" -- tail --pid="$step_pid" -f /dev/null; then
-            pkill -P "$step_pid" 2>/dev/null || true
-            kill -9 "$step_pid" 2>/dev/null || true
+            kill -TERM -"$step_pid" 2>/dev/null || true
+            sleep 0.2
+            kill -KILL -"$step_pid" 2>/dev/null || true
             wait "$step_pid" 2>/dev/null || true
             restore_terminal
             return 1
@@ -186,6 +192,17 @@ run_live_step() {
         return $status
     fi
     printf '[inerium-shell] [✓] %s\n' "$title"
+}
+
+run_live_dryrun_aware_step() {
+    local title="$1"
+    shift
+    if [[ "$DRY_RUN" -eq 1 ]]; then
+        log "[DRY-RUN] $title"
+        "$@"
+        return $?
+    fi
+    run_live_step "$title" "$@"
 }
 
 link_item() {

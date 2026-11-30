@@ -175,7 +175,7 @@ source "$SCRIPTS_DIR/50-configs.sh"
 source "$SCRIPTS_DIR/60-addons.sh"
 source "$SCRIPTS_DIR/70-summary.sh"
 
-export -f ensure_paru install_pkgs install_pkglist install_from_binaries install_root_if_changed download_file warn log run_live_step
+export -f ensure_paru install_pkgs install_pkglist install_from_binaries install_root_if_changed download_file warn log run_live_step run_live_dryrun_aware_step
 export RELEASE_BASE_URL ROLLING_BASE_URL USE_ROLLING BIN_ARCHIVE BIN_SHA USER_BINS_STR DRY_RUN INSTALL_MODE SKIP_BUILD UPDATE_CONFIGS UPDATE_CONFIGS_MODE RESTORE_ASSETS IS_UPDATE WITH_GITHUB RELEASE_DIST_DIR EXPLICIT_LANG
 
 # ============================================================================

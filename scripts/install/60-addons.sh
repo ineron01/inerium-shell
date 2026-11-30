@@ -29,7 +29,6 @@ install_msi_ec_addon() {
     if [[ "$WITH_FAN_REGULATOR" -eq 1 ]]; then
         log "Setting up MSI Fan Regulator daemon (fan curve control)..."
         manifest_record_addon "fan-regulator"
-        manifest_record_system_unit "msi-fan-regulator.service"
         if [[ -d "$sys_dir" ]]; then
             install_root_if_changed 644 "$sys_dir/modprobe.d/msi-fan-regulator.conf" /etc/modprobe.d/msi-fan-regulator.conf || return 1
             install_root_if_changed 644 "$sys_dir/modules-load.d/msi-fan-regulator.conf" /etc/modules-load.d/msi-fan-regulator.conf || return 1
@@ -54,6 +53,7 @@ install_msi_ec_addon() {
         if [[ -n "$fan_bin_src" && -f "$fan_bin_src" ]]; then
             install_root_if_changed 755 "$fan_bin_src" /usr/local/bin/msi-fan-regulator || return 1
             manifest_record_system_file "/usr/local/bin/msi-fan-regulator"
+            manifest_record_system_unit "msi-fan-regulator.service"
             if [[ "$DRY_RUN" -eq 0 ]]; then
                 sudo udevadm control --reload-rules || true
                 sudo udevadm trigger || true
@@ -65,6 +65,9 @@ install_msi_ec_addon() {
             fi
         elif [[ -x "/usr/local/bin/msi-fan-regulator" ]]; then
             manifest_record_system_file "/usr/local/bin/msi-fan-regulator"
+            manifest_record_system_unit "msi-fan-regulator.service"
+        elif [[ "$DRY_RUN" -eq 1 ]]; then
+            printf '[DRY-RUN] install msi-fan-regulator -> /usr/local/bin/msi-fan-regulator\n'
         fi
     fi
 }
@@ -93,9 +96,11 @@ install_camera_addon() {
         install_root_if_changed 644 "$cam_sys/modules-load.d/v4l2loopback.conf" /etc/modules-load.d/v4l2loopback.conf || return 1
     fi
 
-    if [[ "$INSTALL_MODE" == "bin" && -n "${RELEASE_DIST_DIR:-}" && -x "${RELEASE_DIST_DIR}/inerium-camera" ]]; then
+    if [[ "$DRY_RUN" -eq 1 ]]; then
+        printf '[DRY-RUN] install inerium-camera -> %s/.local/bin/inerium-camera\n' "$HOME"
+    elif [[ "$INSTALL_MODE" == "bin" && -n "${RELEASE_DIST_DIR:-}" && -x "${RELEASE_DIST_DIR}/inerium-camera" ]]; then
         install -m 755 "${RELEASE_DIST_DIR}/inerium-camera" "$HOME/.local/bin/inerium-camera" || return 1
-    elif [[ "$SKIP_BUILD" -eq 0 && "$DRY_RUN" -eq 0 ]]; then
+    elif [[ "$SKIP_BUILD" -eq 0 ]]; then
         if [[ ! -x "$HOME/.local/bin/inerium-camera" || "$INSTALL_MODE" == "source" ]]; then
             run_live_step "Compiling inerium-camera..." \
                 cargo build --manifest-path "$REPO_DIR/Cargo.toml" --release -p inerium-camera || return 1
@@ -203,9 +208,11 @@ install_converter_addon() {
         install_pkgs ffmpeg imagemagick poppler pandoc-cli typst libreoffice-fresh "$onnx_pkg" || return 1
     fi
 
-    if [[ "$INSTALL_MODE" == "bin" && -n "${RELEASE_DIST_DIR:-}" && -x "${RELEASE_DIST_DIR}/dolphin-convert" ]]; then
+    if [[ "$DRY_RUN" -eq 1 ]]; then
+        printf '[DRY-RUN] install dolphin-convert -> %s/.local/bin/dolphin-convert\n' "$HOME"
+    elif [[ "$INSTALL_MODE" == "bin" && -n "${RELEASE_DIST_DIR:-}" && -x "${RELEASE_DIST_DIR}/dolphin-convert" ]]; then
         install -m 755 "${RELEASE_DIST_DIR}/dolphin-convert" "$HOME/.local/bin/dolphin-convert" || return 1
-    elif [[ "$SKIP_BUILD" -eq 0 && "$DRY_RUN" -eq 0 ]]; then
+    elif [[ "$SKIP_BUILD" -eq 0 ]]; then
         run_live_step "Compiling dolphin-convert..." \
             cargo build --manifest-path "$REPO_DIR/Cargo.toml" --release -p dolphin-convert || return 1
         install -m 755 "$REPO_DIR/target/release/dolphin-convert" "$HOME/.local/bin/dolphin-convert" || return 1
@@ -239,33 +246,33 @@ install_github_addon() {
 
 deploy_selected_addons() {
     if [[ "$WITH_GDRIVE" -eq 1 ]]; then
-        run_live_step "Configuring Google Drive addon..." install_gdrive_addon
+        run_live_dryrun_aware_step "Configuring Google Drive addon..." install_gdrive_addon
     else
         run "rm -f '${XDG_CONFIG_HOME:-$HOME/.config}/inerium/first-login.d/20-gdrive'"
     fi
 
     if [[ "$WITH_CONVERTER" -eq 1 ]]; then
-        run_live_step "Configuring Dolphin Converter addon..." install_converter_addon
+        run_live_dryrun_aware_step "Configuring Dolphin Converter addon..." install_converter_addon
     elif [[ "$FETCH_MODEL" -eq 1 ]]; then
         fetch_silueta_model
     fi
 
     if [[ "$WITH_MSI_EC" -eq 1 ]]; then
-        run_live_step "Configuring MSI EC / Cooling addon..." install_msi_ec_addon
+        run_live_dryrun_aware_step "Configuring MSI EC / Cooling addon..." install_msi_ec_addon
     fi
 
     if [[ "$WITH_CAMERA" -eq 1 ]]; then
-        run_live_step "Configuring Inerium Camera addon..." install_camera_addon
+        run_live_dryrun_aware_step "Configuring Inerium Camera addon..." install_camera_addon
     fi
 
     if [[ "$WITH_NOVPN" -eq 1 ]]; then
-        run_live_step "Configuring noVPN addon..." install_novpn_addon
+        run_live_dryrun_aware_step "Configuring noVPN addon..." install_novpn_addon
     else
         run "rm -f '${XDG_CONFIG_HOME:-$HOME/.config}/inerium/first-login.d/30-novpn'"
     fi
 
     if [[ "${WITH_GITHUB:-0}" -eq 1 ]]; then
-        run_live_step "Configuring GitHub CLI addon..." install_github_addon
+        run_live_dryrun_aware_step "Configuring GitHub CLI addon..." install_github_addon
     else
         run "rm -f '${XDG_CONFIG_HOME:-$HOME/.config}/inerium/first-login.d/10-github'"
     fi

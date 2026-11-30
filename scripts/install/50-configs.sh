@@ -49,9 +49,7 @@ deploy_user_scripts_and_menus() {
         done
     fi
 
-    if is_russian_env; then
-        install_root_if_changed 755 "$REPO_DIR/system/usr/local/bin/inerium-desktop-indexer" /usr/local/bin/inerium-desktop-indexer
-    fi
+    install_root_if_changed 755 "$REPO_DIR/system/usr/local/bin/inerium-desktop-indexer" /usr/local/bin/inerium-desktop-indexer
     if [[ -f "$REPO_DIR/system/etc/udev/rules.d/99-inerium-hw.rules" ]]; then
         install_root_if_changed 644 "$REPO_DIR/system/etc/udev/rules.d/99-inerium-hw.rules" /etc/udev/rules.d/99-inerium-hw.rules
     fi
@@ -454,7 +452,7 @@ EOF
 
     # 4. HiDPI monitor scale detection
     local should_detect_monitors=0
-    if [[ "$monitors_existed" -eq 0 || "${UPDATE_CONFIGS_MODE:-none}" == "all" || $(grep -c "INERIUM_TEMPLATE_MONITORS" "$user_monitors" 2>/dev/null || true) -gt 0 ]]; then
+    if [[ "$monitors_existed" -eq 0 || "${UPDATE_CONFIGS_MODE:-none}" == "all" ]] || grep -q "INERIUM_TEMPLATE_MONITORS" "$user_monitors" 2>/dev/null; then
         should_detect_monitors=1
     fi
     if [[ "$should_detect_monitors" -eq 0 ]]; then
@@ -553,9 +551,11 @@ configure_greeter() {
     if [[ "$WITH_GREETER" -eq 1 ]]; then
         log "Configuring greetd + inerium-greeter..."
         if [[ "$INSTALL_MODE" == "bin" ]]; then
-            if [[ -f "$RELEASE_DIST_DIR/inerium-greeter" ]]; then
+            if [[ -f "${RELEASE_DIST_DIR:-}/inerium-greeter" ]]; then
                 install_root_if_changed 755 "$RELEASE_DIST_DIR/inerium-greeter" /usr/local/bin/inerium-greeter
                 manifest_record_system_file "/usr/local/bin/inerium-greeter"
+            elif [[ "$DRY_RUN" -eq 1 ]]; then
+                printf '[DRY-RUN] sudo install -m 755 <release>/inerium-greeter -> /usr/local/bin/inerium-greeter\n'
             fi
         else
             if [[ "$SKIP_BUILD" -eq 0 ]]; then
@@ -637,9 +637,6 @@ enable_user_services_and_defaults() {
         uname="$(basename "$unit")"
         [[ "$uname" == "gdrive.service" ]] && continue
         [[ "$uname" == "inerium-camera-bridge.service" ]] && continue
-        if ! is_russian_env && [[ "$uname" == "inerium-desktop-indexer"* ]]; then
-            continue
-        fi
         link_item "$unit" "$HOME/.config/systemd/user/$uname"
     done
     link_item "$REPO_DIR/config/systemd/user/hypridle.service.d/slice.conf" "$HOME/.config/systemd/user/hypridle.service.d/slice.conf"
@@ -647,10 +644,7 @@ enable_user_services_and_defaults() {
     link_item "$REPO_DIR/config/systemd/user/waybar.service.d/bridge.conf" "$HOME/.config/systemd/user/waybar.service.d/bridge.conf"
     link_item "$REPO_DIR/config/systemd/user/waybar.service.d/slice.conf" "$HOME/.config/systemd/user/waybar.service.d/slice.conf"
 
-    local USER_UNITS="cliphist.service cliphist-images.service hypr-ipc-bridge.service hyprpaper.service hypridle.service inerium-osd-watcher.service inerium-polkit.service inerium-popups.service inerium-updates.timer mako.service swayosd-server.service waybar.service"
-    if is_russian_env; then
-        USER_UNITS="$USER_UNITS inerium-desktop-indexer.path"
-    fi
+    local USER_UNITS="cliphist.service cliphist-images.service hypr-ipc-bridge.service hyprpaper.service hypridle.service inerium-desktop-indexer.path inerium-osd-watcher.service inerium-polkit.service inerium-popups.service inerium-updates.timer mako.service swayosd-server.service waybar.service"
     for u in $USER_UNITS; do
         manifest_record_user_unit "$u"
     done

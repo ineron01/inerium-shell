@@ -206,7 +206,11 @@ deliver_binaries() {
             rm -rf "${RELEASE_DIST_DIR:?}"/*
             local do_fallback=1
             if use_tui; then
-                if ! gum confirm "Fall back to local Cargo compilation (--from-source)?" --default=true; then
+                local rc=0
+                gum confirm "Fall back to local Cargo compilation (--from-source)?" --default=true || rc=$?
+                if [[ "$rc" -eq 130 ]]; then
+                    exit 130
+                elif [[ "$rc" -ne 0 ]]; then
                     do_fallback=0
                 fi
             fi

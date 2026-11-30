@@ -87,7 +87,13 @@ install_base_packages() {
 
     # Clean up stale pacman db.lck if left behind by an interrupted run
     if [[ -f /var/lib/pacman/db.lck ]]; then
-        if ! pgrep -x pacman >/dev/null 2>&1 && ! pgrep -x paru >/dev/null 2>&1; then
+        local lock_busy=0
+        if pgrep -x pacman >/dev/null 2>&1 || pgrep -x paru >/dev/null 2>&1; then
+            lock_busy=1
+        elif command -v fuser >/dev/null 2>&1 && fuser /var/lib/pacman/db.lck >/dev/null 2>&1; then
+            lock_busy=1
+        fi
+        if [[ "$lock_busy" -eq 0 ]]; then
             log "Removing stale /var/lib/pacman/db.lck (no active pacman/paru process found)..."
             if [[ "$DRY_RUN" -eq 1 ]]; then
                 printf '[DRY-RUN] sudo rm -f /var/lib/pacman/db.lck\n'
@@ -132,14 +138,14 @@ install_base_packages() {
             return 1
         fi
     }
-    run_live_step "Installing base packages from pkglist-base.txt..." install_base_pkglist
+    run_live_dryrun_aware_step "Installing base packages from pkglist-base.txt..." install_base_pkglist
 
     if [[ "${WITH_CAMERA:-0}" -eq 1 ]]; then
         install_pkgs gstreamer gst-plugins-base-libs
     fi
 
     if [[ "$INSTALL_MODE" == "source" && "$SKIP_BUILD" -eq 0 ]]; then
-        run_live_step "Installing Rust build toolchain (--from-source)..." install_pkgs rust base-devel pkgconf clang mold
+        run_live_dryrun_aware_step "Installing Rust build toolchain (--from-source)..." install_pkgs rust base-devel pkgconf clang mold
     fi
 
     install_bibata_cursor() {
@@ -153,7 +159,7 @@ install_base_packages() {
     }
 
     if [[ ! -d /usr/share/icons/Bibata-Modern-Ice && ! -d "$HOME/.local/share/icons/Bibata-Modern-Ice" ]]; then
-        run_live_step "Installing Bibata cursor theme..." install_bibata_cursor
+        run_live_dryrun_aware_step "Installing Bibata cursor theme..." install_bibata_cursor
     fi
 
     install_colloid_icons() {
@@ -167,7 +173,7 @@ install_base_packages() {
             # Strip heavy scalable application icons before installation so only needed system/folder icons are built
             rm -rf "$tmp_colloid/src/apps/scalable"
             mkdir -p "$tmp_colloid/src/apps/scalable" "$HOME/.local/share/icons"
-            "$tmp_colloid/install.sh" -d "$HOME/.local/share/icons" -notint
+            "$tmp_colloid/install.sh" -d "$HOME/.local/share/icons" -notint || warn "Colloid icon theme install.sh returned non-zero; icon set may be incomplete."
             for t in Colloid Colloid-Dark Colloid-Light; do
                 rm -rf "$HOME/.local/share/icons/$t"/apps*
                 if command -v gtk-update-icon-cache >/dev/null 2>&1; then
@@ -183,7 +189,7 @@ install_base_packages() {
     }
 
     if [[ ! -d /usr/share/icons/Colloid-Dark && ! -d "$HOME/.local/share/icons/Colloid-Dark" ]]; then
-        run_live_step "Installing Colloid icon theme..." install_colloid_icons
+        run_live_dryrun_aware_step "Installing Colloid icon theme..." install_colloid_icons
     fi
 
     for svc in NetworkManager.service bluetooth.service power-profiles-daemon.service; do
