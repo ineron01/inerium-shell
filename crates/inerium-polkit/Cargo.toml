@@ -4,7 +4,7 @@ description = "Polkit authentication agent for Hyprland in Inerium Dragon aesthe
 version.workspace = true
 edition.workspace = true
 repository.workspace = true
-license = "Apache-2.0"
+license.workspace = true
 authors.workspace = true
 
 [dependencies]
