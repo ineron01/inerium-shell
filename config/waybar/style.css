@@ -38,7 +38,7 @@ window#waybar {
 
 #custom-launcher {
     margin-left: 0;
-    padding: 0 9px;
+    padding: 0 13px 0 10px;
     font-size: 1.12em;
     color: @primary;
 }

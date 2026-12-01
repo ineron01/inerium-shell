@@ -18,17 +18,8 @@ fn get_model_path() -> Result<PathBuf, String> {
         }
     }
 
-    if let Ok(xdg_data) = std::env::var("XDG_DATA_HOME") {
-        let candidate = PathBuf::from(xdg_data)
-            .join("inerium/models/silueta.onnx");
-        if candidate.exists() {
-            return Ok(candidate);
-        }
-    }
-
-    if let Ok(home) = std::env::var("HOME") {
-        let candidate = PathBuf::from(home)
-            .join(".local/share/inerium/models/silueta.onnx");
+    for dir in inerium_hw::asset_search_dirs("models") {
+        let candidate = dir.join("silueta.onnx");
         if candidate.exists() {
             return Ok(candidate);
         }

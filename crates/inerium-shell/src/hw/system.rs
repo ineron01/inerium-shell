@@ -168,15 +168,11 @@ fn ensure_wallpapers_dir_populated(dir: &Path) {
         .unwrap_or(false);
 
     if !already_has_files {
-        let home = home_dir();
-        let brand_sources = [
-            home.join(".local/share/inerium/shell/assets/wallpapers"),
-            home.join(".local/share/inerium-shell/assets/wallpapers"),
-            home.join("inerium-shell/assets/wallpapers"),
-            home.join("Repos/inerium-shell/assets/wallpapers"),
-            PathBuf::from("/usr/share/inerium/wallpapers"),
-        ];
+        let brand_sources = inerium_hw::asset_search_dirs("wallpapers");
         for src in &brand_sources {
+            if *src == dir {
+                continue;
+            }
             if let Ok(entries) = fs::read_dir(src) {
                 let mut copied = false;
                 for entry in entries.flatten() {

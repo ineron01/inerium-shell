@@ -101,15 +101,11 @@ pub fn ensure_default_wallpapers(paths: &SetupPaths) {
         .unwrap_or(false);
 
     if !has_any {
-        let sources = [
-            paths.home.join(".local/share/inerium/shell/assets/wallpapers"),
-            paths.home.join(".local/share/inerium-shell/assets/wallpapers"),
-            paths.home.join("inerium-shell/assets/wallpapers"),
-            paths.home.join("Repos/inerium-shell/assets/wallpapers"),
-            paths.home.join("Repos/inerium-desktop/assets/wallpapers"),
-            PathBuf::from("/usr/share/inerium/wallpapers"),
-        ];
+        let sources = inerium_hw::asset_search_dirs("wallpapers");
         for src_dir in &sources {
+            if *src_dir == dest_dir {
+                continue;
+            }
             if let Ok(entries) = fs::read_dir(src_dir) {
                 let mut copied = false;
                 for entry in entries.flatten() {

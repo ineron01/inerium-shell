@@ -61,7 +61,7 @@ jobs:
               NEEDS_REBUILD=true
               break
             fi
-            MISSING=$(ldd "/tmp/abi-check/$bin" 2>/dev/null | grep "not found" || true)
+            MISSING=$(ldd -r "/tmp/abi-check/$bin" 2>/dev/null | grep -E "not found|undefined symbol" || true)
             if [ -n "$MISSING" ]; then
               echo "ABI breakage in $bin: $MISSING"
               NEEDS_REBUILD=true
@@ -93,6 +93,19 @@ jobs:
 
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Checkout latest stable tag for rolling ABI rebuild
+        if: github.event_name == 'schedule'
+        run: |
+          LATEST_TAG=$(git tag -l 'v*' --sort=-v:refname | head -n1 || true)
+          if [ -n "$LATEST_TAG" ]; then
+            echo "Checking out latest stable tag: $LATEST_TAG"
+            git checkout "$LATEST_TAG"
+          else
+            echo "No v* tag found; staying on default branch HEAD"
+          fi
 
       - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@v2

@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# Post-upgrade ABI compatibility check for Inerium binaries.
+# Always exits 0 so pacman transactions are never blocked.
+set -uo pipefail
+
+broken=0
+
+check_bin_output() {
+    local bpath="$1"
+    local output="$2"
+    if [[ -n "$output" ]]; then
+        echo "[inerium] WARNING: ABI breakage detected in $bpath:" >&2
+        printf '%s\n' "$output" >&2
+        broken=1
+    fi
+}
+
+# System binaries (owned by root)
+for sbin in /usr/local/bin/inerium-greeter /usr/local/bin/msi-fan-regulator; do
+    if [[ -x "$sbin" && ! -L "$sbin" ]]; then
+        out="$(ldd -r "$sbin" 2>/dev/null | grep -E "not found|undefined symbol" || true)"
+        check_bin_output "$sbin" "$out"
+    fi
+done
+
+# User binaries under /home/*/.local/bin/ — drop privileges per owner
+for home_dir in /home/*; do
+    [[ -d "$home_dir" ]] || continue
+    bin_dir="$home_dir/.local/bin"
+    [[ -d "$bin_dir" ]] || continue
+
+    owner="$(stat -c '%U' "$home_dir" 2>/dev/null || true)"
+    if [[ -z "$owner" || "$owner" == "root" ]] || ! id -u "$owner" >/dev/null 2>&1; then
+        continue
+    fi
+
+    for bin in inerium-ctl inerium-shell inerium-setup inerium-polkit dolphin-convert inerium-camera; do
+        bpath="$bin_dir/$bin"
+        if [[ -x "$bpath" ]]; then
+            out="$(runuser -u "$owner" -- ldd -r "$bpath" 2>/dev/null | grep -E "not found|undefined symbol" || true)"
+            check_bin_output "$bpath" "$out"
+        fi
+    done
+done
+
+if [[ "$broken" -eq 1 ]]; then
+    echo "[inerium] Run 'inerium update --rolling' (as your user) to restore ABI-compatible binaries." >&2
+fi
+
+exit 0

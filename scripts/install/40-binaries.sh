@@ -53,7 +53,7 @@ install_from_binaries() {
             warn "Missing binary in release archive: ${bin}"
             return 1
         fi
-        missing_libs="$(ldd "${RELEASE_DIST_DIR}/${bin}" 2>/dev/null | grep "not found" || true)"
+        missing_libs="$(ldd -r "${RELEASE_DIST_DIR}/${bin}" 2>/dev/null | grep -E "not found|undefined symbol" || true)"
         if [[ -n "$missing_libs" ]]; then
             warn "Shared library mismatch in ${bin}:"
             printf '%s\n' "$missing_libs" >&2
@@ -89,7 +89,7 @@ build_from_source() {
 
     run_live_step "Compiling core Rust workspace (this may take 10-15 min)..." \
         cargo build --manifest-path "$REPO_DIR/Cargo.toml" --release \
-            -p inerium-tools -p inerium-shell -p inerium-setup -p inerium-polkit -p inerium-theme
+            -p inerium-tools -p inerium-shell -p inerium-setup -p inerium-polkit
 
     log "Installing core binaries and symlinks atomically..."
     mkdir -p "$HOME/.local/bin"
@@ -116,7 +116,7 @@ check_installed_binaries_abi() {
         local bpath="$HOME/.local/bin/$bin"
         if [[ -x "$bpath" ]]; then
             local missing
-            missing="$(ldd "$bpath" 2>/dev/null | grep "not found" || true)"
+            missing="$(ldd -r "$bpath" 2>/dev/null | grep -E "not found|undefined symbol" || true)"
             if [[ -n "$missing" ]]; then
                 warn "ABI mismatch in $bin:"
                 printf '%s\n' "$missing" >&2
@@ -127,7 +127,7 @@ check_installed_binaries_abi() {
     for sbin in /usr/local/bin/inerium-greeter /usr/local/bin/msi-fan-regulator; do
         if [[ -x "$sbin" ]]; then
             local missing
-            missing="$(ldd "$sbin" 2>/dev/null | grep "not found" || true)"
+            missing="$(ldd -r "$sbin" 2>/dev/null | grep -E "not found|undefined symbol" || true)"
             if [[ -n "$missing" ]]; then
                 warn "ABI mismatch in $sbin:"
                 printf '%s\n' "$missing" >&2
@@ -171,7 +171,7 @@ deliver_binaries() {
             printf '[DRY-RUN] Download %s/%s + %s, verify sha256, run ldd smoke-test, install core binaries (inerium-ctl, inerium-shell, inerium-setup, inerium-polkit) to ~/.local/bin\n' \
                 "$download_url" "$BIN_ARCHIVE" "$BIN_SHA"
         else
-            printf '[DRY-RUN] cargo build --manifest-path %s/Cargo.toml --release -p inerium-tools -p inerium-shell -p inerium-setup -p inerium-polkit -p inerium-theme\n' "$REPO_DIR"
+            printf '[DRY-RUN] cargo build --manifest-path %s/Cargo.toml --release -p inerium-tools -p inerium-shell -p inerium-setup -p inerium-polkit\n' "$REPO_DIR"
             printf '[DRY-RUN] install core binaries -> ~/.local/bin/\n'
         fi
         printf '[DRY-RUN] create symlinks for 15 tools (inerium-clock, etc.) -> inerium-ctl\n'

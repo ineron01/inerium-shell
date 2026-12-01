@@ -221,6 +221,7 @@ name = "dolphin-convert"
 version = "0.2.5"
 dependencies = [
  "image",
+ "inerium-hw",
  "ort",
  "rayon",
 ]
@@ -1061,6 +1062,7 @@ dependencies = [
 name = "inerium-theme"
 version = "0.2.5"
 dependencies = [
+ "inerium-hw",
  "inerium-i18n",
  "serde",
  "serde_json",

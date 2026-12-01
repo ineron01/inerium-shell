@@ -236,10 +236,21 @@ cmd_distro() {
         return 1
     fi
 
-    local distro_pad="0 9px"
-    if [[ "$distro_key" == "cachyos" || "$distro_key" == "cachy" ]]; then
-        distro_pad="0 10px 0 7px"
-    fi
+    local distro_pad="0 13px 0 10px"
+    case "$distro_key" in
+        arch-classic|classic|blackarch)
+            distro_pad="0 14px 0 9px"
+            ;;
+        endeavouros|endeavour|eos|manjaro|garuda|artix|archcraft|arcolinux|arco)
+            distro_pad="0 15px 0 9px"
+            ;;
+        tux|linux)
+            distro_pad="0 13px 0 11px"
+            ;;
+        cachyos|cachy|arch|archlinux|*)
+            distro_pad="0 13px 0 10px"
+            ;;
+    esac
 
     if [[ -f "$cfg" ]]; then
         sed -i --follow-symlinks -E '/"custom\/launcher": \{/,/\}/ s/("format": ")[^"]*(")/\1'"$icon"'\2/' "$cfg"

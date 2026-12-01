@@ -50,6 +50,12 @@ deploy_user_scripts_and_menus() {
     fi
 
     install_root_if_changed 755 "$REPO_DIR/system/usr/local/bin/inerium-desktop-indexer" /usr/local/bin/inerium-desktop-indexer
+    if [[ -f "$REPO_DIR/system/usr/local/bin/inerium-abi-check" ]]; then
+        install_root_if_changed 755 "$REPO_DIR/system/usr/local/bin/inerium-abi-check" /usr/local/bin/inerium-abi-check
+    fi
+    if [[ -f "$REPO_DIR/system/etc/pacman.d/hooks/99-inerium-abi-check.hook" ]]; then
+        install_root_if_changed 644 "$REPO_DIR/system/etc/pacman.d/hooks/99-inerium-abi-check.hook" /etc/pacman.d/hooks/99-inerium-abi-check.hook
+    fi
     if [[ -f "$REPO_DIR/system/etc/udev/rules.d/99-inerium-hw.rules" ]]; then
         install_root_if_changed 644 "$REPO_DIR/system/etc/udev/rules.d/99-inerium-hw.rules" /etc/udev/rules.d/99-inerium-hw.rules
     fi
@@ -117,20 +123,20 @@ deploy_desktop_configs() {
 
     # Fresh install (or explicit UPDATE_CONFIGS=1): detect distro logo once
     if [[ "$waybar_existed" -eq 0 || "${UPDATE_CONFIGS:-0}" -eq 1 ]]; then
-        local distro_id="" distro_icon="󰣇" distro_pad="0 9px"
+        local distro_id="" distro_icon="󰣇" distro_pad="0 13px 0 10px"
         if [[ -f /etc/os-release ]]; then
             distro_id="$(grep -E '^ID=' /etc/os-release | cut -d= -f2 | tr -d '"' | tr '[:upper:]' '[:lower:]')"
         fi
         case "$distro_id" in
-            cachyos)     distro_icon=""; distro_pad="0 10px 0 7px" ;;
-            endeavouros) distro_icon="" ;;
-            manjaro)     distro_icon="" ;;
-            garuda)      distro_icon="" ;;
-            artix)       distro_icon="" ;;
-            archcraft)   distro_icon="" ;;
-            arcolinux)   distro_icon="" ;;
-            blackarch)   distro_icon="" ;;
-            *)           distro_icon="󰣇" ;;
+            cachyos)     distro_icon=""; distro_pad="0 13px 0 10px" ;;
+            endeavouros) distro_icon=""; distro_pad="0 15px 0 9px" ;;
+            manjaro)     distro_icon=""; distro_pad="0 15px 0 9px" ;;
+            garuda)      distro_icon=""; distro_pad="0 15px 0 9px" ;;
+            artix)       distro_icon=""; distro_pad="0 15px 0 9px" ;;
+            archcraft)   distro_icon=""; distro_pad="0 15px 0 9px" ;;
+            arcolinux)   distro_icon=""; distro_pad="0 15px 0 9px" ;;
+            blackarch)   distro_icon=""; distro_pad="0 14px 0 9px" ;;
+            *)           distro_icon="󰣇"; distro_pad="0 13px 0 10px" ;;
         esac
         if [[ "$DRY_RUN" -eq 0 && -f "$HOME/.config/waybar/config.jsonc" && ! -L "$HOME/.config/waybar/config.jsonc" ]]; then
             sed -i -E '/"custom\/launcher": \{/,/\}/ s/("format": ")[^"]*(")/\1'"$distro_icon"'\2/' "$HOME/.config/waybar/config.jsonc"
@@ -604,7 +610,7 @@ configure_greeter() {
         else
             local greeter_tmp
             greeter_tmp="$(mktemp)"
-            sed -e "s|__HOME__|$HOME|g" -e "s|__USER__|$USER|g" "$REPO_DIR/system/etc/greetd/inerium-greeter.json.template" > "$greeter_tmp"
+            sed -e "s|__USER__|$USER|g" "$REPO_DIR/system/etc/greetd/inerium-greeter.json.template" > "$greeter_tmp"
             install_root_if_changed 644 "$greeter_tmp" /etc/greetd/inerium-greeter.json
             rm -f "$greeter_tmp"
         fi

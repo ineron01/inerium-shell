@@ -37,21 +37,11 @@ pub fn scan_dir_for_themes(dir: &Path, map: &mut BTreeMap<String, ThemeConfig>) 
 }
 
 pub fn get_available_theme_roots() -> Vec<PathBuf> {
-    let home = get_home();
-    let mut theme_roots = vec![
-        PathBuf::from("/usr/share/inerium-shell/themes"),
-        PathBuf::from("/usr/share/inerium/themes"),
-        home.join(".local/share/inerium/themes"),
-    ];
-
-    if let Ok(dir) = std::env::var("INERIUM_SHELL_DIR")
-        && !dir.is_empty()
-    {
-        theme_roots.push(PathBuf::from(dir).join("themes"));
-    }
-
-    theme_roots.push(home.join(".config/inerium/themes"));
-    theme_roots
+    // Reverse so lowest-priority (/usr/share) is scanned first and highest-priority ($XDG_CONFIG_HOME) wins.
+    inerium_hw::asset_search_dirs("themes")
+        .into_iter()
+        .rev()
+        .collect()
 }
 
 pub fn load_available_themes() -> BTreeMap<String, ThemeConfig> {
@@ -73,18 +63,10 @@ pub fn load_available_themes() -> BTreeMap<String, ThemeConfig> {
 }
 
 pub fn get_extra_theme_roots() -> Vec<PathBuf> {
-    let home = get_home();
-    let mut roots = vec![
-        PathBuf::from("/usr/share/inerium-shell/themes/extra"),
-        PathBuf::from("/usr/share/inerium/themes/extra"),
-        home.join(".local/share/inerium/themes/extra"),
-    ];
-    if let Ok(dir) = std::env::var("INERIUM_SHELL_DIR")
-        && !dir.is_empty()
-    {
-        roots.push(PathBuf::from(dir).join("themes/extra"));
-    }
-    roots
+    inerium_hw::asset_search_dirs("themes/extra")
+        .into_iter()
+        .rev()
+        .collect()
 }
 
 pub fn load_all_themes() -> BTreeMap<String, ThemeConfig> {
