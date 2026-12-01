@@ -1,31 +1,115 @@
+use std::fs::{self, File};
+use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::{Mutex, OnceLock};
 
 use image::{imageops, GenericImageView, GrayImage, Luma};
 use ort::session::Session;
 use ort::value::Tensor;
+use sha2::{Digest, Sha256};
 
 use crate::collision::ReservedFile;
 
 static SESSION: OnceLock<Mutex<Session>> = OnceLock::new();
 
-/// Resolves the path to the silueta.onnx neural network model.
-fn get_model_path() -> Result<PathBuf, String> {
+const SILUETA_URL: &str =
+    "https://github.com/danielgatis/rembg/releases/download/v0.0.0/silueta.onnx";
+const SILUETA_SHA256: &str = "75da6c8d2f8096ec743d071951be73b4a8bc7b3e51d9a6625d63644f90ffeedb";
+
+fn compute_sha256_hex(path: &Path) -> Result<String, String> {
+    let mut file = File::open(path).map_err(|e| format!("Не удалось открыть {}: {e}", path.display()))?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 65536];
+    loop {
+        let n = file.read(&mut buf).map_err(|e| format!("Ошибка чтения {}: {e}", path.display()))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(format!("{:x}", hasher.finalize()))
+}
+
+fn verify_sha256_file(path: &Path, expected_hex: &str) -> Result<(), String> {
+    let actual = compute_sha256_hex(path)?;
+    if actual != expected_hex {
+        return Err(format!(
+            "Несовпадение SHA256 для {}: получено {actual}, ожидалось {expected_hex}",
+            path.display()
+        ));
+    }
+    Ok(())
+}
+
+fn find_existing_model_path() -> Option<PathBuf> {
     if let Ok(custom) = std::env::var("DOLPHIN_CONVERT_MODEL") {
         let p = PathBuf::from(custom);
-        if p.exists() {
-            return Ok(p);
+        if p.is_file() {
+            return Some(p);
         }
+    }
+
+    let primary = inerium_hw::sysfs::data_dir().join("inerium/models/silueta.onnx");
+    if primary.is_file() {
+        return Some(primary);
     }
 
     for dir in inerium_hw::asset_search_dirs("models") {
         let candidate = dir.join("silueta.onnx");
-        if candidate.exists() {
-            return Ok(candidate);
+        if candidate.is_file() {
+            return Some(candidate);
         }
     }
 
-    Err("Модель сегментации silueta.onnx не найдена в ~/.local/share/inerium/models/ (укажите DOLPHIN_CONVERT_MODEL или скачайте её через install.sh).".to_string())
+    None
+}
+
+/// Resolves or lazily downloads `silueta.onnx` with SHA256 verification.
+fn get_model_path() -> Result<PathBuf, String> {
+    if let Some(existing) = find_existing_model_path() {
+        return Ok(existing);
+    }
+
+    let models_dir = inerium_hw::sysfs::data_dir().join("inerium/models");
+    fs::create_dir_all(&models_dir)
+        .map_err(|e| format!("Не удалось создать каталог моделей {}: {e}", models_dir.display()))?;
+
+    let final_path = models_dir.join("silueta.onnx");
+    let part_path = models_dir.join("silueta.onnx.part");
+    let _ = fs::remove_file(&part_path);
+
+    eprintln!("[dolphin-convert] Модель silueta.onnx не найдена. Загрузка (~43 МБ)...");
+    let status = Command::new("curl")
+        .args(["-fSL", "--retry", "2", "-o"])
+        .arg(&part_path)
+        .arg(SILUETA_URL)
+        .status()
+        .map_err(|e| {
+            let _ = fs::remove_file(&part_path);
+            format!("Не удалось запустить curl для загрузки silueta.onnx: {e}")
+        })?;
+
+    if !status.success() {
+        let _ = fs::remove_file(&part_path);
+        return Err(format!(
+            "Ошибка загрузки silueta.onnx с {SILUETA_URL} (код выхода curl: {:?}). Вы можете скачать модель вручную в {} или указать DOLPHIN_CONVERT_MODEL.",
+            status.code(),
+            final_path.display()
+        ));
+    }
+
+    if let Err(e) = verify_sha256_file(&part_path, SILUETA_SHA256) {
+        let _ = fs::remove_file(&part_path);
+        return Err(e);
+    }
+
+    fs::rename(&part_path, &final_path).map_err(|e| {
+        let _ = fs::remove_file(&part_path);
+        format!("Не удалось сохранить модель в {}: {e}", final_path.display())
+    })?;
+
+    Ok(final_path)
 }
 
 /// Initializes and returns the global ONNX Runtime session lazily.
@@ -161,4 +245,35 @@ pub fn remove_background(
     let final_path = reserved.path.clone();
     reserved.commit();
     Ok(vec![final_path])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_sha256_verification_and_model_path_lookup() {
+        let base = std::env::temp_dir().join(format!("dolphin-model-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let models = base.join("inerium/models");
+        fs::create_dir_all(&models).unwrap();
+
+        let model_file = models.join("silueta.onnx");
+        fs::write(&model_file, b"hello-onnx").unwrap();
+
+        let expected = compute_sha256_hex(&model_file).unwrap();
+        assert!(verify_sha256_file(&model_file, &expected).is_ok());
+        assert!(verify_sha256_file(&model_file, SILUETA_SHA256).is_err());
+
+        let old_xdg = std::env::var_os("XDG_DATA_HOME");
+        unsafe { std::env::set_var("XDG_DATA_HOME", &base) };
+        let found = find_existing_model_path();
+        match old_xdg {
+            Some(v) => unsafe { std::env::set_var("XDG_DATA_HOME", v) },
+            None => unsafe { std::env::remove_var("XDG_DATA_HOME") },
+        }
+        assert_eq!(found.as_deref(), Some(model_file.as_path()));
+
+        let _ = fs::remove_dir_all(&base);
+    }
 }

@@ -12,3 +12,4 @@ inerium-hw = { workspace = true }
 rayon = "1.10"
 ort = { version = "2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "api-29"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "bmp", "tiff"] }
+sha2 = "0.10"
