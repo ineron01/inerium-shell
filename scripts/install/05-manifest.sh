@@ -332,7 +332,7 @@ prune_obsolete_and_save_manifest() {
     # Save new manifest atomically
     local commit version now
     commit="$(git -C "$REPO_DIR" rev-parse --short HEAD 2>/dev/null || echo "unknown")"
-    version="$(git -C "$REPO_DIR" describe --tags --always 2>/dev/null || echo "v0.2.4")"
+    version="$(git -C "$REPO_DIR" describe --tags --always 2>/dev/null || echo "v0.2.5")"
     now="$(date -u +'%Y-%m-%dT%H:%M:%SZ')"
 
     {

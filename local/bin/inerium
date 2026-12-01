@@ -271,7 +271,7 @@ cmd_status() {
 
     if is_ru; then
         echo "=== Inerium Shell — Состояние системы ==="
-        echo "Версия репозитория: $(git -C "$repo_dir" describe --tags 2>/dev/null || echo "v0.2.4")"
+        echo "Версия репозитория: $(git -C "$repo_dir" describe --tags 2>/dev/null || echo "v0.2.5")"
         echo "Каталог:            ${repo_dir:-не найден}"
         echo "Сессия Wayland:     ${XDG_CURRENT_DESKTOP:-unknown} (${WAYLAND_DISPLAY:-no socket})"
         echo ""
@@ -285,7 +285,7 @@ cmd_status() {
         (command -v gh >/dev/null 2>&1 && ( [[ -f "$HOME/.config/inerium/first-login.d/10-github" ]] || grep -qE '^ADDON[[:space:]]+github' "$manifest_file" 2>/dev/null )) && echo "  [✓] GitHub CLI (gh)" || echo "  [ ] GitHub CLI"
     else
         echo "=== Inerium Shell — System Status ==="
-        echo "Repository version: $(git -C "$repo_dir" describe --tags 2>/dev/null || echo "v0.2.4")"
+        echo "Repository version: $(git -C "$repo_dir" describe --tags 2>/dev/null || echo "v0.2.5")"
         echo "Directory:          ${repo_dir:-not found}"
         echo "Wayland session:    ${XDG_CURRENT_DESKTOP:-unknown} (${WAYLAND_DISPLAY:-no socket})"
         echo ""
