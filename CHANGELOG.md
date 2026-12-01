@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-01
+
+### Added
+- **AUR Split PKGBUILDs & Release Tarball Builder**: Added `packaging/aur/inerium-shell/` (source build) and `packaging/aur/inerium-shell-bin/` (prebuilt binaries) split packages (`inerium-shell`, `inerium-greeter`, `inerium-camera`, `inerium-converter`, `inerium-novpn`, `inerium-msi-cooling`), along with `scripts/build-release-tarball.sh`, `inerium-abi-check` pacman hook, and updated `.github/workflows/release.yml` for reproducible release artifacts.
+- **Native Rust CLI Lifecycle Commands**: Added `inerium init`, `inerium check`, and `inerium greeter enable` in `inerium-tools` (`inerium-ctl` / `inerium`) to initialize user configs, validate system/runtime health, and configure `greetd` without relying on shell installer scripts.
+- **Post-Migration Cleanup Tracker**: Added `AUR_POST_MIGRATION_CLEANUP.md` at the repository root as a release checklist for removing legacy installer scripts in `v0.3.1` once AUR registration reopens and users migrate to `paru -S inerium-shell-bin`.
+
+### Changed
+- **3-Zone Configuration Model**: Separated static read-only shell assets (`/usr/share/inerium/`), user-editable overrides (`~/.config/`), and generated state (`~/.local/share/inerium/`, `~/.config/inerium/`), moving Hyprland rules to `config/hypr/inerium/rules.lua` and unifying theme discovery across system and user directories.
+- **Lazy `silueta.onnx` Download**: Updated `dolphin-converter` background removal (`bg_remove.rs`) to download `silueta.onnx` on demand into the user data directory instead of bundling the large model in packages.
+- **License & Notice Alignment**: Added `LICENSES/Apache-2.0.txt` and `NOTICE` for dual-licensed packaging metadata (`GPL-3.0-or-later AND Apache-2.0`).
+
 ## [0.2.5] - 2026-12-01
 
 ### Added

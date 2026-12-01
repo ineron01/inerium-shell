@@ -16,7 +16,7 @@ usage() {
 Usage: build-release-tarball.sh --version <ver> --out-dir <dir> [options]
 
 Options:
-  --version <ver>   Package version without leading 'v' (e.g. 0.2.5)
+  --version <ver>   Package version without leading 'v' (e.g. 0.3.0)
   --pkgrel <rel>    Package release number (default: 1)
   --out-dir <dir>   Output directory for .tar.zst and .sha256
   --bin-dir <dir>   Directory containing compiled release binaries (default: target/release)
