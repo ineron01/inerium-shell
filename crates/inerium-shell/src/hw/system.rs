@@ -388,17 +388,17 @@ mod tests {
     #[test]
     fn test_parse_hyprctl_listactive_formats() {
         let output = "\
-eDP-2: /home/ineron/.local/share/inerium/wallpapers/wall:01.png
-HDMI-A-1 = /home/ineron/Pictures/bg=2.jpg
+eDP-2: /home/user/.local/share/inerium/wallpapers/wall:01.png
+HDMI-A-1 = /home/user/Pictures/bg=2.jpg
 ";
         let map = parse_hyprctl_listactive(output);
         assert_eq!(
             map.get("eDP-2").map(String::as_str),
-            Some("/home/ineron/.local/share/inerium/wallpapers/wall:01.png")
+            Some("/home/user/.local/share/inerium/wallpapers/wall:01.png")
         );
         assert_eq!(
             map.get("HDMI-A-1").map(String::as_str),
-            Some("/home/ineron/Pictures/bg=2.jpg")
+            Some("/home/user/Pictures/bg=2.jpg")
         );
     }
 }

@@ -746,6 +746,8 @@ pub fn connect_enterprise_wifi(
         if no_ca_cert {
             mod_args.push("802-1x.ca-cert");
             mod_args.push("");
+            mod_args.push("802-1x.system-ca-certs");
+            mod_args.push("no");
         }
         let out = run_nmcli(5, &mod_args).map_err(|e| e.to_string())?;
         if !out.status.success() {
@@ -778,6 +780,8 @@ pub fn connect_enterprise_wifi(
         if no_ca_cert {
             add_args.push("802-1x.ca-cert");
             add_args.push("");
+            add_args.push("802-1x.system-ca-certs");
+            add_args.push("no");
         }
         let out = run_nmcli(5, &add_args).map_err(|e| e.to_string())?;
         if !out.status.success() {
@@ -944,10 +948,10 @@ mod tests {
         assert_eq!(fields[2], "80");
         assert_eq!(fields[3], "WPA2");
 
-        let special = "1234-uuid:802-11-wireless:-dash\\:ineron's Network";
+        let special = "1234-uuid:802-11-wireless:-dash\\:alice's Network";
         let fields2 = split_nmcli_escaped(special);
         assert_eq!(fields2.len(), 3);
-        assert_eq!(fields2[2], "-dash:ineron's Network");
+        assert_eq!(fields2[2], "-dash:alice's Network");
     }
 
     #[test]
