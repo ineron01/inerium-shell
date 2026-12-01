@@ -1,0 +1,17 @@
+post_install() {
+    cat <<'EOF'
+==> Inerium Shell installed.
+    Initialize user configs, themes, and user units:
+      inerium init
+    Verify environment and ABI health:
+      inerium check
+EOF
+}
+
+post_upgrade() {
+    cat <<'EOF'
+==> Inerium Shell upgraded.
+    If you updated from an older version, run:
+      inerium check
+EOF
+}

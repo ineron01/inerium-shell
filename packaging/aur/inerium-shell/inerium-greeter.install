@@ -1,0 +1,15 @@
+post_install() {
+    cat <<'EOF'
+==> Inerium Greeter installed.
+    Enable greetd + inerium-greeter for your user:
+      sudo inerium greeter enable
+EOF
+}
+
+post_upgrade() {
+    cat <<'EOF'
+==> Inerium Greeter upgraded.
+    Check greeter status with:
+      inerium greeter status
+EOF
+}

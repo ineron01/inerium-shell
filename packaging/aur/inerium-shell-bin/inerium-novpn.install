@@ -1,0 +1,13 @@
+post_install() {
+    cat <<'EOF'
+==> Inerium noVPN installed.
+    Ensure your user is in the 'wheel' group for passwordless novpn-exec.
+    Enable the split-tunneling service and create desktop wrappers:
+      sudo systemctl enable --now novpn.service
+      novpn make-desktop
+EOF
+}
+
+post_upgrade() {
+    post_install
+}

@@ -1,0 +1,15 @@
+post_install() {
+    cat <<'EOF'
+==> Inerium MSI Cooling installed.
+    Ensure 'msi-ec-dkms-git' is installed for your kernel, then enable the fan daemon:
+      sudo systemctl enable --now msi-fan-regulator.service
+EOF
+}
+
+post_upgrade() {
+    cat <<'EOF'
+==> Inerium MSI Cooling upgraded.
+    If the fan daemon is active, restart it:
+      sudo systemctl restart msi-fan-regulator.service
+EOF
+}
