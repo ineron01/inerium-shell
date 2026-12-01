@@ -15,8 +15,11 @@ check_bin_output() {
     fi
 }
 
-# System binaries (owned by root)
-for sbin in /usr/local/bin/inerium-greeter /usr/local/bin/msi-fan-regulator; do
+# System binaries (owned by root: packaged /usr/bin and local /usr/local/bin)
+for sbin in \
+    /usr/bin/inerium-ctl /usr/bin/inerium-shell /usr/bin/inerium-setup /usr/bin/inerium-polkit \
+    /usr/bin/dolphin-convert /usr/bin/inerium-camera /usr/bin/inerium-greeter /usr/bin/msi-fan-regulator \
+    /usr/local/bin/inerium-greeter /usr/local/bin/msi-fan-regulator; do
     if [[ -x "$sbin" && ! -L "$sbin" ]]; then
         out="$(ldd -r "$sbin" 2>/dev/null | grep -E "not found|undefined symbol" || true)"
         check_bin_output "$sbin" "$out"

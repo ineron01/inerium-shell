@@ -8,7 +8,7 @@ Before=waybar.service
 
 [Service]
 Type=simple
-ExecStart=%h/.local/bin/hypr-ipc-bridge
+ExecStart=/usr/bin/env hypr-ipc-bridge
 # Если мост упал/остановлен — вернуть родной сокет Hyprland, чтобы hyprctl не сломался
 ExecStopPost=/bin/sh -c 'd="$${XDG_RUNTIME_DIR}/hypr/$${HYPRLAND_INSTANCE_SIGNATURE}"; [ -S "$$d/.socket.real.sock" ] && mv -f "$$d/.socket.real.sock" "$$d/.socket.sock" || true'
 Restart=on-failure

@@ -2,6 +2,8 @@
 
 pub mod battery;
 pub mod bluetooth;
+pub mod check;
+pub mod cli;
 pub mod clipboard;
 pub mod clock;
 pub mod dnd;
@@ -19,6 +21,7 @@ pub mod wallpaper;
 /// Run a tool by its name or alias.
 pub fn run_tool(name: &str, args: &[String]) -> Result<(), String> {
     match name {
+        "inerium" => cli::run(args),
         "inerium-battery" | "battery" => battery::run(args),
         "inerium-bluetooth" | "bluetooth" => bluetooth::run(args),
         "inerium-clock" | "clock" => clock::run(args),
