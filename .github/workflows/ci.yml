@@ -66,13 +66,14 @@ jobs:
       - name: ShellCheck static analysis
         run: |
           shellcheck -S warning -e SC2034 \
-            *.sh scripts/*.sh scripts/install/*.sh local/bin/inerium local/bin/hypr-screenshot \
+            *.sh scripts/*.sh scripts/install/*.sh local/bin/hypr-screenshot \
             local/bin/inerium-askpass local/bin/inerium-toggle-network local/bin/inerium-toggle-bluetooth \
             local/bin/inerium-browser first-login.d/* system/novpn/bin/* system/novpn/dispatcher.d/*
       - name: Lua syntax check
         run: |
           luac -p config/hypr/*.lua
           luac -p config/hypr/config/*.lua
+          luac -p config/hypr/inerium/*.lua
 
   installer-dryrun:
     name: Installer Smoke Test

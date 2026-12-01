@@ -238,6 +238,9 @@ jobs:
       image: archlinux:base-devel
       options: --user root
     steps:
+      - name: Install AUR publish dependencies
+        run: pacman -Syu --noconfirm --needed git openssh curl
+
       - name: Configure git safe.directory
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
 
@@ -254,8 +257,6 @@ jobs:
             echo "AUR_SSH_PRIVATE_KEY secret is not configured; skipping AUR publish."
             exit 0
           fi
-
-          pacman -Syu --noconfirm --needed git openssh curl
 
           VER="${{ needs.check-abi.outputs.version }}"
           REL="${{ needs.check-abi.outputs.next_pkgrel }}"
