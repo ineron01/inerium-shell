@@ -1,17 +1,17 @@
 # Inerium Shell — Optional Modules & Add-ons
 
-Inerium Shell includes optional system modules that can be selected during installation via the interactive TUI or CLI flags (`--with-github`, `--with-gdrive`, `--with-converter`, `--with-camera`, `--with-msi-ec`, `--with-fan-regulator`, `--with-novpn`, `--all-addons`).
+Inerium Shell includes optional system modules that can be installed as split AUR packages (or selected via `install.sh` flags: `--with-github`, `--with-gdrive`, `--with-converter`, `--with-camera`, `--with-msi-ec`, `--with-fan-regulator`, `--with-novpn`, `--all-addons`).
 
 ---
 
 ## 1. Inerium Camera (`--with-camera`)
 
 - **Description:** Native Rust/GTK4 virtual webcam manager and streamer. Turns an Android smartphone into a high-definition (1080p @ 30fps) webcam for Linux via USB ADB or wireless Wi-Fi/Hotspot.
-- **Components:**
-  - `crates/inerium-camera` -> `~/.local/bin/inerium-camera` (alias `phone-webcam`)
-  - `~/.config/systemd/user/inerium-camera-bridge.service`
-  - `/etc/udev/rules.d/99-phone-webcam.rules`
-  - `/etc/modprobe.d/v4l2loopback.conf`
+- **Components (AUR package `inerium-camera` / `inerium-camera-bin`):**
+  - `/usr/bin/inerium-camera` (symlinks: `phone-webcam`, `phone-webcam-gui`)
+  - `/usr/lib/systemd/user/inerium-camera-bridge.service`
+  - `/usr/lib/udev/rules.d/99-phone-webcam.rules`
+  - `/usr/lib/modprobe.d/v4l2loopback.conf`
 - **Key Features:**
   - Exposes a persistent `/dev/video0` node (`PhoneWebcam`) that remains active across stream stops (streaming studio black), preventing meeting apps (Discord, Telegram, Chrome, OBS) from crashing.
   - Hot-swapping between phone back camera, front camera, and laptop webcam during active calls.
@@ -30,27 +30,28 @@ Inerium Shell includes optional system modules that can be selected during insta
   - Starting with version 0.18 (PR #773), `msi-ec` natively supports the Bravo 15 C7VE / C7V / C7UCX family out of the box via EC firmware prefix matching (`158NIMS1.1`).
   - The fan regulator daemon monitors CPU/GPU temperatures and dynamically regulates fan speed curves via `ec_sys` debug registers (`options ec_sys write_support=1`).
   - Designed for MSI laptops where standard Linux fan curves either fail to cool or let fans run at excessive noise levels.
-- **Components:**
+- **Components (AUR package `inerium-msi-cooling` / `inerium-msi-cooling-bin`):**
   - `msi-ec-dkms-git` package (AUR)
-  - `msi-fan-regulator` binary (built from `crates/inerium-tools` with `--features msi-ec`)
-  - `/etc/systemd/system/msi-fan-regulator.service`
-  - `/etc/modprobe.d/msi-fan-regulator.conf` (`options ec_sys write_support=1`)
-  - `/etc/modules-load.d/msi-fan-regulator.conf` (`ec_sys`)
-  - `/etc/udev/rules.d/99-inerium-hw.rules`
-  - `/etc/modules-load.d/msi-ec.conf`
+  - `/usr/bin/msi-fan-regulator` (built from `crates/inerium-tools` with `--features msi-ec`)
+  - `/usr/lib/systemd/system/msi-fan-regulator.service`
+  - `/usr/lib/modprobe.d/msi-fan-regulator.conf` (`options ec_sys write_support=1`)
+  - `/usr/lib/modules-load.d/msi-fan-regulator.conf` (`ec_sys`)
+  - `/usr/lib/udev/rules.d/99-inerium-hw.rules` (from `inerium-shell`)
+  - `/usr/lib/modules-load.d/msi-ec.conf`
 
 ---
 
 ## 3. noVPN Split-Tunneling (`--with-novpn`)
 
 - **Description:** Lightweight network-namespace-based split-tunneling utility to route specific applications directly through the physical ISP gateway, bypassing any active global VPN (AmneziaVPN, WireGuard, OpenVPN).
-- **Components:**
-  - `/usr/local/bin/novpn`
-  - `/usr/local/bin/novpn-desktop`
-  - `/usr/local/bin/novpn-exec`
-  - `/usr/local/bin/novpn-up`
-  - `/usr/local/bin/novpn-down`
-  - `/etc/systemd/system/novpn.service`
+- **Components (AUR package `inerium-novpn`):**
+  - `/usr/bin/novpn`
+  - `/usr/bin/novpn-desktop`
+  - `/usr/bin/novpn-exec`
+  - `/usr/bin/novpn-up`
+  - `/usr/bin/novpn-down`
+  - `/usr/lib/systemd/system/novpn.service`
+  - `/etc/sudoers.d/inerium-novpn`
 - **Usage:**
   - `novpn make-desktop` — universal direct shortcut generator for any installed browser (XDG discovery).
   - `novpn curl https://ifconfig.me` — runs curl showing physical IP address in terminal with full logs.
@@ -75,9 +76,9 @@ Inerium Shell includes optional system modules that can be selected during insta
 ## 5. Dolphin Converter (`--with-converter`)
 
 - **Description:** High-performance native Rust context menu converter integrated directly into Dolphin KIO service menus.
-- **Components:**
-  - `crates/dolphin-converter` -> `~/.local/bin/dolphin-convert`
-  - `~/.local/share/kio/servicemenus/converter-*.desktop`
+- **Components (AUR package `inerium-converter` / `inerium-converter-bin`):**
+  - `/usr/bin/dolphin-convert`
+  - `/usr/share/kio/servicemenus/converter-*.desktop`
   - Optional AI model: `~/.local/share/inerium/models/silueta.onnx`
 - **Key Features:**
   - Fast conversion for office documents (PDF, DOCX, ODT via LibreOffice & Pandoc), media formats (MP4, MP3, WAV, WEBP via FFmpeg & ImageMagick).

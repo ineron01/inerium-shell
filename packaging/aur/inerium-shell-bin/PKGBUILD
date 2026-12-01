@@ -31,7 +31,6 @@ package_inerium-shell-bin() {
         'cairo'
         'cliphist'
         'ddcutil'
-        'fish'
         'gcc-libs'
         'gdk-pixbuf2'
         'glib2'
@@ -49,7 +48,6 @@ package_inerium-shell-bin() {
         'hyprpicker'
         'hyprsunset'
         'inter-font'
-        'kitty'
         'libnotify'
         'mako'
         'networkmanager'
@@ -91,7 +89,9 @@ package_inerium-shell-bin() {
         'btop: terminal system monitor'
         'blueman: Bluetooth manager GUI'
         'dolphin: KDE file manager'
+        'fish: friendly interactive shell'
         'imagemagick: wallpaper thumbnail processing'
+        'kitty: GPU-accelerated terminal emulator'
         'pavucontrol: PipeWire/PulseAudio volume control'
         'playerctl: media player control'
         'rclone: Google Drive synchronization'
@@ -146,14 +146,14 @@ package_inerium-shell-bin() {
     cp -a "${src}/first-login.d" "${pkgdir}/usr/share/inerium-shell/first-login.d"
     rm -f "${pkgdir}/usr/share/inerium-shell/"**/silueta.onnx 2>/dev/null || true
 
-    # Systemd user units (excluding inerium-camera-bridge.service)
+    # Systemd user units (only own inerium-* units excluding inerium-camera-bridge.service, plus hypr-ipc-bridge.service)
     install -dm755 "${pkgdir}/usr/lib/systemd/user"
-    (
-        cd "${src}/config/systemd/user"
-        find . -type f ! -name 'inerium-camera-bridge.service' -print0 | while IFS= read -r -d '' rel; do
-            install -Dm644 "$rel" "${pkgdir}/usr/lib/systemd/user/${rel#./}"
-        done
-    )
+    local unit
+    for unit in "${src}/config/systemd/user/"inerium-* "${src}/config/systemd/user/hypr-ipc-bridge.service"; do
+        [[ -f "$unit" ]] || continue
+        [[ "$(basename "$unit")" == "inerium-camera-bridge.service" ]] && continue
+        install -Dm644 "$unit" "${pkgdir}/usr/lib/systemd/user/$(basename "$unit")"
+    done
 
     # Udev rule, ALPM hook, Wayland session, desktop entry
     install -Dm644 "${src}/system/etc/udev/rules.d/99-inerium-hw.rules" \
