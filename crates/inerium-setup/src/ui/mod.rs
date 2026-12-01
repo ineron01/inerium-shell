@@ -265,7 +265,14 @@ fn build_shell(
         let status_cb_upd = status_cb.clone();
         update_btn.connect_clicked(move |_| {
             match std::process::Command::new("kitty")
-                .args(["--title", "Inerium Update", "-e", "inerium", "update"])
+                .args([
+                    "--title",
+                    "Inerium Update",
+                    "-e",
+                    "sh",
+                    "-c",
+                    "inerium update || { echo; read -r _; }",
+                ])
                 .spawn()
             {
                 Ok(mut child) => {

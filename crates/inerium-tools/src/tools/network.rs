@@ -173,10 +173,14 @@ fn detect_network_in(
 }
 
 fn detect_network() -> NetState {
+    detect_network_with_ap(&is_iface_ap_mode)
+}
+
+fn detect_network_with_ap(is_ap: &dyn Fn(&str) -> bool) -> NetState {
     detect_network_in(
         Path::new("/sys/class/net"),
         &|iface| get_interface_ipv4(iface).is_some(),
-        &is_iface_ap_mode,
+        is_ap,
         &is_wifi_radio_enabled,
     )
 }
@@ -324,8 +328,37 @@ fn watch_mode(waybar: bool) {
     let mut handle = stdout.lock();
     let mut last_output = String::new();
 
+    #[derive(PartialEq, Eq)]
+    struct ApCacheKey {
+        iface: String,
+        operstate: String,
+        has_ip: bool,
+    }
+    let ap_cache: std::cell::RefCell<Option<(ApCacheKey, bool, std::time::Instant)>> =
+        std::cell::RefCell::new(None);
+    const AP_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(30);
+
     loop {
-        let state = detect_network();
+        let state = detect_network_with_ap(&|iface| {
+            let operstate = read_trimmed(&PathBuf::from(format!("/sys/class/net/{iface}/operstate")))
+                .unwrap_or_default();
+            let has_ip = get_interface_ipv4(iface).is_some();
+            let key = ApCacheKey {
+                iface: iface.to_string(),
+                operstate,
+                has_ip,
+            };
+            let now = std::time::Instant::now();
+            if let Some((ref cached_key, cached_val, ts)) = *ap_cache.borrow()
+                && *cached_key == key
+                && now.duration_since(ts) < AP_CACHE_TTL
+            {
+                return cached_val;
+            }
+            let val = is_iface_ap_mode(iface);
+            *ap_cache.borrow_mut() = Some((key, val, now));
+            val
+        });
         let timeout_ms = match &state {
             NetState::WifiSearching(_) => 500,
             _ => 3000,
@@ -346,6 +379,7 @@ fn watch_mode(waybar: bool) {
 
         if self_pipe.wait_event(timeout_ms) {
             inerium_i18n::Lang::reinit();
+            *ap_cache.borrow_mut() = None;
         }
     }
 }

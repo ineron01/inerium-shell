@@ -395,6 +395,9 @@ fn is_controller_powered() -> bool {
 }
 
 fn toggle_bluetooth() {
+    if !has_bluetooth() {
+        return;
+    }
     let notify = |icon: &str, body: &str| {
         let _ = Command::new("notify-send")
             .args(["-a", "Bluetooth", "-i", icon, "Bluetooth", body])

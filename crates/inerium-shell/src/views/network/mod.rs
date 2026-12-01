@@ -40,6 +40,8 @@ pub struct NetworkModel {
     pub action_error: Option<String>,
     pub scan_gen: u64,
     pub connect_gen: u64,
+    pub modal_held: bool,
+    pub connect_in_flight: bool,
     pub syncing_switch: Rc<Cell<bool>>,
     pub needs_list_rebuild: Cell<bool>,
     pub nav_cb: std::boxed::Box<dyn Fn(&str) + 'static>,
@@ -48,8 +50,16 @@ pub struct NetworkModel {
 }
 
 impl NetworkModel {
+    fn sync_modal_lock(&mut self, active: bool) {
+        if self.modal_held != active {
+            self.modal_held = active;
+            crate::set_modal_dialog_active(active);
+        }
+    }
+
     fn is_connecting_in_flight(&self) -> bool {
         self.is_disconnecting
+            || self.connect_in_flight
             || self.connecting_ssid.is_some()
             || self.auth_state.as_ref().is_some_and(|a| a.is_connecting)
     }
@@ -371,6 +381,8 @@ impl SimpleComponent for NetworkModel {
             action_error: None,
             scan_gen: init_scan_gen,
             connect_gen: 0,
+            modal_held: false,
+            connect_in_flight: false,
             syncing_switch,
             needs_list_rebuild: Cell::new(false),
             nav_cb: init.nav_cb,
@@ -474,6 +486,7 @@ impl SimpleComponent for NetworkModel {
                 if !state {
                     self.is_scanning = false;
                     self.is_disconnecting = false;
+                    self.connect_in_flight = false;
                     self.networks.clear();
                     self.active_ssid = None;
                     self.connecting_ssid = None;
@@ -481,7 +494,7 @@ impl SimpleComponent for NetworkModel {
                     self.active_details = None;
                     self.auth_state = None;
                     self.connect_gen += 1;
-                    crate::set_modal_dialog_active(false);
+                    self.sync_modal_lock(false);
                     self.needs_list_rebuild.set(true);
                     hw::toggle_wifi(false);
                 } else {
@@ -633,7 +646,7 @@ impl SimpleComponent for NetworkModel {
                         self.active_details = None;
                         self.auth_state = None;
                         self.hotspot_active = false;
-                        crate::set_modal_dialog_active(false);
+                        self.sync_modal_lock(false);
                         self.needs_list_rebuild.set(true);
                         return;
                     } else if !hotspot && !self.is_scanning && self.networks.is_empty() {
@@ -641,18 +654,25 @@ impl SimpleComponent for NetworkModel {
                     }
                 }
                 if !self.wifi_enabled {
-                    crate::set_modal_dialog_active(false);
+                    self.sync_modal_lock(false);
                     return;
                 }
+                let effective_connecting = if self.connect_in_flight {
+                    self.connecting_ssid.clone()
+                } else {
+                    connecting_ssid
+                };
                 let ssid_changed = ssid != self.active_ssid;
-                let connecting_changed = connecting_ssid != self.connecting_ssid;
+                let connecting_changed = effective_connecting != self.connecting_ssid;
                 let hotspot_changed = hotspot != self.hotspot_active;
                 let ip_changed = details.as_ref().map(|d| &d.ip) != self.active_details.as_ref().map(|d| &d.ip);
                 let conn_changed = connectivity != self.connectivity;
 
                 if wifi_changed || ssid_changed || connecting_changed || hotspot_changed || ip_changed || conn_changed {
                     self.active_ssid = ssid;
-                    self.connecting_ssid = connecting_ssid;
+                    if !self.connect_in_flight {
+                        self.connecting_ssid = effective_connecting;
+                    }
                     self.hotspot_active = hotspot;
                     self.active_details = details;
                     self.connectivity = connectivity;
@@ -692,11 +712,11 @@ impl SimpleComponent for NetworkModel {
                     }
                 }
                 self.needs_list_rebuild.set(true);
-                crate::set_modal_dialog_active(
-                    self.auth_state
-                        .as_ref()
-                        .is_some_and(|a| !self.saved_connections.contains_key(&a.ssid)),
-                );
+                let modal_active = self
+                    .auth_state
+                    .as_ref()
+                    .is_some_and(|a| !self.saved_connections.contains_key(&a.ssid));
+                self.sync_modal_lock(modal_active);
             }
             NetworkMsg::ToggleAutoconnect(uuid, enable) => {
                 self.action_error = None;
@@ -732,7 +752,7 @@ impl SimpleComponent for NetworkModel {
                 self.auth_state = None;
                 self.scan_gen += 1;
                 let scan_gen = self.scan_gen;
-                crate::set_modal_dialog_active(false);
+                self.sync_modal_lock(false);
                 let s = sender.clone();
                 thread::spawn(move || {
                     let success = hw::delete_connection(&uuid);
@@ -884,6 +904,7 @@ impl SimpleComponent for NetworkModel {
                     let connect_gen = self.connect_gen;
                     let s_fin = sender.clone();
                     let ssid = net.ssid.clone();
+                    self.connect_in_flight = true;
                     self.connecting_ssid = Some(ssid.clone());
                     self.sync_active_network();
                     thread::spawn(move || {
@@ -921,6 +942,7 @@ impl SimpleComponent for NetworkModel {
                     let connect_gen = self.connect_gen;
                     let s_fin = sender.clone();
                     let ssid = net.ssid.clone();
+                    self.connect_in_flight = true;
                     self.connecting_ssid = Some(ssid.clone());
                     self.sync_active_network();
                     thread::spawn(move || {
@@ -988,6 +1010,7 @@ impl SimpleComponent for NetworkModel {
                 self.action_error = None;
                 self.connect_gen += 1;
                 let connect_gen = self.connect_gen;
+                self.connect_in_flight = true;
                 self.connecting_ssid = Some(ssid.clone());
                 self.needs_list_rebuild.set(true);
 
@@ -1047,8 +1070,9 @@ impl SimpleComponent for NetworkModel {
                 if generation != self.connect_gen {
                     return;
                 }
+                self.connect_in_flight = false;
                 if !self.wifi_enabled {
-                    crate::set_modal_dialog_active(false);
+                    self.sync_modal_lock(false);
                     return;
                 }
                 self.saved_connections = saved;
@@ -1078,11 +1102,11 @@ impl SimpleComponent for NetworkModel {
                     update_auth_state_on_failure(&mut self.auth_state, &ssid, &self.networks, clean);
                 }
                 self.needs_list_rebuild.set(true);
-                crate::set_modal_dialog_active(
-                    self.auth_state
-                        .as_ref()
-                        .is_some_and(|a| !self.saved_connections.contains_key(&a.ssid)),
-                );
+                let modal_active = self
+                    .auth_state
+                    .as_ref()
+                    .is_some_and(|a| !self.saved_connections.contains_key(&a.ssid));
+                self.sync_modal_lock(modal_active);
             }
             NetworkMsg::DisconnectFinished {
                 generation,
@@ -1141,7 +1165,7 @@ impl SimpleComponent for NetworkModel {
                 });
             }
             NetworkMsg::Back => {
-                crate::set_modal_dialog_active(false);
+                self.sync_modal_lock(false);
                 (self.nav_cb)("control");
             }
         }
@@ -1150,7 +1174,7 @@ impl SimpleComponent for NetworkModel {
 
 impl Drop for NetworkModel {
     fn drop(&mut self) {
-        crate::set_modal_dialog_active(false);
+        self.sync_modal_lock(false);
     }
 }
 

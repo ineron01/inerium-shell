@@ -49,6 +49,41 @@ pub(super) fn update_cached_bt(is_bt: bool) {
     }
 }
 
+pub(super) fn update_cached_dnd(is_dnd: bool) {
+    let mut g = LAST_CLI_STATE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(ref mut snap) = *g {
+        snap.is_dnd = is_dnd;
+    }
+}
+
+pub(super) fn update_cached_mic_muted(is_mic_muted: bool) {
+    let mut g = LAST_CLI_STATE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(ref mut snap) = *g {
+        snap.is_mic_muted = is_mic_muted;
+    }
+}
+
+pub(super) fn update_cached_idle_active(is_idle_active: bool) {
+    let mut g = LAST_CLI_STATE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(ref mut snap) = *g {
+        snap.is_idle_active = is_idle_active;
+    }
+}
+
+pub(super) fn update_cached_volume(volume: u32) {
+    let mut g = LAST_CLI_STATE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(ref mut snap) = *g {
+        snap.volume = volume;
+    }
+}
+
+pub(super) fn update_cached_volume_muted(volume_muted: bool) {
+    let mut g = LAST_CLI_STATE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(ref mut snap) = *g {
+        snap.volume_muted = volume_muted;
+    }
+}
+
 pub fn on_night_light_updated(enabled: bool) {
     DDC_SENDER.with(|s| {
         if let Some((_, ref sender)) = *s.borrow() {

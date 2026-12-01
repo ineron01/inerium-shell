@@ -5,6 +5,7 @@ pub fn handle_sliders_msg(model: &mut ControlCenterModel, msg: &ControlCenterMsg
     match msg {
         ControlCenterMsg::ToggleVolumeMute => {
             model.volume_muted = !model.volume_muted;
+            super::update_cached_volume_muted(model.volume_muted);
             hw::toggle_volume_mute();
             true
         }
@@ -13,6 +14,7 @@ pub fn handle_sliders_msg(model: &mut ControlCenterModel, msg: &ControlCenterMsg
                 return true;
             }
             model.volume = *val;
+            super::update_cached_volume(model.volume);
             hw::set_volume(*val);
             true
         }

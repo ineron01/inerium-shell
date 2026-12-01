@@ -697,9 +697,9 @@ $LOCK_CHECK_COLOR = rgba({}, {}, {}, 0.85)
 $LOCK_FAIL_COLOR = rgba({}, {}, {}, 0.90)
 $LOCK_CAPS_COLOR = rgba({}, {}, {}, 0.90)
 $LOCK_SUBTEXT_COLOR = rgba({}, {}, {}, 1.0)
-$LOCK_PLACEHOLDER_COLOR = {}
-$LOCK_FAIL_TEXT_COLOR = {}
-$LOCK_CHECK_TEXT_COLOR = {}
+$LOCK_PLACEHOLDER_COLOR = #{}
+$LOCK_FAIL_TEXT_COLOR = #{}
+$LOCK_CHECK_TEXT_COLOR = #{}
 "#,
         sanitize_single_line(&theme.theme.name), sanitize_single_line(&theme.theme.author),
         card.0, card.1, card.2,
@@ -1133,16 +1133,16 @@ mod tests {
     }
 
     #[test]
-    fn test_emit_hyprlock_conf_no_double_hash_and_css_normalization() {
+    fn test_emit_hyprlock_conf_escapes_hash_and_css_normalization() {
         let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap();
         let content = fs::read_to_string(repo_root.join("themes/kanagawa-dragon.toml")).unwrap();
         let mut theme: ThemeConfig = toml::from_str(&content).unwrap();
 
         let lock_conf = emit_hyprlock_conf(&theme);
-        assert!(!lock_conf.contains("##"), "hyprlock conf must not contain ##:\n{lock_conf}");
-        assert!(lock_conf.contains("$LOCK_PLACEHOLDER_COLOR = #"));
-        assert!(lock_conf.contains("$LOCK_FAIL_TEXT_COLOR = #"));
-        assert!(lock_conf.contains("$LOCK_CHECK_TEXT_COLOR = #"));
+        assert!(!lock_conf.contains("###"), "hyprlock conf must not contain ###:\n{lock_conf}");
+        assert!(lock_conf.contains("$LOCK_PLACEHOLDER_COLOR = ##"));
+        assert!(lock_conf.contains("$LOCK_FAIL_TEXT_COLOR = ##"));
+        assert!(lock_conf.contains("$LOCK_CHECK_TEXT_COLOR = ##"));
 
         // Verify Rgba::parse + CSS normalization for documented color formats
         assert_eq!(Rgba::parse("1e2029").to_css_rgba(), "#1e2029");

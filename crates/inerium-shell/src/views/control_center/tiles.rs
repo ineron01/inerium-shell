@@ -60,11 +60,13 @@ pub fn handle_tiles_msg(
         }
         ControlCenterMsg::ToggleDnd => {
             model.is_dnd = !model.is_dnd;
+            super::update_cached_dnd(model.is_dnd);
             hw::toggle_dnd();
             true
         }
         ControlCenterMsg::ToggleMic => {
             model.is_mic_muted = !model.is_mic_muted;
+            super::update_cached_mic_muted(model.is_mic_muted);
             hw::toggle_mic_mute();
             true
         }

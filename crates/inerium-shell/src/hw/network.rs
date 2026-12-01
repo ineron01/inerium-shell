@@ -748,6 +748,9 @@ pub fn connect_enterprise_wifi(
             mod_args.push("");
             mod_args.push("802-1x.system-ca-certs");
             mod_args.push("no");
+        } else {
+            mod_args.push("802-1x.system-ca-certs");
+            mod_args.push("yes");
         }
         let out = run_nmcli(5, &mod_args).map_err(|e| e.to_string())?;
         if !out.status.success() {

@@ -75,6 +75,7 @@ pub fn handle_header_msg(
         }
         ControlCenterMsg::ToggleHypridle => {
             model.is_idle_active = !model.is_idle_active;
+            super::update_cached_idle_active(model.is_idle_active);
             hw::toggle_hypridle(model.is_idle_active);
             true
         }
