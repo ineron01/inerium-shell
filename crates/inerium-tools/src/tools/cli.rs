@@ -231,6 +231,36 @@ fn cmd_distro(args: &[String]) {
     apply_distro_to_waybar(icon, pad, target);
 }
 
+pub fn apply_auto_distro_to_waybar_dir(cfg_dir: &Path) {
+    let os_id = fs::read_to_string("/etc/os-release")
+        .ok()
+        .and_then(|c| {
+            c.lines()
+                .find(|l| l.starts_with("ID="))
+                .map(|l| l.trim_start_matches("ID=").trim_matches('"').to_ascii_lowercase())
+        })
+        .unwrap_or_else(|| "arch".to_string());
+    let (icon, pad) = distro_icon_and_padding(&os_id).unwrap_or(("󰣇", "0 13px 0 10px"));
+
+    let cfg = cfg_dir.join("waybar/config.jsonc");
+    if cfg.is_file()
+        && !cfg.is_symlink()
+        && let Ok(content) = fs::read_to_string(&cfg)
+        && let Some(updated) = update_waybar_launcher_format(&content, icon)
+    {
+        let _ = atomic_write_follow_symlink(&cfg, &updated);
+    }
+
+    let css = cfg_dir.join("waybar/style.css");
+    if css.is_file()
+        && !css.is_symlink()
+        && let Ok(css_content) = fs::read_to_string(&css)
+        && let Some(updated_css) = update_waybar_launcher_padding(&css_content, pad)
+    {
+        let _ = atomic_write_follow_symlink(&css, &updated_css);
+    }
+}
+
 fn apply_distro_to_waybar(icon: &str, pad: &str, label: &str) {
     let home = inerium_hw::sysfs::home_dir();
     let mut cfg = home.join(".config/waybar/config.jsonc");
@@ -524,8 +554,8 @@ fn print_help() {
     println!(
         "{}",
         tr(
-            "Usage: inerium <command> [options...]\n\nCommands:\n  update, up      Update Inerium Shell (pacman/AUR or local repo) + check\n  setup, config   Open configuration GUI (inerium-setup)\n  theme [ARGS]    Manage desktop themes (delegates to inerium-theme)\n  distro [ID]     View or select distro icon on the Waybar panel\n  check [--fix]   Diagnose ABI, shadowing, config bridges, and user units\n  abi             Check binary ABI compatibility only\n  status          Current system status and active modules\n  help, -h        Show this help message",
-            "Использование: inerium <команда> [параметры...]\n\nКоманды:\n  update, up      Обновить Inerium Shell (pacman/AUR или локальный репо) + check\n  setup, config   Открыть графический интерфейс настроек (inerium-setup)\n  theme [ARGS]    Управление темами оформления (делегируется в inerium-theme)\n  distro [ID]     Выбор иконки дистрибутива на панели Waybar\n  check [--fix]   Диагностика ABI, теней, мостов конфигов и user-юнитов\n  abi             Проверка только ABI-совместимости бинарников\n  status          Текущее состояние системы и активных модулей\n  help, -h        Показать эту справку"
+            "Usage: inerium <command> [options...]\n\nCommands:\n  init [FLAGS]    Initialize user configs, assets, hardware overlays, and units\n  update, up      Update Inerium Shell (pacman/AUR or local repo) + check\n  setup, config   Open configuration GUI (inerium-setup)\n  theme [ARGS]    Manage desktop themes (delegates to inerium-theme)\n  distro [ID]     View or select distro icon on the Waybar panel\n  check [--fix]   Diagnose ABI, shadowing, config bridges, and user units\n  abi             Check binary ABI compatibility only\n  status          Current system status and active modules\n  help, -h        Show this help message",
+            "Использование: inerium <команда> [параметры...]\n\nКоманды:\n  init [FLAGS]    Инициализировать конфиги, ассеты, оверлеи железа и юниты\n  update, up      Обновить Inerium Shell (pacman/AUR или локальный репо) + check\n  setup, config   Открыть графический интерфейс настроек (inerium-setup)\n  theme [ARGS]    Управление темами оформления (делегируется в inerium-theme)\n  distro [ID]     Выбор иконки дистрибутива на панели Waybar\n  check [--fix]   Диагностика ABI, теней, мостов конфигов и user-юнитов\n  abi             Проверка только ABI-совместимости бинарников\n  status          Текущее состояние системы и активных модулей\n  help, -h        Показать эту справку"
         )
     );
 }
@@ -536,6 +566,7 @@ pub fn run(args: &[String]) {
 
     match sub {
         "" | "help" | "-h" | "--help" => print_help(),
+        "init" => super::init::run_init(rest),
         "setup" | "config" => {
             let err = Command::new("inerium-setup").args(rest).exec();
             eprintln!("[inerium] Failed to exec inerium-setup: {err}");

@@ -274,24 +274,33 @@ fn check_shadowing(home: &Path, counters: &mut CheckCounters) {
     }
 }
 
-fn check_config_bridges(home: &Path, fix: bool, counters: &mut CheckCounters) {
+fn check_config_bridges(cfg_dir: &Path, fix: bool, counters: &mut CheckCounters) {
     // 1. Mako config include
-    let mako_cfg = home.join(".config/mako/config");
+    let mako_cfg = cfg_dir.join("mako/config");
     if !mako_cfg.exists() {
-        counters.warn(&format!("Missing {}", mako_cfg.display()));
+        counters.warn(&format!("{} {}", tr("Missing", "Отсутствует"), mako_cfg.display()));
     } else if let Ok(content) = fs::read_to_string(&mako_cfg) {
         if mako_has_colors_include(&content) {
-            counters.ok("Mako config includes ~/.config/mako/colors");
+            counters.ok(tr(
+                "Mako config includes ~/.config/mako/colors",
+                "Конфиг Mako подключает ~/.config/mako/colors",
+            ));
         } else if fix {
             match backup_file(&mako_cfg) {
                 Ok(bak) => {
                     let patched = insert_mako_colors_include(&content);
                     if let Err(e) = fs::write(&mako_cfg, patched) {
-                        counters.fail(&format!("Failed to update {}: {e}", mako_cfg.display()));
+                        counters.fail(&format!(
+                            "{} {}: {e}",
+                            tr("Failed to update", "Не удалось обновить"),
+                            mako_cfg.display()
+                        ));
                     } else {
                         counters.ok(&format!(
-                            "Added include=~/.config/mako/colors to {} (backup: {})",
+                            "{} {} ({}: {})",
+                            tr("Added include=~/.config/mako/colors to", "Добавлен include=~/.config/mako/colors в"),
                             mako_cfg.display(),
+                            tr("backup", "бэкап"),
                             bak.display()
                         ));
                     }
@@ -300,52 +309,96 @@ fn check_config_bridges(home: &Path, fix: bool, counters: &mut CheckCounters) {
             }
         } else {
             counters.warn(&format!(
-                "{} missing 'include=~/.config/mako/colors' (run 'inerium check --fix')",
-                mako_cfg.display()
+                "{} {} ({})",
+                mako_cfg.display(),
+                tr(
+                    "missing 'include=~/.config/mako/colors'",
+                    "не содержит 'include=~/.config/mako/colors'"
+                ),
+                tr("run 'inerium check --fix'", "запустите 'inerium check --fix'")
             ));
         }
     }
 
-    // 2. Hyprland technical layer
-    let hypr_rules = home.join(".config/hypr/inerium/rules.lua");
+    // 2. Hyprland technical layer (Zone 1)
+    let hypr_rules = cfg_dir.join("hypr/inerium/rules.lua");
     if hypr_rules.exists() {
-        counters.ok("Hyprland technical layer exists (~/.config/hypr/inerium/rules.lua)");
+        counters.ok(tr(
+            "Hyprland technical layer exists (~/.config/hypr/inerium/rules.lua)",
+            "Технический слой Hyprland присутствует (~/.config/hypr/inerium/rules.lua)",
+        ));
+    } else if fix {
+        if let Some(root) = super::init::resolve_asset_root() {
+            match super::init::configs::sync_zone1(&root, cfg_dir, false) {
+                Ok(_) if hypr_rules.exists() => counters.ok(tr(
+                    "Restored Hyprland technical layer (~/.config/hypr/inerium/*.lua)",
+                    "Восстановлен технический слой Hyprland (~/.config/hypr/inerium/*.lua)",
+                )),
+                Ok(_) => counters.fail(&format!(
+                    "{} {}",
+                    tr("Missing", "Отсутствует"),
+                    hypr_rules.display()
+                )),
+                Err(e) => counters.fail(&e),
+            }
+        } else {
+            counters.fail(tr(
+                "Missing ~/.config/hypr/inerium/rules.lua and asset root not found",
+                "Отсутствует ~/.config/hypr/inerium/rules.lua и не найден каталог ассетов",
+            ));
+        }
     } else {
         counters.fail(&format!(
-            "Missing {} (re-run installer or package install)",
-            hypr_rules.display()
+            "{} {} ({})",
+            tr("Missing", "Отсутствует"),
+            hypr_rules.display(),
+            tr("run 'inerium check --fix'", "запустите 'inerium check --fix'")
         ));
     }
 
-    let hypr_main = home.join(".config/hypr/hyprland.lua");
+    let hypr_main = cfg_dir.join("hypr/hyprland.lua");
     if !hypr_main.exists() {
-        counters.warn(&format!("Missing {}", hypr_main.display()));
+        counters.warn(&format!("{} {}", tr("Missing", "Отсутствует"), hypr_main.display()));
     } else if let Ok(content) = fs::read_to_string(&hypr_main) {
         if hyprland_lua_has_inerium_rules(&content) {
-            counters.ok("Hyprland config loads inerium.rules");
+            counters.ok(tr(
+                "Hyprland config loads inerium.rules",
+                "Конфиг Hyprland подключает inerium.rules",
+            ));
         } else {
             counters.warn(&format!(
-                "{} does not load inerium.rules; add this line manually:\n       safe_require(\"inerium.rules\")",
-                hypr_main.display()
+                "{} {}; {}:\n       safe_require(\"inerium.rules\")",
+                hypr_main.display(),
+                tr("does not load inerium.rules", "не подключает inerium.rules"),
+                tr("add this line manually", "добавьте эту строку вручную")
             ));
         }
     }
 
     // 3. Active theme & generated color files
     let theme_files = [
-        home.join(".config/inerium/current.json"),
-        home.join(".config/mako/colors"),
-        home.join(".config/waybar/colors.css"),
-        home.join(".config/hypr/config/colors.lua"),
+        cfg_dir.join("inerium/current.json"),
+        cfg_dir.join("mako/colors"),
+        cfg_dir.join("waybar/colors.css"),
+        cfg_dir.join("hypr/config/colors.lua"),
     ];
     let missing_theme: Vec<&PathBuf> = theme_files.iter().filter(|p| !p.exists()).collect();
     if missing_theme.is_empty() {
-        counters.ok("Theme state & generated color files present");
+        counters.ok(tr(
+            "Theme state & generated color files present",
+            "Состояние темы и сгенерированные цветовые файлы присутствуют",
+        ));
     } else if fix {
         let cur_id = inerium_theme::get_current_theme_id();
         match inerium_theme::set_theme_by_id(&cur_id) {
-            Ok(_) => counters.ok(&format!("Regenerated theme files for '{cur_id}'")),
-            Err(e) => counters.fail(&format!("Failed to regenerate theme files: {e}")),
+            Ok(_) => counters.ok(&format!(
+                "{} '{cur_id}'",
+                tr("Regenerated theme files for", "Перегенерированы файлы темы для")
+            )),
+            Err(e) => counters.fail(&format!(
+                "{}: {e}",
+                tr("Failed to regenerate theme files", "Не удалось перегенерировать файлы темы")
+            )),
         }
     } else {
         let list = missing_theme
@@ -354,7 +407,9 @@ fn check_config_bridges(home: &Path, fix: bool, counters: &mut CheckCounters) {
             .collect::<Vec<_>>()
             .join(", ");
         counters.warn(&format!(
-            "Missing generated theme files: {list} (run 'inerium check --fix' or 'inerium-theme reload')"
+            "{}: {list} ({})",
+            tr("Missing generated theme files", "Отсутствуют сгенерированные файлы темы"),
+            tr("run 'inerium check --fix' or 'inerium-theme reload'", "запустите 'inerium check --fix' или 'inerium-theme reload'")
         ));
     }
 }
@@ -365,7 +420,10 @@ fn check_systemd_units(fix: bool, counters: &mut CheckCounters) {
             .args(["--user", "is-enabled", unit])
             .output()
         else {
-            counters.warn(&format!("systemctl --user unavailable while checking {unit}"));
+            counters.warn(&format!(
+                "{} {unit}",
+                tr("systemctl --user unavailable while checking", "systemctl --user недоступен при проверке")
+            ));
             return;
         };
 
@@ -377,13 +435,20 @@ fn check_systemd_units(fix: bool, counters: &mut CheckCounters) {
                 .args(["--user", "enable", unit])
                 .status();
             if en.is_ok_and(|s| s.success()) {
-                counters.ok(&format!("systemd --user: enabled {unit}"));
+                counters.ok(&format!(
+                    "systemd --user: {} {unit}",
+                    tr("enabled", "включён")
+                ));
             } else {
-                counters.warn(&format!("systemd --user: failed to enable {unit}"));
+                counters.warn(&format!(
+                    "systemd --user: {} {unit}",
+                    tr("failed to enable", "не удалось включить")
+                ));
             }
         } else {
             counters.warn(&format!(
-                "systemd --user: {unit} is '{status}' (enable with: systemctl --user enable {unit})"
+                "systemd --user: {unit} -> '{status}' ({}: systemctl --user enable {unit})",
+                tr("enable with", "включите командой")
             ));
         }
     }
@@ -391,6 +456,7 @@ fn check_systemd_units(fix: bool, counters: &mut CheckCounters) {
 
 pub fn run_check(fix: bool, abi_only: bool) -> i32 {
     let home = inerium_hw::sysfs::home_dir();
+    let cfg_dir = inerium_hw::sysfs::config_dir();
     let mut counters = CheckCounters::default();
 
     println!(
@@ -408,7 +474,7 @@ pub fn run_check(fix: bool, abi_only: bool) -> i32 {
 
     if !abi_only {
         check_shadowing(&home, &mut counters);
-        check_config_bridges(&home, fix, &mut counters);
+        check_config_bridges(&cfg_dir, fix, &mut counters);
         check_systemd_units(fix, &mut counters);
     }
 
@@ -468,6 +534,25 @@ mod tests {
         let shadows = detect_shadowed_items(&["inerium-ctl", "inerium-shell"], &sys, &[loc.as_path()]);
         assert_eq!(shadows.len(), 1);
         assert_eq!(shadows[0].0, "inerium-ctl");
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn test_check_fix_restores_zone1_rules_from_repo() {
+        let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap();
+        let base = std::env::temp_dir().join(format!("inerium-check-z1-{}", std::process::id()));
+        let cfg = base.join("config");
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&cfg).unwrap();
+
+        assert!(!cfg.join("hypr/inerium/rules.lua").exists());
+        super::super::init::configs::sync_zone1(repo_root, &cfg, false).unwrap();
+        assert!(cfg.join("hypr/inerium/rules.lua").is_file());
 
         let _ = fs::remove_dir_all(&base);
     }

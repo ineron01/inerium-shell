@@ -224,6 +224,7 @@ dependencies = [
  "inerium-hw",
  "ort",
  "rayon",
+ "sha2",
 ]
 
 [[package]]

@@ -10,6 +10,7 @@ pub mod dnd;
 pub mod hotspot;
 pub mod hwmon;
 pub mod hypr_ipc_bridge;
+pub mod init;
 pub mod layout;
 pub mod network;
 pub mod osd_watcher;

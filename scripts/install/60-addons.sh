@@ -231,8 +231,6 @@ install_converter_addon() {
         name="$(basename "$desktop")"
         link_item "$desktop" "$HOME/.local/share/kio/servicemenus/$name"
     done
-
-    fetch_silueta_model
 }
 
 install_github_addon() {
@@ -258,8 +256,6 @@ deploy_selected_addons() {
 
     if [[ "$WITH_CONVERTER" -eq 1 ]]; then
         run_live_dryrun_aware_step "Configuring Dolphin Converter addon..." install_converter_addon
-    elif [[ "$FETCH_MODEL" -eq 1 ]]; then
-        fetch_silueta_model
     fi
 
     if [[ "$WITH_MSI_EC" -eq 1 ]]; then
