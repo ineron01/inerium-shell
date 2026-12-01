@@ -195,6 +195,30 @@ jobs:
           SHA="$(awk '{print $1}' "dist/inerium-shell-${VER}-${REL}-x86_64.tar.zst.sha256")"
           echo "tarball_sha256=${SHA}" >> "$GITHUB_OUTPUT"
 
+      - name: Verify PKGBUILDs & built packages with namcap
+        run: |
+          pacman -Syu --noconfirm --needed namcap
+          VER="${{ needs.check-abi.outputs.version }}"
+          REL="${{ needs.check-abi.outputs.next_pkgrel }}"
+          SHA="${{ steps.package.outputs.tarball_sha256 }}"
+          TARBALL_ABS="$(pwd)/dist/inerium-shell-${VER}-${REL}-x86_64.tar.zst"
+
+          namcap packaging/aur/inerium-shell-bin/PKGBUILD || true
+          namcap packaging/aur/inerium-shell/PKGBUILD || true
+
+          useradd -m -s /bin/bash builder || true
+          STAGE="/tmp/namcap-bin-pkg"
+          rm -rf "$STAGE"
+          cp -a packaging/aur/inerium-shell-bin "$STAGE"
+          sed -i "s|^pkgver=.*|pkgver=${VER}|" "${STAGE}/PKGBUILD"
+          sed -i "s|^pkgrel=.*|pkgrel=${REL}|" "${STAGE}/PKGBUILD"
+          sed -i "s|^source=.*|source=(\"file://${TARBALL_ABS}\")|" "${STAGE}/PKGBUILD"
+          sed -i "s|^sha256sums=.*|sha256sums=('${SHA}')|" "${STAGE}/PKGBUILD"
+          chown -R builder:builder "$STAGE"
+          su - builder -c "cd '${STAGE}' && makepkg -d --noconfirm"
+          namcap "${STAGE}/"*.pkg.tar.zst || true
+          rm -rf "$STAGE"
+
       - name: Publish to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
@@ -238,14 +262,17 @@ jobs:
           BIN_SHA="${{ needs.build-and-release.outputs.tarball_sha256 }}"
 
           mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
           printf '%s\n' "$AUR_SSH_PRIVATE_KEY" > ~/.ssh/aur
           chmod 600 ~/.ssh/aur
-          ssh-keyscan -H aur.archlinux.org >> ~/.ssh/known_hosts
+          ssh-keyscan -T 10 -H aur.archlinux.org >> ~/.ssh/known_hosts
+          chmod 644 ~/.ssh/known_hosts
           cat <<'EOF' > ~/.ssh/config
           Host aur.archlinux.org
             IdentityFile ~/.ssh/aur
             User aur
           EOF
+          chmod 600 ~/.ssh/config
 
           git config --global user.name "Inerium CI"
           git config --global user.email "ci@inerium.local"
@@ -260,7 +287,7 @@ jobs:
             local work_dir="/tmp/aur-${pkg_name}"
 
             rm -rf "$work_dir"
-            git clone "ssh://aur@aur.archlinux.org/${pkg_name}.git" "$work_dir"
+            git -c init.defaultBranch=master clone "ssh://aur@aur.archlinux.org/${pkg_name}.git" "$work_dir"
             cp -a "${src_dir}/." "$work_dir/"
 
             sed -i "s/^pkgver=.*/pkgver=${VER}/" "${work_dir}/PKGBUILD"
@@ -271,10 +298,11 @@ jobs:
             su - builder -c "cd '${work_dir}' && makepkg --printsrcinfo > .SRCINFO"
 
             cd "$work_dir"
+            git checkout -B master
             if [[ -n "$(git status --porcelain)" ]]; then
               git add -A
               git commit -m "chore(aur): release ${pkg_name} ${VER}-${REL}"
-              git push origin master
+              git push -u origin master
             else
               echo "No AUR changes for ${pkg_name}."
             fi

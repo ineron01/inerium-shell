@@ -63,54 +63,55 @@ inerium-shell/
 
 ## Installation & Quick Start
 
-### 1. One-Line Bootstrap (Recommended)
+### 1. AUR Packages (Recommended for Arch / CachyOS)
 
-Works identically from a **fresh TTY** or **inside any existing desktop environment** (KDE Plasma, GNOME, etc.):
+Install the prebuilt binary package (or `inerium-shell` to build from source) and initialize user configs:
 
-**Short URL (via GitHub Pages):**
 ```bash
-curl -sL ineron01.github.io/inerium-shell | bash
+paru -S inerium-shell-bin
+inerium init
 ```
 
-**Direct GitHub Raw URL (Recommended):**
+Optional split packages:
+- `inerium-greeter-bin`: Wayland `greetd` login greeter (enable with `sudo inerium greeter enable`)
+- `inerium-camera-bin`: Virtual webcam bridge (Android ADB/Wi-Fi → `/dev/video0`)
+- `inerium-converter-bin`: Fast Dolphin KIO media/document converter
+- `inerium-novpn`: Network-namespace split-tunneling helper
+- `inerium-msi-cooling-bin`: MSI laptop EC cooling and fan curve regulator
+
+> **3-Zone Configuration Ownership & Management:**
+> - **Zone A (System, `/usr/share/inerium-shell/` & `/usr/lib/systemd/user/`):** Package-owned immutable assets, defaults, and user units updated cleanly by `pacman`.
+> - **Zone B (User-owned, `~/.config/`):** Hyprland, Waybar, Kitty, Rofi, Mako, and themes are seeded once via `inerium init` and never overwritten on package upgrades.
+> - **Zone C (Generated):** `theme-tokens.*` and local hardware overlays compiled automatically from your active theme and hardware.
+> - **CLI helpers:** `inerium init` (seed/initialize configs & enable units), `inerium check [--fix]` (audit health, detect shadowing binaries, and repair user units), `sudo inerium greeter enable` (configure `greetd` + `inerium-greeter`).
+
+### 2. Migration from legacy `install.sh` to AUR
+
+1. Remove legacy script-installed binaries and user units (preserves `~/.config/`):
+   ```bash
+   ./install.sh --uninstall
+   ```
+2. Install the AUR packages:
+   ```bash
+   paru -S inerium-shell-bin   # + any optional subpackages you used
+   ```
+3. Verify and repair user services/configs (and re-enable the greeter if used):
+   ```bash
+   inerium check --fix
+   sudo inerium greeter enable   # optional, if using inerium-greeter-bin
+   ```
+
+### 3. Alternative: One-Line TTY Bootstrap
+
+For a fresh Arch/CachyOS TTY or installing from a cloned repository without AUR helpers:
+
 ```bash
 bash -c "$(curl -fsSL https://raw.githubusercontent.com/ineron01/inerium-shell/main/bootstrap.sh)"
 ```
 
-- **Interactive TUI:** Auto-detects hardware (GPU, laptop battery/chassis, existing Display Manager) and offers quick choices.
-- **Fast prebuilt binaries (Default):** Downloads compact release archives (~6 MB) directly from GitHub Releases, skipping heavy Cargo compilation.
-- **Smart Fallback:** Automatically falls back to local source build if dynamic shared libraries mismatch.
-- **Preserves existing DE:** When installed on top of KDE/GNOME, it sets Inerium (`Hyprland (UWSM-Waybar)`) as the default session in `greetd` while keeping KDE Plasma untouched and available to launch.
-
-### 2. Silent / Automated Run (for scripts or SSH)
-
-```bash
-bash -c "$(curl -fsSL https://raw.githubusercontent.com/ineron01/inerium-shell/main/bootstrap.sh)" -- -y
-```
-
-### 3. Source Compilation & Developer Mode
-
-Clones directly into `~/inerium-shell` (visible in your home directory) and compiles via Cargo:
-
-```bash
-bash -c "$(curl -fsSL https://raw.githubusercontent.com/ineron01/inerium-shell/main/bootstrap.sh)" -- --from-source
-```
-
-> **Target Paths & Overrides:**
-> - Standard prebuilt bootstrap installs to `$XDG_DATA_HOME/inerium/shell` (default: `~/.local/share/inerium/shell`, hidden to keep `$HOME` clean).
-> - Source compilation installs to `~/inerium-shell` (visible for easy access to source code).
-> - Configuration files: Deployed as real files into `$XDG_CONFIG_HOME` (`~/.config/{hypr,waybar,kitty,rofi,mako,uwsm,gtk-3.0,gtk-4.0}`) and tracked via manifest (`~/.local/state/inerium/install-manifest`), eliminating fragile directory symlinks. User customizations are preserved on upgrade; pass `--update-configs` to apply updates with automatic `.bak.<timestamp>` backups.
-> - Themes & Palettes: All shipped themes are copied once into `~/.config/inerium/themes/` (plus `template.toml.example`). User deletions and edits are preserved across updates; pass `--restore-assets` to restore missing stock themes.
-> - Binaries: Installed to `~/.local/bin/` (and `/usr/local/bin/inerium-greeter`).
-> - You can override the clone path anytime with `INERIUM_SHELL_DIR=/custom/path`.
-
-### 4. Local Run from Cloned Repo
-
-```bash
-git clone https://github.com/ineron01/inerium-shell.git ~/inerium-shell
-cd ~/inerium-shell
-./install.sh --bin --with-greeter --with-gdrive
-```
+- **Silent / Automated:** append `-- -y`.
+- **Source Build:** append `-- --from-source` (clones to `~/inerium-shell` and builds via Cargo).
+- **Local Repo:** `./install.sh --bin --with-greeter --with-gdrive` (override path with `INERIUM_SHELL_DIR=/custom/path`).
 
 ---
 

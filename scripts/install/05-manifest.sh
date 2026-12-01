@@ -348,6 +348,96 @@ prune_obsolete_and_save_manifest() {
     log "Updated installation manifest: $MANIFEST_FILE"
 }
 
+uninstall_cleanup_legacy_shadows() {
+    # 1. Remove known user-local binaries/symlinks in ~/.local/bin so they never shadow /usr/bin
+    local bin_dir="$HOME/.local/bin"
+    if [[ -d "$bin_dir" ]]; then
+        local bin_name
+        for bin_name in \
+            inerium inerium-ctl inerium-shell inerium-setup inerium-polkit inerium-greeter \
+            inerium-camera inerium-battery inerium-bluetooth inerium-clipboard inerium-clock \
+            inerium-dnd inerium-hotspot inerium-hwmon inerium-layout inerium-network \
+            inerium-osd-watcher inerium-popup inerium-updates inerium-wallpaper inerium-theme \
+            inerium-askpass inerium-browser inerium-toggle-bluetooth inerium-toggle-network \
+            hypr-ipc-bridge hypr-screenshot dolphin-convert phone-webcam phone-webcam-gui \
+            set-wallpaper; do
+            local candidate="${bin_dir}/${bin_name}"
+            if [[ -e "$candidate" || -L "$candidate" ]]; then
+                log "Removing user-local binary/link: $candidate"
+                if [[ "$DRY_RUN" -eq 1 ]]; then
+                    printf '[DRY-RUN] rm -f %s\n' "$candidate"
+                else
+                    rm -f "$candidate"
+                fi
+            fi
+        done
+    fi
+
+    # 2. Disable and remove Inerium user systemd units in ~/.config/systemd/user so they never shadow /usr/lib/systemd/user
+    local user_systemd_dir="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+    if [[ -d "$user_systemd_dir" ]]; then
+        local unit_path unit_name
+        shopt -s nullglob
+        for unit_path in \
+            "$user_systemd_dir"/inerium-*.service \
+            "$user_systemd_dir"/inerium-*.timer \
+            "$user_systemd_dir"/inerium-*.path \
+            "$user_systemd_dir"/hypr-ipc-bridge*.service \
+            "$user_systemd_dir"/gdrive*.service; do
+            unit_name="$(basename "$unit_path")"
+            log "Disabling and removing user systemd unit: $unit_name"
+            if [[ "$DRY_RUN" -eq 1 ]]; then
+                printf '[DRY-RUN] systemctl --user disable --now %s\n' "$unit_name"
+                printf '[DRY-RUN] rm -f %s %s/*.wants/%s\n' "$unit_path" "$user_systemd_dir" "$unit_name"
+            else
+                systemctl --user disable --now "$unit_name" 2>/dev/null || true
+                rm -f "$unit_path" "$user_systemd_dir"/*.wants/"$unit_name" 2>/dev/null || true
+            fi
+        done
+        shopt -u nullglob
+
+        local bridge_dropin="$user_systemd_dir/waybar.service.d/bridge.conf"
+        if [[ -e "$bridge_dropin" || -L "$bridge_dropin" ]]; then
+            log "Removing Waybar bridge drop-in: $bridge_dropin"
+            if [[ "$DRY_RUN" -eq 1 ]]; then
+                printf '[DRY-RUN] rm -f %s\n' "$bridge_dropin"
+            else
+                rm -f "$bridge_dropin"
+                rmdir "$user_systemd_dir/waybar.service.d" 2>/dev/null || true
+            fi
+        fi
+    fi
+
+    # 3. Clean legacy binaries installed into /usr/local/bin by older installer versions
+    local -a legacy_sys_bins=()
+    local sys_bin
+    shopt -s nullglob
+    for sys_bin in \
+        /usr/local/bin/inerium-* \
+        /usr/local/bin/msi-fan-regulator \
+        /usr/local/bin/novpn \
+        /usr/local/bin/novpn-desktop \
+        /usr/local/bin/novpn-exec \
+        /usr/local/bin/novpn-up \
+        /usr/local/bin/novpn-down; do
+        if [[ -e "$sys_bin" || -L "$sys_bin" ]]; then
+            legacy_sys_bins+=("$sys_bin")
+        fi
+    done
+    shopt -u nullglob
+
+    if [[ "${#legacy_sys_bins[@]}" -gt 0 ]]; then
+        for sys_bin in "${legacy_sys_bins[@]}"; do
+            log "Removing legacy system binary: $sys_bin"
+            if [[ "$DRY_RUN" -eq 1 ]]; then
+                printf '[DRY-RUN] sudo rm -f %s\n' "$sys_bin"
+            else
+                sudo rm -f "$sys_bin" 2>/dev/null || true
+            fi
+        done
+    fi
+}
+
 run_uninstall() {
     check_not_root
     init_sudo_keepalive
@@ -363,8 +453,12 @@ run_uninstall() {
 
     if [[ ! -f "$MANIFEST_FILE" ]]; then
         warn "Manifest not found at $MANIFEST_FILE."
-        warn "Performing fallback orphan cleanup..."
+        warn "Performing fallback orphan and shadow cleanup..."
+        uninstall_cleanup_legacy_shadows
         manifest_clean_orphans
+        if [[ "$DRY_RUN" -eq 0 ]]; then
+            systemctl --user daemon-reload 2>/dev/null || true
+        fi
         return 0
     fi
 
@@ -543,7 +637,8 @@ run_uninstall() {
         rm -f "$HOME/.local/bin/set-wallpaper"
     fi
 
-    # 4. Clean orphans
+    # 4. Clean legacy shadows (~/.local/bin, ~/.config/systemd/user, /usr/local/bin) & orphans
+    uninstall_cleanup_legacy_shadows
     manifest_clean_orphans
 
     # 5. Clean state files

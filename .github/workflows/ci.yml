@@ -134,3 +134,32 @@ jobs:
             grep -qE "^ADDON[[:space:]]+github" "$MANIFEST_FILE"
             grep -q "^# REPO " "$MANIFEST_FILE"
           '
+
+  aur-lint:
+    name: AUR PKGBUILD & .SRCINFO Lint
+    runs-on: ubuntu-latest
+    container:
+      image: archlinux:base-devel
+      options: --user root
+    steps:
+      - name: Install namcap
+        run: pacman -Syu --noconfirm --needed git namcap
+      - name: Configure Git safe directory
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Lint PKGBUILDs with namcap & verify .SRCINFO
+        run: |
+          useradd -m -s /bin/bash builder || true
+          for pkg in inerium-shell-bin inerium-shell; do
+            dir="packaging/aur/${pkg}"
+            echo "=== Linting ${dir}/PKGBUILD ==="
+            namcap "${dir}/PKGBUILD"
+            tmp_dir="/tmp/srcinfo-${pkg}"
+            rm -rf "$tmp_dir"
+            cp -a "$dir" "$tmp_dir"
+            chown -R builder:builder "$tmp_dir"
+            su - builder -c "cd '${tmp_dir}' && makepkg --printsrcinfo > .SRCINFO.gen"
+            diff -u "${dir}/.SRCINFO" "${tmp_dir}/.SRCINFO.gen"
+            rm -rf "$tmp_dir"
+          done
