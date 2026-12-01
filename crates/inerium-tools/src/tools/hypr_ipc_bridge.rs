@@ -65,6 +65,9 @@ pub fn translate(cmd: &str) -> Option<String> {
     let s = cmd.trim_matches(|c| c == '\0' || c == '\r' || c == '\n' || c == ' ');
     let s = s.strip_prefix('/').unwrap_or(s);
     let s = s.strip_prefix("dispatch")?;
+    if !s.starts_with(char::is_whitespace) {
+        return None;
+    }
     let rest = s.trim_start();
 
     // 1. Toggle special workspace
@@ -559,5 +562,10 @@ mod tests {
             let out = translate(&cmd).expect("translated");
             assert_eq!(out, format!("dispatch hl.dsp.focus({{ workspace = \"{target}\" }})"));
         }
+    }
+
+    #[test]
+    fn test_translate_requires_whitespace_after_dispatch() {
+        assert_eq!(translate("dispatchworkspace 1"), None);
     }
 }

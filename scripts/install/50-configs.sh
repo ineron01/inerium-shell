@@ -413,7 +413,9 @@ EOF
             fi
             mv -f "${idle_local}.tmp" "$idle_local"
             mkdir -p "$(dirname "$idle_dropin")"
-            printf '[Service]\nExecStart=\nExecStart=/usr/bin/hypridle -c %s\n' "$idle_local" > "${idle_dropin}.tmp"
+            local escaped_idle="${idle_local//%/%%}"
+            escaped_idle="${escaped_idle//\"/\\\"}"
+            printf '[Service]\nExecStart=\nExecStart=/usr/bin/hypridle -c "%s"\n' "$escaped_idle" > "${idle_dropin}.tmp"
             mv -f "${idle_dropin}.tmp" "$idle_dropin"
         fi
     fi

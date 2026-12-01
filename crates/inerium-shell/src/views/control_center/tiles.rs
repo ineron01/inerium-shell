@@ -47,6 +47,7 @@ pub fn handle_tiles_msg(
                 }
                 let actual_wifi = hw::is_wifi_enabled();
                 let sub = get_wifi_sub(actual_wifi);
+                super::update_cached_wifi(actual_wifi, sub.clone());
                 WIFI_TOGGLE_IN_FLIGHT.store(false, Ordering::Release);
                 s.input(ControlCenterMsg::WifiToggled(actual_wifi, sub));
             });

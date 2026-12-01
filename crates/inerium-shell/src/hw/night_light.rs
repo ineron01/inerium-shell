@@ -164,8 +164,9 @@ pub fn active_temperature(cfg: &NightLightConfig) -> u32 {
 }
 
 fn is_hyprsunset_running() -> bool {
+    let uid = inerium_tools::sys::posix::posix_getuid().to_string();
     Command::new("pgrep")
-        .args(["-x", "hyprsunset"])
+        .args(["-u", &uid, "-x", "hyprsunset"])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()

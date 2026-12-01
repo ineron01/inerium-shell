@@ -49,6 +49,14 @@ pub(super) fn update_cached_bt(is_bt: bool) {
     }
 }
 
+pub(super) fn update_cached_wifi(is_wifi: bool, wifi_sub: String) {
+    let mut g = LAST_CLI_STATE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(ref mut snap) = *g {
+        snap.is_wifi = is_wifi;
+        snap.wifi_sub = wifi_sub;
+    }
+}
+
 pub(super) fn update_cached_dnd(is_dnd: bool) {
     let mut g = LAST_CLI_STATE.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(ref mut snap) = *g {

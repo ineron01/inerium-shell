@@ -47,7 +47,7 @@ fn keymap_to_code(km: &str) -> String {
 }
 
 fn parse_active_layout_event(ev: &str) -> String {
-    let layout_name = ev.rsplit(',').next().unwrap_or(ev);
+    let layout_name = ev.split_once(',').map(|(_, l)| l).unwrap_or(ev);
     keymap_to_code(layout_name)
 }
 
@@ -255,5 +255,10 @@ mod tests {
         assert_eq!(parse_active_layout_event("corne-ru,Russian"), "RU");
         assert_eq!(parse_active_layout_event("kbd,Russian (legacy)"), "RU");
         assert_eq!(parse_active_layout_event("kbd,Ukrainian"), "UA");
+        assert_eq!(
+            parse_active_layout_event("at-translated-set-2-keyboard,English (US, intl., with dead keys)"),
+            "EN"
+        );
+        assert_eq!(parse_active_layout_event("kbd,Russian (phonetic, Winkeys)"), "RU");
     }
 }

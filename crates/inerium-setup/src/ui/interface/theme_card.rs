@@ -244,19 +244,17 @@ pub fn build_theme_card(status_cb: &StatusCallback, lang: Lang) -> Box {
             let final_path = if user_path.exists() {
                 user_path
             } else {
-                let extra_path = home.join(format!(".local/share/inerium/themes/extra/{id}.toml"));
-                let sys_path = std::path::PathBuf::from(format!("/usr/share/inerium/themes/{id}.toml"));
-                if extra_path.exists() {
+                let src = inerium_theme::loader::get_available_theme_roots()
+                    .into_iter()
+                    .rev()
+                    .chain(inerium_theme::loader::get_extra_theme_roots().into_iter().rev())
+                    .map(|root| root.join(format!("{id}.toml")))
+                    .find(|p| p.exists());
+                if let Some(src_path) = src {
                     let _ = std::fs::create_dir_all(home.join(".config/inerium/themes"));
-                    let _ = std::fs::copy(&extra_path, &user_path);
-                    user_path
-                } else if sys_path.exists() {
-                    let _ = std::fs::create_dir_all(home.join(".config/inerium/themes"));
-                    let _ = std::fs::copy(&sys_path, &user_path);
-                    user_path
-                } else {
-                    user_path
+                    let _ = std::fs::copy(&src_path, &user_path);
                 }
+                user_path
             };
 
             if !final_path.exists() {

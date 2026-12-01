@@ -70,6 +70,7 @@ pub struct AppearanceModel {
     pub dirty_monitors: Cell<bool>,
     pub dirty_wallpapers: Cell<bool>,
     pub dirty_custom_bg: Cell<bool>,
+    pub dirty_day_temp: Cell<bool>,
     pub syncing_bg: Rc<Cell<bool>>,
     // Night Light & Display Temperature
     pub day_temp: u32,
@@ -550,6 +551,7 @@ impl SimpleComponent for AppearanceModel {
             dirty_monitors: Cell::new(false),
             dirty_wallpapers: Cell::new(true),
             dirty_custom_bg: Cell::new(false),
+            dirty_day_temp: Cell::new(false),
             syncing_bg: Rc::new(Cell::new(false)),
             day_temp: nl_cfg.day_temperature,
             night_light_enabled: nl_cfg.enabled,
@@ -647,7 +649,7 @@ impl SimpleComponent for AppearanceModel {
     }
 
     fn post_view() {
-        if (day_temp_scale.value() as u32) != self.day_temp {
+        if self.dirty_day_temp.replace(false) && (day_temp_scale.value() as u32) != self.day_temp {
             day_temp_scale.set_value(self.day_temp as f64);
         }
         if !nl_start_entry.has_focus() {
@@ -688,6 +690,10 @@ impl SimpleComponent for AppearanceModel {
                 if APPLY_THEME_IN_FLIGHT.swap(true, Ordering::AcqRel) {
                     return;
                 }
+                if let Some(src) = self.nl_day_debounce.take() {
+                    src.remove();
+                }
+                self.pending_day_temp = None;
                 let id_clone = id.clone();
                 let sender_clone = sender.clone();
                 std::thread::spawn(move || {
@@ -699,6 +705,11 @@ impl SimpleComponent for AppearanceModel {
             AppearanceMsg::RefreshThemes => {
                 self.themes = query_themes();
                 self.dirty_themes.set(true);
+                self.dirty_day_temp.set(true);
+                if let Some(src) = self.nl_day_debounce.take() {
+                    src.remove();
+                }
+                self.pending_day_temp = None;
                 let cfg = hw::night_light::load_config();
                 self.day_temp = cfg.day_temperature;
             }

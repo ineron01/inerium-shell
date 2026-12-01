@@ -230,6 +230,7 @@ pub fn run_gui() {
         if let Some(display) = gdk4::Display::default() {
             let vars = if let Some(home) = std::env::var_os("HOME")
                 && let Ok(v) = std::fs::read_to_string(std::path::PathBuf::from(home).join(".config/inerium/theme-vars.css"))
+                && !v.trim().is_empty()
             {
                 v
             } else if inerium_theme::is_dark_theme() {

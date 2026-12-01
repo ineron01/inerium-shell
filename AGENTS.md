@@ -8,14 +8,14 @@ Guidelines and architectural principles for working on the Inerium Shell desktop
 
 ### Architecture & Layout
 - Entry point: `config/hypr/hyprland.lua`
-- Core Modules: `config/variables.lua`, `config/autostart.lua`, `config/input.lua`, `config/keybinds.lua`, `config/monitors.lua`, `config/workspaces.lua`, `config/windowrules.lua`, `config/decorations.lua`, `config/animations.lua`, `config/misc.lua`
+- Core Modules: `config/variables.lua`, `config/environment.lua`, `config/autostart.lua`, `config/input.lua`, `config/keybinds.lua`, `config/monitors.lua`, `config/workspaces.lua`, `config/windowrules.lua`, `config/decorations.lua`, `config/animations.lua`, `config/misc.lua`
 - Theme: `config/colors.lua` (Inerium Dragon palette)
 
 ### Architecture & Design Principles
 1. **Public Repo Anonymization (Universal Defaults):**
    - Files in `inerium-shell` MUST remain completely hardware-agnostic and anonymized.
    - `monitors.lua` uses universal wildcard output: `hl.monitor({ output = "", mode = "preferred", position = "auto", scale = 1.0 })`.
-   - `workspaces.lua` defines generic persistent workspaces 1..10.
+   - `workspaces.lua` defines generic persistent workspaces (3 by default; reads `workspaces_count`, clamped to `1..10`).
    - Host-specific monitor models, refresh rates (e.g. `eDP-2` 144Hz), offsets, and multi-monitor layouts belong strictly in the local workstation config (`~/.config/hypr/config/`), never committed into the universal public repository.
 
 2. **Formatting & Line Layout Standards:**
