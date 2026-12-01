@@ -7,6 +7,7 @@ pub mod cli;
 pub mod clipboard;
 pub mod clock;
 pub mod dnd;
+pub mod greeter;
 pub mod hotspot;
 pub mod hwmon;
 pub mod hypr_ipc_bridge;

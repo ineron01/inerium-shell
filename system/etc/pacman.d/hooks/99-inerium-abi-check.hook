@@ -10,4 +10,4 @@ Target = gst-plugins-base-libs
 [Action]
 Description = Checking Inerium binaries for ABI compatibility...
 When = PostTransaction
-Exec = /usr/local/bin/inerium-abi-check
+Exec = /usr/bin/inerium-abi-check

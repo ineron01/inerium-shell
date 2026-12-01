@@ -677,7 +677,15 @@ pub fn apply_theme(theme: &ThemeConfig) {
         PathBuf::from("/var/tmp/inerium/greeter-theme.css"),
     ];
     for t in &greeter_targets {
-        let _ = atomic_write_nofollow(t, &greeter_css, 0o644);
+        if let Err(e) = atomic_write_nofollow(t, &greeter_css, 0o644)
+            && e.kind() == std::io::ErrorKind::PermissionDenied
+        {
+            eprintln!(
+                "[inerium-theme] warning: cannot write {} ({}). If using inerium-greeter, ensure your user is in group 'greeter' (run: sudo inerium greeter enable).",
+                t.display(),
+                e
+            );
+        }
     }
 
     // 11. Custom User & App Hooks (~/.config/inerium/hooks.d/*)

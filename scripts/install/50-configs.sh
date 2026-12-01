@@ -30,9 +30,9 @@ deploy_user_scripts_and_menus() {
         done
     fi
 
-    install_root_if_changed 755 "$REPO_DIR/system/usr/local/bin/inerium-desktop-indexer" /usr/local/bin/inerium-desktop-indexer
-    if [[ -f "$REPO_DIR/system/usr/local/bin/inerium-abi-check" ]]; then
-        install_root_if_changed 755 "$REPO_DIR/system/usr/local/bin/inerium-abi-check" /usr/local/bin/inerium-abi-check
+    install_root_if_changed 755 "$REPO_DIR/system/usr/bin/inerium-desktop-indexer" /usr/bin/inerium-desktop-indexer
+    if [[ -f "$REPO_DIR/system/usr/bin/inerium-abi-check" ]]; then
+        install_root_if_changed 755 "$REPO_DIR/system/usr/bin/inerium-abi-check" /usr/bin/inerium-abi-check
     fi
     if [[ -f "$REPO_DIR/system/etc/pacman.d/hooks/99-inerium-abi-check.hook" ]]; then
         install_root_if_changed 644 "$REPO_DIR/system/etc/pacman.d/hooks/99-inerium-abi-check.hook" /etc/pacman.d/hooks/99-inerium-abi-check.hook
@@ -104,24 +104,24 @@ configure_greeter() {
         log "Configuring greetd + inerium-greeter..."
         if [[ "$INSTALL_MODE" == "bin" ]]; then
             if [[ -f "${RELEASE_DIST_DIR:-}/inerium-greeter" ]]; then
-                install_root_if_changed 755 "$RELEASE_DIST_DIR/inerium-greeter" /usr/local/bin/inerium-greeter
-                manifest_record_system_file "/usr/local/bin/inerium-greeter"
+                install_root_if_changed 755 "$RELEASE_DIST_DIR/inerium-greeter" /usr/bin/inerium-greeter
+                manifest_record_system_file "/usr/bin/inerium-greeter"
             elif [[ "$DRY_RUN" -eq 1 ]]; then
-                printf '[DRY-RUN] sudo install -m 755 <release>/inerium-greeter -> /usr/local/bin/inerium-greeter\n'
+                printf '[DRY-RUN] sudo install -m 755 <release>/inerium-greeter -> /usr/bin/inerium-greeter\n'
             fi
         else
             if [[ "$SKIP_BUILD" -eq 0 ]]; then
                 if [[ "$DRY_RUN" -eq 1 ]]; then
                     printf '[DRY-RUN] cargo build --release -p inerium-greeter\n'
-                    printf '[DRY-RUN] install -m 755 target/release/inerium-greeter -> /usr/local/bin/inerium-greeter\n'
+                    printf '[DRY-RUN] install -m 755 target/release/inerium-greeter -> /usr/bin/inerium-greeter\n'
                 else
                     run_live_step "Building inerium-greeter..." cargo build --release -p inerium-greeter --manifest-path "$REPO_DIR/Cargo.toml"
-                    install_root_if_changed 755 "$REPO_DIR/target/release/inerium-greeter" /usr/local/bin/inerium-greeter
-                    manifest_record_system_file "/usr/local/bin/inerium-greeter"
+                    install_root_if_changed 755 "$REPO_DIR/target/release/inerium-greeter" /usr/bin/inerium-greeter
+                    manifest_record_system_file "/usr/bin/inerium-greeter"
                 fi
             elif [[ -f "$REPO_DIR/target/release/inerium-greeter" ]]; then
-                install_root_if_changed 755 "$REPO_DIR/target/release/inerium-greeter" /usr/local/bin/inerium-greeter
-                manifest_record_system_file "/usr/local/bin/inerium-greeter"
+                install_root_if_changed 755 "$REPO_DIR/target/release/inerium-greeter" /usr/bin/inerium-greeter
+                manifest_record_system_file "/usr/bin/inerium-greeter"
             fi
         fi
         if [[ "$SKIP_PKGS" -eq 0 ]]; then
@@ -131,10 +131,18 @@ configure_greeter() {
                 run_step "Installing greetd & cage..." install_pkgs greetd cage
             fi
         fi
+        if [[ -f "$REPO_DIR/system/usr/lib/tmpfiles.d/inerium-greeter.conf" ]]; then
+            install_root_if_changed 644 "$REPO_DIR/system/usr/lib/tmpfiles.d/inerium-greeter.conf" /usr/lib/tmpfiles.d/inerium-greeter.conf
+        fi
         if [[ "$DRY_RUN" -eq 1 ]]; then
-            printf '[DRY-RUN] install -d -m 1777 /var/cache/inerium\n'
+            printf '[DRY-RUN] systemd-tmpfiles --create /usr/lib/tmpfiles.d/inerium-greeter.conf (2775 root:greeter /var/cache/inerium)\n'
         else
-            run "sudo install -d -m 1777 /var/cache/inerium"
+            if [[ -f /usr/lib/tmpfiles.d/inerium-greeter.conf ]] && command -v systemd-tmpfiles >/dev/null 2>&1; then
+                run "sudo systemd-tmpfiles --create /usr/lib/tmpfiles.d/inerium-greeter.conf || sudo install -d -m 2775 -o root -g greeter /var/cache/inerium"
+            else
+                run "sudo install -d -m 2775 -o root -g greeter /var/cache/inerium"
+            fi
+            run "sudo usermod -aG greeter '$USER' 2>/dev/null || true"
         fi
         if [[ -f /etc/greetd/config.toml ]] && ! cmp -s "$REPO_DIR/system/etc/greetd/config.toml" /etc/greetd/config.toml 2>/dev/null; then
             log "Backing up existing /etc/greetd/config.toml -> /etc/greetd/config.toml.bak.${BACKUP_STAMP}"
@@ -168,14 +176,14 @@ configure_greeter() {
         run "sudo chown -R greeter:greeter /var/lib/inerium-greeter 2>/dev/null || true"
         run "sudo chmod 0755 /var/lib/inerium-greeter"
         manifest_record_addon "greeter"
-        if [[ -x /usr/local/bin/inerium-greeter || "$DRY_RUN" -eq 1 ]]; then
+        if [[ -x /usr/bin/inerium-greeter || "$DRY_RUN" -eq 1 ]]; then
             if ! systemctl is-enabled --quiet greetd.service 2>/dev/null; then
                 log "Enabling greetd.service..."
                 run "sudo systemctl enable --force greetd.service"
             fi
             manifest_record_system_unit "greetd.service"
         else
-            warn "inerium-greeter executable not found in /usr/local/bin; skipping greetd autostart enable."
+            warn "inerium-greeter executable not found in /usr/bin; skipping greetd autostart enable."
         fi
     fi
 }

@@ -26,7 +26,7 @@ case "${1:-}" in
             echo -n "Isolated Network (novpn / Direct Internet): "
         fi
         if ip netns list | grep -qw "novpn"; then
-            sudo /usr/local/bin/novpn-exec curl -s --max-time 3 https://ifconfig.me 2>/dev/null || { if is_ru; then echo "нет связи в novpn"; else echo "no connection in novpn"; fi; }
+            sudo /usr/bin/novpn-exec curl -s --max-time 3 https://ifconfig.me 2>/dev/null || { if is_ru; then echo "нет связи в novpn"; else echo "no connection in novpn"; fi; }
         else
             if is_ru; then echo "служба novpn остановлена"; else echo "novpn service stopped"; fi
         fi
@@ -39,7 +39,7 @@ case "${1:-}" in
             echo "Refreshing novpn routes for active physical interface..."
         fi
         sudo rm -f /run/novpn.manual-stop
-        sudo /usr/local/bin/novpn-up
+        sudo /usr/bin/novpn-up
         ;;
     "stop"|"off")
         if is_ru; then
@@ -61,7 +61,7 @@ case "${1:-}" in
         ;;
     "make-desktop"|"desktop"|"profile"|"make-profile")
         shift
-        desktop_helper="/usr/local/bin/novpn-desktop"
+        desktop_helper="/usr/bin/novpn-desktop"
         if [[ ! -x "$desktop_helper" ]]; then
             desktop_helper="$(dirname "$0")/novpn-desktop"
         fi
@@ -88,7 +88,7 @@ case "${1:-}" in
             fi
             exit 1
         fi
-        (nohup sudo /usr/local/bin/novpn-exec "$@" </dev/null >/dev/null 2>&1 &) 2>/dev/null
+        (nohup sudo /usr/bin/novpn-exec "$@" </dev/null >/dev/null 2>&1 &) 2>/dev/null
         exit 0
         ;;
     "help"|"-h"|"--help"|"")
@@ -124,6 +124,6 @@ case "${1:-}" in
         fi
         ;;
     *)
-        exec sudo /usr/local/bin/novpn-exec "$@"
+        exec sudo /usr/bin/novpn-exec "$@"
         ;;
 esac

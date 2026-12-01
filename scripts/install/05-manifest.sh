@@ -200,9 +200,9 @@ disable_greetd_safely() {
 
     # Remove inerium-greeter configs and binaries
     if [[ "$DRY_RUN" -eq 1 ]]; then
-        printf '[DRY-RUN] sudo rm -f /etc/greetd/inerium-greeter.json /usr/local/bin/inerium-greeter\n'
+        printf '[DRY-RUN] sudo rm -f /etc/greetd/inerium-greeter.json /usr/bin/inerium-greeter\n'
     else
-        sudo rm -f /etc/greetd/inerium-greeter.json /usr/local/bin/inerium-greeter 2>/dev/null || true
+        sudo rm -f /etc/greetd/inerium-greeter.json /usr/bin/inerium-greeter 2>/dev/null || true
     fi
 }
 
@@ -579,7 +579,7 @@ run_uninstall() {
     echo "  [EN] What was removed:"
     echo "       - Inerium binaries (~/.local/bin/inerium*), multicall symlinks, and desktop entries"
     echo "       - Inerium systemd background services and bridge drop-ins"
-    echo "       - Greeter daemon (/usr/local/bin/inerium-greeter) and greetd autostart disabled"
+    echo "       - Greeter daemon (/usr/bin/inerium-greeter) and greetd autostart disabled"
     echo "  [EN] Preserved:"
     echo "       - All desktop configurations in ~/.config/ (hypr, waybar, kitty, rofi, mako)"
     echo "         Your Hyprland desktop session remains completely usable."
@@ -590,7 +590,7 @@ run_uninstall() {
     echo "  [RU] Что удалено:"
     echo "       - Бинарники Inerium (~/.local/bin/inerium*), симлинки утилит и .desktop файлы"
     echo "       - Фоновые службы Inerium systemd и дроп-ины мостов"
-    echo "       - Демон экрана входа (/usr/local/bin/inerium-greeter), автозапуск greetd отключён"
+    echo "       - Демон экрана входа (/usr/bin/inerium-greeter), автозапуск greetd отключён"
     echo "  [RU] Сохранено:"
     echo "       - Все конфигурационные файлы в ~/.config/ (hypr, waybar, kitty, rofi, mako)"
     echo "         Ваша сессия Hyprland остаётся полностью функциональной."

@@ -124,7 +124,7 @@ check_installed_binaries_abi() {
             fi
         fi
     done
-    for sbin in /usr/local/bin/inerium-greeter /usr/local/bin/msi-fan-regulator; do
+    for sbin in /usr/bin/inerium-greeter /usr/bin/msi-fan-regulator; do
         if [[ -x "$sbin" ]]; then
             local missing
             missing="$(ldd -r "$sbin" 2>/dev/null | grep -E "not found|undefined symbol" || true)"
@@ -160,7 +160,7 @@ deliver_binaries() {
             fi
         done
         [[ -e "$HOME/.local/bin/set-wallpaper" || -L "$HOME/.local/bin/set-wallpaper" ]] && manifest_record_symlink "$HOME/.local/bin/set-wallpaper" "inerium-wallpaper"
-        [[ -e "/usr/local/bin/inerium-greeter" ]] && manifest_record_system_file "/usr/local/bin/inerium-greeter"
+        [[ -e "/usr/bin/inerium-greeter" ]] && manifest_record_system_file "/usr/bin/inerium-greeter"
         return 0
     fi
 

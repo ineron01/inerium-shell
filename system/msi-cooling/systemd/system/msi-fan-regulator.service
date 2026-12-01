@@ -7,7 +7,7 @@ StartLimitIntervalSec=0
 Type=simple
 ExecStartPre=/usr/bin/modprobe msi-ec
 ExecStartPre=/usr/bin/modprobe ec_sys write_support=1
-ExecStart=/usr/local/bin/msi-fan-regulator
+ExecStart=/usr/bin/msi-fan-regulator
 Restart=always
 RestartSec=2
 TimeoutStopSec=5

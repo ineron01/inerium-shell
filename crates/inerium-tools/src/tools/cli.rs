@@ -19,7 +19,7 @@ fn is_system_package_install() -> bool {
         .is_some_and(|p| p.starts_with("/usr/bin"))
 }
 
-fn find_repo_dir() -> Option<PathBuf> {
+pub(super) fn find_repo_dir() -> Option<PathBuf> {
     for var in ["INERIUM_SHELL_DIR", "INERIUM_DESKTOP_DIR"] {
         if let Ok(val) = env::var(var) {
             let p = PathBuf::from(val);
@@ -554,8 +554,8 @@ fn print_help() {
     println!(
         "{}",
         tr(
-            "Usage: inerium <command> [options...]\n\nCommands:\n  init [FLAGS]    Initialize user configs, assets, hardware overlays, and units\n  update, up      Update Inerium Shell (pacman/AUR or local repo) + check\n  setup, config   Open configuration GUI (inerium-setup)\n  theme [ARGS]    Manage desktop themes (delegates to inerium-theme)\n  distro [ID]     View or select distro icon on the Waybar panel\n  check [--fix]   Diagnose ABI, shadowing, config bridges, and user units\n  abi             Check binary ABI compatibility only\n  status          Current system status and active modules\n  help, -h        Show this help message",
-            "Использование: inerium <команда> [параметры...]\n\nКоманды:\n  init [FLAGS]    Инициализировать конфиги, ассеты, оверлеи железа и юниты\n  update, up      Обновить Inerium Shell (pacman/AUR или локальный репо) + check\n  setup, config   Открыть графический интерфейс настроек (inerium-setup)\n  theme [ARGS]    Управление темами оформления (делегируется в inerium-theme)\n  distro [ID]     Выбор иконки дистрибутива на панели Waybar\n  check [--fix]   Диагностика ABI, теней, мостов конфигов и user-юнитов\n  abi             Проверка только ABI-совместимости бинарников\n  status          Текущее состояние системы и активных модулей\n  help, -h        Показать эту справку"
+            "Usage: inerium <command> [options...]\n\nCommands:\n  init [FLAGS]    Initialize user configs, assets, hardware overlays, and units\n  greeter <CMD>   Configure or inspect inerium-greeter (enable|status)\n  update, up      Update Inerium Shell (pacman/AUR or local repo) + check\n  setup, config   Open configuration GUI (inerium-setup)\n  theme [ARGS]    Manage desktop themes (delegates to inerium-theme)\n  distro [ID]     View or select distro icon on the Waybar panel\n  check [--fix]   Diagnose ABI, shadowing, config bridges, and user units\n  abi             Check binary ABI compatibility only\n  status          Current system status and active modules\n  help, -h        Show this help message",
+            "Использование: inerium <команда> [параметры...]\n\nКоманды:\n  init [FLAGS]    Инициализировать конфиги, ассеты, оверлеи железа и юниты\n  greeter <CMD>   Настройка и статус inerium-greeter (enable|status)\n  update, up      Обновить Inerium Shell (pacman/AUR или локальный репо) + check\n  setup, config   Открыть графический интерфейс настроек (inerium-setup)\n  theme [ARGS]    Управление темами оформления (делегируется в inerium-theme)\n  distro [ID]     Выбор иконки дистрибутива на панели Waybar\n  check [--fix]   Диагностика ABI, теней, мостов конфигов и user-юнитов\n  abi             Проверка только ABI-совместимости бинарников\n  status          Текущее состояние системы и активных модулей\n  help, -h        Показать эту справку"
         )
     );
 }
@@ -567,6 +567,7 @@ pub fn run(args: &[String]) {
     match sub {
         "" | "help" | "-h" | "--help" => print_help(),
         "init" => super::init::run_init(rest),
+        "greeter" => super::greeter::run(rest),
         "setup" | "config" => {
             let err = Command::new("inerium-setup").args(rest).exec();
             eprintln!("[inerium] Failed to exec inerium-setup: {err}");
