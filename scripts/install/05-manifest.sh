@@ -302,11 +302,9 @@ prune_obsolete_and_save_manifest() {
                         fi
                         ;;
                     CONFIG)
-                        if [[ -f "$target" && ! -L "$target" ]]; then
-                            local bak="${target}.bak.${BACKUP_STAMP}"
-                            log "Backing up obsolete installed config: $target -> $bak"
-                            mv -f "$target" "$bak" 2>/dev/null || rm -f "$target"
-                        fi
+                        # Desktop configs are now managed by 'inerium init' (not tracked in NEW_MANIFEST_FILE).
+                        # Never move or delete existing user configs during v0.2.x -> v0.3.x manifest migration.
+                        continue
                         ;;
                     SYS_FILE)
                         case "$target" in
