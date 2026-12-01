@@ -34,6 +34,9 @@ deploy_user_scripts_and_menus() {
     if [[ -f "$REPO_DIR/system/usr/bin/inerium-abi-check" ]]; then
         install_root_if_changed 755 "$REPO_DIR/system/usr/bin/inerium-abi-check" /usr/bin/inerium-abi-check
     fi
+    if [[ "${DRY_RUN:-0}" -eq 0 ]]; then
+        sudo rm -f /usr/local/bin/inerium-desktop-indexer /usr/local/bin/inerium-abi-check 2>/dev/null || true
+    fi
     if [[ -f "$REPO_DIR/system/etc/pacman.d/hooks/99-inerium-abi-check.hook" ]]; then
         install_root_if_changed 644 "$REPO_DIR/system/etc/pacman.d/hooks/99-inerium-abi-check.hook" /etc/pacman.d/hooks/99-inerium-abi-check.hook
     fi
@@ -124,6 +127,9 @@ configure_greeter() {
                 manifest_record_system_file "/usr/bin/inerium-greeter"
             fi
         fi
+        if [[ "$DRY_RUN" -eq 0 ]]; then
+            sudo rm -f /usr/local/bin/inerium-greeter 2>/dev/null || true
+        fi
         if [[ "$SKIP_PKGS" -eq 0 ]]; then
             if [[ "$DRY_RUN" -eq 1 ]]; then
                 printf '[DRY-RUN] install_pkgs greetd cage\n'
@@ -143,6 +149,7 @@ configure_greeter() {
                 run "sudo install -d -m 2775 -o root -g greeter /var/cache/inerium"
             fi
             run "sudo usermod -aG greeter '$USER' 2>/dev/null || true"
+            sudo rm -rf /var/tmp/inerium 2>/dev/null || true
         fi
         if [[ -f /etc/greetd/config.toml ]] && ! cmp -s "$REPO_DIR/system/etc/greetd/config.toml" /etc/greetd/config.toml 2>/dev/null; then
             log "Backing up existing /etc/greetd/config.toml -> /etc/greetd/config.toml.bak.${BACKUP_STAMP}"

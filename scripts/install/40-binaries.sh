@@ -24,22 +24,52 @@ install_from_binaries() {
     dl_tmp="$(mktemp -d)"
     trap 'rm -rf "${dl_tmp:-}"; trap - RETURN' RETURN
 
-    log "Fetching release archive ${base_url}/${BIN_ARCHIVE}..."
-    if ! download_file "${base_url}/${BIN_ARCHIVE}" "${dl_tmp}/${BIN_ARCHIVE}" 300; then
-        warn "Failed to download ${base_url}/${BIN_ARCHIVE}"
-        return 1
-    fi
-    log "Fetching checksum ${base_url}/${BIN_SHA}..."
-    if ! download_file "${base_url}/${BIN_SHA}" "${dl_tmp}/${BIN_SHA}" 60; then
-        warn "Failed to download ${base_url}/${BIN_SHA}"
-        return 1
-    fi
-    if ! (cd "$dl_tmp" && sha256sum -c "$BIN_SHA" >/dev/null 2>&1); then
-        warn "SHA256 verification failed for ${BIN_ARCHIVE}"
-        return 1
+    local zst_url="" zst_name="" zst_sha_url="" zst_sha_name=""
+    if [[ "$base_url" == *"github.com/ineron01/inerium-shell/releases/latest/download"* ]] && command -v zstd >/dev/null 2>&1; then
+        local rel_json=""
+        rel_json="$(curl -fsSL --max-time 15 "https://api.github.com/repos/ineron01/inerium-shell/releases/latest" 2>/dev/null || true)"
+        zst_url="$(printf '%s\n' "$rel_json" | grep -oE 'https://[^"]+inerium-shell-[^"]+x86_64\.tar\.zst' | head -n1 || true)"
+        if [[ -n "$zst_url" ]]; then
+            zst_name="$(basename "$zst_url")"
+            zst_sha_url="${zst_url}.sha256"
+            zst_sha_name="${zst_name}.sha256"
+        fi
     fi
 
-    tar -xzf "${dl_tmp}/${BIN_ARCHIVE}" -C "$RELEASE_DIST_DIR" || return 1
+    if [[ -n "$zst_url" ]]; then
+        log "Fetching release archive ${zst_url}..."
+        if ! download_file "$zst_url" "${dl_tmp}/${zst_name}" 300; then
+            warn "Failed to download ${zst_url}"
+            return 1
+        fi
+        log "Fetching checksum ${zst_sha_url}..."
+        if ! download_file "$zst_sha_url" "${dl_tmp}/${zst_sha_name}" 60; then
+            warn "Failed to download ${zst_sha_url}"
+            return 1
+        fi
+        if ! (cd "$dl_tmp" && sha256sum -c "$zst_sha_name" >/dev/null 2>&1); then
+            warn "SHA256 verification failed for ${zst_name}"
+            return 1
+        fi
+        tar --zstd -xf "${dl_tmp}/${zst_name}" -C "$RELEASE_DIST_DIR" --strip-components=2 --wildcards 'inerium-shell-*/bin/*' || return 1
+    else
+        log "Fetching release archive ${base_url}/${BIN_ARCHIVE}..."
+        if ! download_file "${base_url}/${BIN_ARCHIVE}" "${dl_tmp}/${BIN_ARCHIVE}" 300; then
+            warn "Failed to download ${base_url}/${BIN_ARCHIVE}"
+            return 1
+        fi
+        log "Fetching checksum ${base_url}/${BIN_SHA}..."
+        if ! download_file "${base_url}/${BIN_SHA}" "${dl_tmp}/${BIN_SHA}" 60; then
+            warn "Failed to download ${base_url}/${BIN_SHA}"
+            return 1
+        fi
+        if ! (cd "$dl_tmp" && sha256sum -c "$BIN_SHA" >/dev/null 2>&1); then
+            warn "SHA256 verification failed for ${BIN_ARCHIVE}"
+            return 1
+        fi
+
+        tar -xzf "${dl_tmp}/${BIN_ARCHIVE}" -C "$RELEASE_DIST_DIR" || return 1
+    fi
 
     # Smoke-test shared library dependencies via ldd for core binaries and active optional modules
     local -a test_bins=("${user_bins[@]}")

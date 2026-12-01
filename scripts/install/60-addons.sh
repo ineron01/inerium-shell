@@ -155,6 +155,9 @@ install_novpn_addon() {
         for script in "$novpn_sys/bin"/novpn*; do
             [[ -f "$script" ]] && { install_root_if_changed 755 "$script" "/usr/bin/$(basename "$script")" || return 1; }
         done
+        if [[ "$DRY_RUN" -eq 0 ]]; then
+            sudo rm -f /usr/local/bin/novpn /usr/local/bin/novpn-desktop /usr/local/bin/novpn-exec /usr/local/bin/novpn-up /usr/local/bin/novpn-down 2>/dev/null || true
+        fi
         install_root_if_changed 644 "$novpn_sys/systemd/novpn.service" /etc/systemd/system/novpn.service || return 1
         if [[ -f "$novpn_sys/sudoers.d/inerium-novpn.template" ]]; then
             install_sudoers_template "$novpn_sys/sudoers.d/inerium-novpn.template" /etc/sudoers.d/inerium-novpn || return 1
