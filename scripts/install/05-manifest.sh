@@ -295,15 +295,9 @@ prune_obsolete_and_save_manifest() {
                             rm -f "$target"
                         fi
                         ;;
-                    RENDER)
-                        if [[ -f "$target" && ! -L "$target" ]]; then
-                            log "Pruning obsolete rendered config: $target"
-                            rm -f "$target"
-                        fi
-                        ;;
-                    CONFIG)
-                        # Desktop configs are now managed by 'inerium init' (not tracked in NEW_MANIFEST_FILE).
-                        # Never move or delete existing user configs during v0.2.x -> v0.3.x manifest migration.
+                    RENDER|CONFIG)
+                        # Rendered templates and desktop configs are now managed by 'inerium init'
+                        # (not tracked in NEW_MANIFEST_FILE). Never move or delete them during migration.
                         continue
                         ;;
                     SYS_FILE)
