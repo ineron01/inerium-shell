@@ -217,6 +217,8 @@ jobs:
           chown -R builder:builder "$STAGE"
           su - builder -c "cd '${STAGE}' && makepkg -d --noconfirm"
           namcap "${STAGE}/"*.pkg.tar.zst || true
+          mkdir -p dist/pkg
+          cp -f "${STAGE}/"*.pkg.tar.zst dist/pkg/
           rm -rf "$STAGE"
 
       - name: Publish to GitHub Release
@@ -228,6 +230,60 @@ jobs:
           files: |
             dist/*.tar.zst
             dist/*.tar.zst.sha256
+
+      - name: Publish pacman repository to GitHub Pages (gh-pages)
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VER="${{ needs.check-abi.outputs.version }}"
+          REL="${{ needs.check-abi.outputs.next_pkgrel }}"
+          PAGES_DIR="/tmp/gh-pages-repo"
+          REMOTE_URL="https://x-access-token:${GITHUB_TOKEN}@github.com/${{ github.repository }}.git"
+
+          rm -rf "$PAGES_DIR"
+          if git ls-remote --exit-code --heads "$REMOTE_URL" gh-pages >/dev/null 2>&1; then
+            git clone --depth 1 --branch gh-pages "$REMOTE_URL" "$PAGES_DIR"
+          else
+            git init "$PAGES_DIR"
+            git -C "$PAGES_DIR" checkout -b gh-pages
+          fi
+
+          mkdir -p "${PAGES_DIR}/x86_64"
+          rm -f "${PAGES_DIR}/x86_64/"*.pkg.tar.zst \
+                "${PAGES_DIR}/x86_64/inerium.db"* \
+                "${PAGES_DIR}/x86_64/inerium.files"*
+          cp -f dist/pkg/*.pkg.tar.zst "${PAGES_DIR}/x86_64/"
+          repo-add "${PAGES_DIR}/x86_64/inerium.db.tar.gz" "${PAGES_DIR}/x86_64/"*.pkg.tar.zst
+
+          # Replace symlinks with regular files for GitHub Pages static hosting
+          rm -f "${PAGES_DIR}/x86_64/inerium.db" "${PAGES_DIR}/x86_64/inerium.files"
+          cp -f "${PAGES_DIR}/x86_64/inerium.db.tar.gz" "${PAGES_DIR}/x86_64/inerium.db"
+          cp -f "${PAGES_DIR}/x86_64/inerium.files.tar.gz" "${PAGES_DIR}/x86_64/inerium.files"
+
+          touch "${PAGES_DIR}/.nojekyll"
+          if [[ ! -f "${PAGES_DIR}/index.html" ]]; then
+            cat <<'EOF' > "${PAGES_DIR}/index.html"
+          <!doctype html>
+          <meta charset="utf-8">
+          <title>Inerium Shell Pacman Repository</title>
+          <pre>
+          [inerium]
+          SigLevel = Optional TrustAll
+          Server = https://ineron01.github.io/inerium-shell/$arch
+          </pre>
+          EOF
+          fi
+
+          cd "$PAGES_DIR"
+          git config user.name "Inerium CI"
+          git config user.email "ci@inerium.local"
+          git add -A
+          if [[ -n "$(git status --porcelain)" ]]; then
+            git commit -m "chore(repo): publish inerium ${VER}-${REL} (x86_64)"
+            git push "$REMOTE_URL" gh-pages
+          else
+            echo "No gh-pages changes to publish."
+          fi
 
   aur-publish:
     name: Update AUR Packages
