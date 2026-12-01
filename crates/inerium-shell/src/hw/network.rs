@@ -1,10 +1,12 @@
 use std::fs::{self, OpenOptions};
 use std::io::Write;
+use std::net::{SocketAddr, TcpStream};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
+use std::time::Duration;
 
 static PASSWD_FILE_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -251,11 +253,28 @@ impl NetworkConnectivity {
     }
 }
 
+fn has_tcp_internet_reachability() -> bool {
+    const PROBES: [([u8; 4], u16); 3] = [
+        ([1, 1, 1, 1], 443),
+        ([8, 8, 8, 8], 53),
+        ([77, 88, 8, 8], 443),
+    ];
+    let timeout = Duration::from_millis(1200);
+    PROBES.iter().any(|&(ip, port)| {
+        let addr = SocketAddr::from((ip, port));
+        TcpStream::connect_timeout(&addr, timeout).is_ok()
+    })
+}
+
 pub fn get_network_connectivity() -> NetworkConnectivity {
     if let Ok(out) = run_nmcli(3, &["-t", "-f", "CONNECTIVITY", "general"])
         && out.status.success()
     {
-        return NetworkConnectivity::from_nmcli(&String::from_utf8_lossy(&out.stdout));
+        let conn = NetworkConnectivity::from_nmcli(&String::from_utf8_lossy(&out.stdout));
+        if conn == NetworkConnectivity::Limited && has_tcp_internet_reachability() {
+            return NetworkConnectivity::Full;
+        }
+        return conn;
     }
     NetworkConnectivity::Unknown
 }
@@ -264,7 +283,11 @@ pub fn refresh_network_connectivity() -> NetworkConnectivity {
     if let Ok(out) = run_nmcli(5, &["networking", "connectivity", "check"])
         && out.status.success()
     {
-        return NetworkConnectivity::from_nmcli(&String::from_utf8_lossy(&out.stdout));
+        let conn = NetworkConnectivity::from_nmcli(&String::from_utf8_lossy(&out.stdout));
+        if conn == NetworkConnectivity::Limited && has_tcp_internet_reachability() {
+            return NetworkConnectivity::Full;
+        }
+        return conn;
     }
     get_network_connectivity()
 }

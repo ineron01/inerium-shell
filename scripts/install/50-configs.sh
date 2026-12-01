@@ -60,6 +60,14 @@ deploy_desktop_configs() {
         die "inerium binary not found; cannot initialize desktop configs."
     fi
 
+    if [[ "${DRY_RUN:-0}" -eq 0 && "${IS_UPDATE:-0}" -eq 1 ]]; then
+        if [[ -x "$REPO_DIR/target/release/inerium-ctl" ]]; then
+            INERIUM_SHELL_DIR="$REPO_DIR" "$REPO_DIR/target/release/inerium-ctl" inerium check --fix >/dev/null 2>&1 || true
+        elif command -v inerium >/dev/null 2>&1; then
+            INERIUM_SHELL_DIR="$REPO_DIR" inerium check --fix >/dev/null 2>&1 || true
+        fi
+    fi
+
     local locale_conf="$HOME/.config/locale.conf"
     if [[ -n "${INSTALL_LANG:-}" && ( "$INSTALL_LANG" == "ru" || "$INSTALL_LANG" == "en" ) ]]; then
         if [[ ! -f "$locale_conf" || "${IS_UPDATE:-0}" -eq 0 || "${EXPLICIT_LANG:-0}" -eq 1 ]]; then

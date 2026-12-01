@@ -232,7 +232,7 @@ fn run_scan_sequence(scan_gen: u64, handle: &Arc<ScanHandle>, sender: &Component
         return;
     }
     if !cached.is_empty() {
-        sender.input(BtMsg::ScanProgress(scan_gen, cached));
+        let _ = sender.input_sender().send(BtMsg::ScanProgress(scan_gen, cached));
     }
 
     let child_res = Command::new("timeout")
@@ -270,7 +270,7 @@ fn run_scan_sequence(scan_gen: u64, handle: &Arc<ScanHandle>, sender: &Component
         if handle.is_cancelled() {
             return;
         }
-        sender.input(BtMsg::ScanProgress(scan_gen, interim));
+        let _ = sender.input_sender().send(BtMsg::ScanProgress(scan_gen, interim));
     }
 
     if let Ok(mut guard) = handle.child.lock()
@@ -295,7 +295,7 @@ fn run_scan_sequence(scan_gen: u64, handle: &Arc<ScanHandle>, sender: &Component
 
     let fresh = query_devices();
     if !handle.is_cancelled() {
-        sender.input(BtMsg::ScanFinished(scan_gen, fresh));
+        let _ = sender.input_sender().send(BtMsg::ScanFinished(scan_gen, fresh));
     }
 }
 
@@ -525,7 +525,9 @@ impl SimpleComponent for BluetoothModel {
                         if ready {
                             run_scan_sequence(scan_gen, &handle, &pwr_sender);
                         } else {
-                            pwr_sender.input(BtMsg::ScanFinished(scan_gen, Vec::new()));
+                            let _ = pwr_sender
+                                .input_sender()
+                                .send(BtMsg::ScanFinished(scan_gen, Vec::new()));
                         }
                     }
                 }
@@ -581,13 +583,15 @@ impl SimpleComponent for BluetoothModel {
                 } else {
                     Vec::new()
                 };
-                s_init.input(BtMsg::InitialDevicesLoaded(init_gen, real_has, real_enabled, fresh));
+                let _ = s_init
+                    .input_sender()
+                    .send(BtMsg::InitialDevicesLoaded(init_gen, real_has, real_enabled, fresh));
             });
         }
 
         let s_unmap = sender.clone();
         root.connect_unmap(move |_| {
-            s_unmap.input(BtMsg::CancelScan);
+            let _ = s_unmap.input_sender().send(BtMsg::CancelScan);
         });
 
         let root_weak = root.downgrade();
@@ -596,8 +600,10 @@ impl SimpleComponent for BluetoothModel {
             let Some(r) = root_weak.upgrade() else {
                 return glib::ControlFlow::Break;
             };
-            if r.is_mapped() {
-                s_poll.input(BtMsg::PollStatus);
+            if r.is_mapped()
+                && s_poll.input_sender().send(BtMsg::PollStatus).is_err()
+            {
+                return glib::ControlFlow::Break;
             }
             glib::ControlFlow::Continue
         });
@@ -677,7 +683,7 @@ impl SimpleComponent for BluetoothModel {
                             Vec::new()
                         };
                         guard_flag.store(false, Ordering::Release);
-                        s_poll.input(BtMsg::PollResult {
+                        let _ = s_poll.input_sender().send(BtMsg::PollResult {
                             power_gen: p_gen,
                             has_adapter,
                             enabled: real_enabled,
@@ -878,7 +884,7 @@ impl SimpleComponent for BluetoothModel {
                         }
                     }
                     let fresh = query_devices();
-                    s.input(BtMsg::DeviceActionFinished {
+                    let _ = s.input_sender().send(BtMsg::DeviceActionFinished {
                         mac,
                         devices: fresh,
                         error,
@@ -921,7 +927,7 @@ impl SimpleComponent for BluetoothModel {
                 thread::spawn(move || {
                     let ok = hw::set_bluetooth_trusted(&mac, trust);
                     let fresh = query_devices();
-                    s.input(BtMsg::DeviceActionFinished {
+                    let _ = s.input_sender().send(BtMsg::DeviceActionFinished {
                         mac,
                         devices: fresh,
                         error: if ok {
@@ -949,7 +955,7 @@ impl SimpleComponent for BluetoothModel {
                 thread::spawn(move || {
                     let ok = hw::remove_bluetooth_device(&mac);
                     let fresh = query_devices();
-                    s.input(BtMsg::DeviceActionFinished {
+                    let _ = s.input_sender().send(BtMsg::DeviceActionFinished {
                         mac,
                         devices: fresh,
                         error: if ok {

@@ -1408,10 +1408,11 @@ impl SimpleComponent for ControlCenterModel {
             let root_ref = root.clone();
             let s_fan = sender.clone();
             glib::timeout_add_local(Duration::from_millis(1000), move || {
-                if !root_ref.is_mapped() {
+                if !root_ref.is_mapped()
+                    || s_fan.input_sender().send(ControlCenterMsg::RefreshFanTelemetry).is_err()
+                {
                     return glib::ControlFlow::Break;
                 }
-                s_fan.input(ControlCenterMsg::RefreshFanTelemetry);
                 glib::ControlFlow::Continue
             });
         }

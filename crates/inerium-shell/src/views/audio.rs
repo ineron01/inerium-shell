@@ -416,12 +416,18 @@ impl SimpleComponent for AudioViewModel {
                     poll_guard.store(false, Ordering::Release);
                 }
 
-                worker_sender.input(AudioMsg::StateLoaded {
-                    sink_state,
-                    source_state,
-                    sinks,
-                    sources,
-                });
+                if worker_sender
+                    .input_sender()
+                    .send(AudioMsg::StateLoaded {
+                        sink_state,
+                        source_state,
+                        sinks,
+                        sources,
+                    })
+                    .is_err()
+                {
+                    break;
+                }
             }
         });
 
@@ -470,8 +476,10 @@ impl SimpleComponent for AudioViewModel {
             let Some(r) = root_weak.upgrade() else {
                 return glib::ControlFlow::Break;
             };
-            if r.is_mapped() {
-                poll_sender.input(AudioMsg::Poll);
+            if r.is_mapped()
+                && poll_sender.input_sender().send(AudioMsg::Poll).is_err()
+            {
+                return glib::ControlFlow::Break;
             }
             glib::ControlFlow::Continue
         });

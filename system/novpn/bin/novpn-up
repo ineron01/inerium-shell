@@ -28,7 +28,7 @@ _parse_physical_routes() {
         if [[ -n "$dev" ]] && ! [[ "$dev" =~ ^(amn|tun|tap|wg|awg|tailscale|virbr|waydroid|docker|veth|br-|lo) ]]; then
             echo "$metric ${gw:--} $dev"
         fi
-    done | sort -n -k1,1 | head -n1 | awk '{print $2, $3}'
+    done | sort -n -k1,1 | awk 'NR==1 {print $2, $3}'
 }
 
 get_physical_default_route() {
@@ -112,13 +112,17 @@ else
     ip route replace default dev "$PHYS_DEV" table 200
 fi
 
-# 6. DNS in namespace (Yandex DNS + Google DNS fallback)
+# 6. DNS in namespace (direct DNS + nsswitch override to bypass host systemd-resolved)
 mkdir -p /etc/netns/novpn
 cat << 'RESOLV' > /etc/netns/novpn/resolv.conf
 nameserver 77.88.8.8
-nameserver 77.88.8.1
+nameserver 1.1.1.1
 nameserver 8.8.8.8
+nameserver 77.88.8.1
 RESOLV
+if [[ -f /etc/nsswitch.conf ]]; then
+    sed -E '/^hosts:/{s/[[:space:]]+resolve([[:space:]]+\[[^]]+\])?//g}' /etc/nsswitch.conf > /etc/netns/novpn/nsswitch.conf
+fi
 
 # 7. Firewall rules
 while iptables -D FORWARD -i veth-host -j ACCEPT 2>/dev/null; do :; done

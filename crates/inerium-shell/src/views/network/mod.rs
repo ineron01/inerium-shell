@@ -351,7 +351,7 @@ impl SimpleComponent for NetworkModel {
                 conn_status.active_ssid.as_deref(),
             );
             let connectivity = hw::get_network_connectivity();
-            s_init.input(NetworkMsg::InitialScanLoaded {
+            let _ = s_init.input_sender().send(NetworkMsg::InitialScanLoaded {
                 generation: init_scan_gen,
                 wifi_enabled,
                 hotspot_active,
@@ -413,7 +413,9 @@ impl SimpleComponent for NetworkModel {
             if timer_map.borrow().is_none() {
                 let s = s_poll.clone();
                 let id = glib::timeout_add_local(Duration::from_millis(1000), move || {
-                    s.input(NetworkMsg::PollStatus);
+                    if s.input_sender().send(NetworkMsg::PollStatus).is_err() {
+                        return glib::ControlFlow::Break;
+                    }
                     glib::ControlFlow::Continue
                 });
                 *timer_map.borrow_mut() = Some(id);
@@ -510,7 +512,7 @@ impl SimpleComponent for NetworkModel {
                         if ready {
                             let (cached, saved, act, hs) = fetch_wifi_scan_data(false);
                             if !cached.is_empty() {
-                                s.input(NetworkMsg::ScanProgress {
+                                let _ = s.input_sender().send(NetworkMsg::ScanProgress {
                                     generation: scan_gen,
                                     networks: cached,
                                     saved,
@@ -525,7 +527,7 @@ impl SimpleComponent for NetworkModel {
                             if elapsed < min_scan_time {
                                 thread::sleep(min_scan_time - elapsed);
                             }
-                            s.input(NetworkMsg::RescanFinished {
+                            let _ = s.input_sender().send(NetworkMsg::RescanFinished {
                                 generation: scan_gen,
                                 wifi_enabled: None,
                                 networks: fresh_data.0,
@@ -534,7 +536,7 @@ impl SimpleComponent for NetworkModel {
                                 hotspot_active: fresh_data.3,
                             });
                         } else {
-                            s.input(NetworkMsg::RescanFinished {
+                            let _ = s.input_sender().send(NetworkMsg::RescanFinished {
                                 generation: scan_gen,
                                 wifi_enabled: None,
                                 networks: Vec::new(),
@@ -565,7 +567,7 @@ impl SimpleComponent for NetworkModel {
                     if elapsed < min_scan_time {
                         thread::sleep(min_scan_time - elapsed);
                     }
-                    s.input(NetworkMsg::RescanFinished {
+                    let _ = s.input_sender().send(NetworkMsg::RescanFinished {
                         generation: scan_gen,
                         wifi_enabled: None,
                         networks: fresh,
@@ -608,7 +610,7 @@ impl SimpleComponent for NetworkModel {
                         status.active_ssid.as_deref(),
                     );
                     let connectivity = hw::get_network_connectivity();
-                    s_poll.input(NetworkMsg::StatusPolled {
+                    let _ = s_poll.input_sender().send(NetworkMsg::StatusPolled {
                         wifi_enabled,
                         ssid: status.active_ssid,
                         connecting_ssid: status.connecting_ssid,
@@ -724,7 +726,7 @@ impl SimpleComponent for NetworkModel {
                 thread::spawn(move || {
                     let success = hw::set_connection_autoconnect(&uuid, enable);
                     let fresh_saved = query_saved_wifi_connections();
-                    s.input(NetworkMsg::SavedConnectionsUpdated {
+                    let _ = s.input_sender().send(NetworkMsg::SavedConnectionsUpdated {
                         saved: fresh_saved,
                         success,
                     });
@@ -757,7 +759,7 @@ impl SimpleComponent for NetworkModel {
                 thread::spawn(move || {
                     let success = hw::delete_connection(&uuid);
                     let (fresh, saved, act, hs) = fetch_wifi_scan_data(false);
-                    s.input(NetworkMsg::ForgetFinished {
+                    let _ = s.input_sender().send(NetworkMsg::ForgetFinished {
                         generation: scan_gen,
                         success,
                         networks: fresh,
@@ -890,7 +892,7 @@ impl SimpleComponent for NetworkModel {
                         }
                         let (fresh, saved, act, hs) = fetch_wifi_scan_data(false);
                         let connectivity = hw::get_network_connectivity();
-                        s_fin.input(NetworkMsg::DisconnectFinished {
+                        let _ = s_fin.input_sender().send(NetworkMsg::DisconnectFinished {
                             generation: connect_gen,
                             networks: fresh,
                             saved,
@@ -921,7 +923,7 @@ impl SimpleComponent for NetworkModel {
                         };
                         let (fresh, saved, act, hs) = fetch_wifi_scan_data(false);
                         let active_details = hw::network::get_active_wifi_details_for(hs, act.as_deref());
-                        s_fin.input(NetworkMsg::ConnectFinished {
+                        let _ = s_fin.input_sender().send(NetworkMsg::ConnectFinished {
                             generation: connect_gen,
                             ssid,
                             success,
@@ -957,7 +959,7 @@ impl SimpleComponent for NetworkModel {
                         };
                         let (fresh, saved, act, hs) = fetch_wifi_scan_data(false);
                         let active_details = hw::network::get_active_wifi_details_for(hs, act.as_deref());
-                        s_fin.input(NetworkMsg::ConnectFinished {
+                        let _ = s_fin.input_sender().send(NetworkMsg::ConnectFinished {
                             generation: connect_gen,
                             ssid,
                             success,
@@ -1041,7 +1043,7 @@ impl SimpleComponent for NetworkModel {
                     };
                     let (fresh, saved, act, hs) = fetch_wifi_scan_data(false);
                     let active_details = hw::network::get_active_wifi_details_for(hs, act.as_deref());
-                    s_fin.input(NetworkMsg::ConnectFinished {
+                    let _ = s_fin.input_sender().send(NetworkMsg::ConnectFinished {
                         generation: connect_gen,
                         ssid: ssid_task,
                         success,
@@ -1154,7 +1156,7 @@ impl SimpleComponent for NetworkModel {
                     } else {
                         (Vec::new(), query_saved_wifi_connections(), None, false)
                     };
-                    s_fin.input(NetworkMsg::RescanFinished {
+                    let _ = s_fin.input_sender().send(NetworkMsg::RescanFinished {
                         generation: scan_gen,
                         wifi_enabled: Some(wifi_enabled),
                         networks: fresh,

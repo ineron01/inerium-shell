@@ -39,7 +39,7 @@ pub fn handle_graphics_msg(
                 if ok {
                     super::update_last_cli_gpu_mode(tgt);
                 }
-                s.input(ControlCenterMsg::GpuSwitchFinished(ok, tgt));
+                let _ = s.input_sender().send(ControlCenterMsg::GpuSwitchFinished(ok, tgt));
             });
             true
         }

@@ -44,7 +44,7 @@ pub fn handle_header_msg(
             thread::spawn(move || {
                 let _ = inerium_tools::tools::updates::perform_check();
                 let fresh = hw::get_updates_info();
-                s.input(ControlCenterMsg::UpdatesChecked(fresh));
+                let _ = s.input_sender().send(ControlCenterMsg::UpdatesChecked(fresh));
             });
             true
         }
@@ -89,7 +89,7 @@ pub fn handle_header_msg(
                 let _ = inerium_theme::toggle_theme();
                 let (is_dark, name, author) = get_theme_info();
                 THEME_TOGGLE_IN_FLIGHT.store(false, Ordering::Release);
-                s.input(ControlCenterMsg::ThemeUpdated {
+                let _ = s.input_sender().send(ControlCenterMsg::ThemeUpdated {
                     is_dark,
                     name,
                     author,

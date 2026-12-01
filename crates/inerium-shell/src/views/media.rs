@@ -220,12 +220,12 @@ fn resolve_art(url: &str, sender: &ComponentSender<MediaModel>) -> (Option<PathB
                     let _ = std::fs::rename(&tmp_p, &target_path);
                     if target_path.exists() {
                         cleanup_old_art_cache(&runtime_dir, 16);
-                        s.input(MediaMsg::UpdateArt(target_url, Some(target_path)));
+                        let _ = s.input_sender().send(MediaMsg::UpdateArt(target_url, Some(target_path)));
                         return;
                     }
                 }
                 let _ = std::fs::remove_file(&tmp_p);
-                s.input(MediaMsg::UpdateArt(target_url, None));
+                let _ = s.input_sender().send(MediaMsg::UpdateArt(target_url, None));
             });
             (None, url.to_string())
         }
@@ -502,7 +502,7 @@ impl SimpleComponent for MediaModel {
         let s_init = sender.clone();
         thread::spawn(move || {
             let info = query_media_info();
-            s_init.input(MediaMsg::UpdateInfo(info));
+            let _ = s_init.input_sender().send(MediaMsg::UpdateInfo(info));
         });
 
         let widgets = view_output!();
@@ -528,8 +528,10 @@ impl SimpleComponent for MediaModel {
             let Some(r) = root_weak.upgrade() else {
                 return glib::ControlFlow::Break;
             };
-            if r.is_mapped() {
-                s_timer.input(MediaMsg::PollTick);
+            if r.is_mapped()
+                && s_timer.input_sender().send(MediaMsg::PollTick).is_err()
+            {
+                return glib::ControlFlow::Break;
             }
             glib::ControlFlow::Continue
         });
@@ -560,7 +562,7 @@ impl SimpleComponent for MediaModel {
                         }
                         let _guard = PollGuard;
                         let info = query_media_info();
-                        s.input(MediaMsg::UpdateInfo(info));
+                        let _ = s.input_sender().send(MediaMsg::UpdateInfo(info));
                     });
                 }
             }
@@ -612,7 +614,7 @@ impl SimpleComponent for MediaModel {
                         .output();
                     thread::sleep(Duration::from_millis(120));
                     let fresh = query_media_info();
-                    s.input(MediaMsg::ControlFinished(fresh));
+                    let _ = s.input_sender().send(MediaMsg::ControlFinished(fresh));
                 });
             }
             MediaMsg::Previous => {
@@ -629,7 +631,7 @@ impl SimpleComponent for MediaModel {
                         .output();
                     thread::sleep(Duration::from_millis(120));
                     let fresh = query_media_info();
-                    s.input(MediaMsg::ControlFinished(fresh));
+                    let _ = s.input_sender().send(MediaMsg::ControlFinished(fresh));
                 });
             }
             MediaMsg::Next => {
@@ -646,7 +648,7 @@ impl SimpleComponent for MediaModel {
                         .output();
                     thread::sleep(Duration::from_millis(120));
                     let fresh = query_media_info();
-                    s.input(MediaMsg::ControlFinished(fresh));
+                    let _ = s.input_sender().send(MediaMsg::ControlFinished(fresh));
                 });
             }
             MediaMsg::Seek(frac) => {
@@ -667,7 +669,7 @@ impl SimpleComponent for MediaModel {
                             .stdin(Stdio::null())
                             .output();
                         let fresh = query_media_info();
-                        s.input(MediaMsg::ControlFinished(fresh));
+                        let _ = s.input_sender().send(MediaMsg::ControlFinished(fresh));
                     });
                 }
             }

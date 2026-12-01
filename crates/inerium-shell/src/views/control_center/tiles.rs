@@ -49,7 +49,7 @@ pub fn handle_tiles_msg(
                 let sub = get_wifi_sub(actual_wifi);
                 super::update_cached_wifi(actual_wifi, sub.clone());
                 WIFI_TOGGLE_IN_FLIGHT.store(false, Ordering::Release);
-                s.input(ControlCenterMsg::WifiToggled(actual_wifi, sub));
+                let _ = s.input_sender().send(ControlCenterMsg::WifiToggled(actual_wifi, sub));
             });
             true
         }

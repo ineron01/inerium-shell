@@ -110,10 +110,10 @@ fi
 if [[ "$ACTION" == "default" || "$ACTION" == "edit" ]]; then
     mkdir -p "${HOME}/Pictures/Screenshots"
     if command -v satty &>/dev/null; then
-        satty --filename "$FILEPATH" \
+        exec satty --filename "$FILEPATH" \
               --output-filename "${HOME}/Pictures/Screenshots/screenshot_%Y-%m-%d_%H-%M-%S.png" \
-              --early-exit copy &
+              --early-exit copy
     elif command -v swappy &>/dev/null; then
-        swappy -f "$FILEPATH" -o "${HOME}/Pictures/Screenshots/${FILENAME}" &
+        exec swappy -f "$FILEPATH" -o "${HOME}/Pictures/Screenshots/${FILENAME}"
     fi
 fi
