@@ -54,7 +54,7 @@ inerium-shell/
 ├── local/                   # User executables (~/.local/bin/) and Dolphin KIO servicemenus
 ├── scripts/install/         # Modular installation phases (00-helpers through 70-summary)
 ├── system/                  # System-wide udev rules, greetd configs, and systemd units
-├── themes/                  # Base palettes (Kanagawa Dragon, Inerium Light) & themes/extra/ pool
+├── themes/                  # Bundled color palettes (Kanagawa Dragon, Inerium Light, Tokyo Night, etc.)
 ├── bootstrap.sh             # One-command TTY bootstrap installer
 └── install.sh               # Universal idempotent orchestrator (--bin, --from-source)
 ```
@@ -100,7 +100,7 @@ bash -c "$(curl -fsSL https://raw.githubusercontent.com/ineron01/inerium-shell/m
 > - Standard prebuilt bootstrap installs to `$XDG_DATA_HOME/inerium/shell` (default: `~/.local/share/inerium/shell`, hidden to keep `$HOME` clean).
 > - Source compilation installs to `~/inerium-shell` (visible for easy access to source code).
 > - Configuration files: Deployed as real files into `$XDG_CONFIG_HOME` (`~/.config/{hypr,waybar,kitty,rofi,mako,uwsm,gtk-3.0,gtk-4.0}`) and tracked via manifest (`~/.local/state/inerium/install-manifest`), eliminating fragile directory symlinks. User customizations are preserved on upgrade; pass `--update-configs` to apply updates with automatic `.bak.<timestamp>` backups.
-> - Themes & Palettes: Shipped base themes reside in `~/.config/inerium/themes/` (`kanagawa-dragon.toml`, `inerium-light.toml`, `template.toml.example`); extra themes pool in `~/.local/share/inerium/themes/extra/`.
+> - Themes & Palettes: All shipped themes are copied once into `~/.config/inerium/themes/` (plus `template.toml.example`). User deletions and edits are preserved across updates; pass `--restore-assets` to restore missing stock themes.
 > - Binaries: Installed to `~/.local/bin/` (and `/usr/local/bin/inerium-greeter`).
 > - You can override the clone path anytime with `INERIUM_SHELL_DIR=/custom/path`.
 
@@ -245,8 +245,8 @@ slider_thumb      = "#e6e2cc"
 temperature = 6500 # Screen temperature in Kelvins (6500 for daylight, 5500 for warm paper)
 ```
 
-### Extra Themes Pool (`themes/extra/`)
-In addition to the two primary base themes, Inerium includes a pool of popular community palettes ready for one-click activation in `inerium-setup` or installation via `inerium-theme install <id>` (which permanently promotes the theme into `~/.config/inerium/themes/`):
+### Bundled Themes (`themes/`)
+In addition to the default dark and light themes (`kanagawa-dragon`, `inerium-light`), Inerium ships a collection of popular community palettes in `~/.config/inerium/themes/`:
 - **Kanagawa Lotus (`kanagawa-lotus`)**: Warm unbleached aged-paper aesthetic (by rebelot) with automatic 5500K soft display temperature.
 - **Kanagawa Wave (`kanagawa-wave`)**: Classic oceanic dark palette (by rebelot).
 - **Tokyo Night (`tokyo-night`)**: Clean neon cyberpunk aesthetic (by folke).
@@ -261,10 +261,8 @@ A template for crafting your own theme is available at `~/.config/inerium/themes
 ### CLI Commands
 - `inerium-theme new <id>` — Scaffold a clean, fully-commented theme template in `~/.config/inerium/themes/<id>.toml`.
 - `inerium-theme watch [id]` — Live monitor theme file changes for instant hot-reloading while editing in any text editor.
-- `inerium-theme preview <id>` — Instantly preview any extra palette without copying it to user themes.
-- `inerium-theme list` — List user themes (`--all` to list all including extra, `--json` for machine output).
-- `inerium-theme set <id>` — Apply a theme by ID (automatically installs from extra pool if needed).
-- `inerium-theme install <id>` — Move an extra theme into permanent user themes (`~/.config/inerium/themes/`) and apply it.
+- `inerium-theme list [--json]` — List available themes in `~/.config/inerium/themes/` (`--json` for machine output).
+- `inerium-theme set <id>` — Apply a theme by ID.
 - `inerium-theme toggle` — Toggle between primary dark and light themes.
 - `inerium-theme reload` — Reload and reapply active theme from current configuration.
 - `inerium-theme current` — Print currently active theme ID.

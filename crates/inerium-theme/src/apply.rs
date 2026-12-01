@@ -643,8 +643,8 @@ pub fn apply_theme(theme: &ThemeConfig) {
         .status();
 
     // 8. Mako
-    let mako_cfg = home.join(".config/mako/config");
-    let _ = atomic_write(&mako_cfg, &emit_mako_config(theme));
+    let mako_colors = home.join(".config/mako/colors");
+    let _ = atomic_write(&mako_colors, &emit_mako_config(theme));
     let _ = Command::new("makoctl")
         .arg("reload")
         .stdout(Stdio::null())

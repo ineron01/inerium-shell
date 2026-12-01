@@ -9,7 +9,11 @@ local function safe_require(mod)
     return ok
 end
 
--- Core configuration modules (safe require: error in one module does not crash the session)
+-- Technical shell layer: inerium/ is managed and updated by the shell;
+-- personal settings and overrides belong in config/.
+safe_require("inerium.rules")
+
+-- User configuration modules (safe require: error in one module does not crash the session)
 safe_require("config.animations")
 safe_require("config.colors")
 safe_require("config.decorations")

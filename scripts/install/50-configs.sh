@@ -97,7 +97,11 @@ deploy_desktop_configs() {
 
     # 4. Mako Notification Daemon
     run "mkdir -p '$HOME/.config/mako'"
-    deploy_config_file "$REPO_DIR/config/mako/config" "$HOME/.config/mako/config"
+    if [[ -f "$HOME/.config/mako/config" ]] && ! grep -qE '^[[:space:]]*include[[:space:]]*=' "$HOME/.config/mako/config" 2>/dev/null; then
+        warn "$HOME/.config/mako/config has no 'include=' directive; add 'include=~/.config/mako/colors' or update the config to receive theme colors"
+    fi
+    deploy_config_file "$REPO_DIR/config/mako/config" "$HOME/.config/mako/config" 644 "user"
+    [[ -f "$REPO_DIR/config/mako/colors" ]] && deploy_config_file "$REPO_DIR/config/mako/colors" "$HOME/.config/mako/colors" 644 "ui"
 
     # 5. Rofi Application Launcher
     run "mkdir -p '$HOME/.config/rofi'"
@@ -180,24 +184,18 @@ deploy_desktop_configs() {
     render_template "$REPO_DIR/config/qt6ct/qt6ct.conf.template" "$HOME/.config/qt6ct/qt6ct.conf" "$tpl_only_missing"
     render_template "$REPO_DIR/config/swayosd/config.toml.template" "$HOME/.config/swayosd/config.toml" "$tpl_only_missing"
 
-    # 12. Themes (Base in ~/.config/inerium/themes, Extra in ~/.local/share/inerium/themes/extra)
+    # 12. Themes (unified user-owned directory ~/.config/inerium/themes)
     run "mkdir -p '$HOME/.local/share/color-schemes'"
-    run "mkdir -p '$HOME/.local/share/inerium/themes/extra'"
     run "mkdir -p '$HOME/.config/inerium/themes'"
-    local themes_sentinel="$HOME/.local/share/inerium/.themes_initialized"
-    if [[ ! -f "$themes_sentinel" || "${RESTORE_ASSETS:-0}" -eq 1 || "${IS_UPDATE:-0}" -ne 1 ]]; then
-        # Base themes (Dark & Light)
+    local themes_sentinel="$HOME/.config/inerium/themes/.themes_initialized"
+    local legacy_themes_sentinel="$HOME/.local/share/inerium/.themes_initialized"
+    if [[ ( ! -f "$themes_sentinel" && ! -f "$legacy_themes_sentinel" ) || "${RESTORE_ASSETS:-0}" -eq 1 || "${IS_UPDATE:-0}" -ne 1 ]]; then
         for t in "$REPO_DIR"/themes/*.toml; do
             [[ -f "$t" ]] || continue
-            deploy_config_file "$t" "$HOME/.config/inerium/themes/$(basename "$t")"
-        done
-        # Extra themes pool for inerium-setup and inerium-theme install
-        for t in "$REPO_DIR"/themes/extra/*.toml; do
-            [[ -f "$t" ]] || continue
-            deploy_config_file "$t" "$HOME/.local/share/inerium/themes/extra/$(basename "$t")"
+            deploy_config_file "$t" "$HOME/.config/inerium/themes/$(basename "$t")" 644 "user"
         done
         if [[ -f "$REPO_DIR/themes/template.toml.example" ]]; then
-            deploy_config_file "$REPO_DIR/themes/template.toml.example" "$HOME/.config/inerium/themes/template.toml.example"
+            deploy_config_file "$REPO_DIR/themes/template.toml.example" "$HOME/.config/inerium/themes/template.toml.example" 644 "user"
         fi
         run "touch '$themes_sentinel'"
     else
@@ -206,11 +204,6 @@ deploy_desktop_configs() {
         for t in "$REPO_DIR"/themes/*.toml; do
             [[ -f "$t" ]] || continue
             theme_dst="$HOME/.config/inerium/themes/$(basename "$t")"
-            [[ -e "$theme_dst" || -L "$theme_dst" ]] && manifest_record_config "$theme_dst"
-        done
-        for t in "$REPO_DIR"/themes/extra/*.toml; do
-            [[ -f "$t" ]] || continue
-            theme_dst="$HOME/.local/share/inerium/themes/extra/$(basename "$t")"
             [[ -e "$theme_dst" || -L "$theme_dst" ]] && manifest_record_config "$theme_dst"
         done
         theme_dst="$HOME/.config/inerium/themes/template.toml.example"
@@ -222,22 +215,32 @@ deploy_desktop_configs() {
     deploy_config_file "$REPO_DIR/local/share/color-schemes/Inerium-Lotus.colors" "$HOME/.local/share/color-schemes/Inerium-Lotus.colors"
 
     # 13. Hyprland configuration
-    run "mkdir -p '$HOME/.config/hypr/config'"
+    run "mkdir -p '$HOME/.config/hypr/config' '$HOME/.config/hypr/inerium'"
     for f in hyprland.lua hyprlock.conf hypridle.conf xdph.conf; do
         [[ -f "$REPO_DIR/config/hypr/$f" ]] || continue
         local cat="ui"
         [[ "$f" == "hypridle.conf" ]] && cat="user"
         deploy_config_file "$REPO_DIR/config/hypr/$f" "$HOME/.config/hypr/$f" 644 "$cat"
     done
+    # Technical shell layer (inerium/): updated automatically on --update without .bak
+    for f in "$REPO_DIR"/config/hypr/inerium/*.lua; do
+        [[ -f "$f" ]] || continue
+        base="$(basename "$f")"
+        local dst="$HOME/.config/hypr/inerium/$base"
+        manifest_record_config "$dst"
+        if [[ ! -e "$dst" || "${UPDATE_CONFIGS:-0}" -eq 1 || "${UPDATE_CONFIGS_MODE:-}" == "ui" || "${UPDATE_CONFIGS_MODE:-}" == "all" ]]; then
+            if [[ "$DRY_RUN" -eq 1 ]]; then
+                printf '[DRY-RUN] install -m 644 %s -> %s\n' "$f" "$dst"
+            elif ! cmp -s "$f" "$dst" 2>/dev/null; then
+                install -m 644 "$f" "$dst"
+            fi
+        fi
+    done
     for f in "$REPO_DIR"/config/hypr/config/*.lua; do
         [[ -f "$f" ]] || continue
         base="$(basename "$f")"
         local cat="user"
-        case "$base" in
-            animations.lua|decorations.lua|colors.lua)
-                cat="ui"
-                ;;
-        esac
+        [[ "$base" == "colors.lua" ]] && cat="ui"
         deploy_config_file "$f" "$HOME/.config/hypr/config/$base" 644 "$cat"
     done
     render_template "$REPO_DIR/config/hypr/hyprpaper.conf.template" "$HOME/.config/hypr/hyprpaper.conf" 1

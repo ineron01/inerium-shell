@@ -1062,7 +1062,6 @@ dependencies = [
 name = "inerium-theme"
 version = "0.2.5"
 dependencies = [
- "inerium-hw",
  "inerium-i18n",
  "serde",
  "serde_json",

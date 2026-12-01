@@ -6,7 +6,7 @@ use std::time::Duration;
 use inerium_i18n::tr;
 pub use inerium_theme::{
     apply_theme, generate_new_theme_template, get_current_theme_id, get_home,
-    install_extra_theme, load_all_themes, load_available_themes, load_theme_by_id,
+    load_available_themes, load_theme_by_id,
     parse_theme_toml, resolve_status_theme, resolve_theme_alias, resolve_toggle_target_id,
     set_theme_by_id, toggle_theme, DisplayConfig, Palette, Rgba, ThemeConfig, ThemeMeta,
     Typography,
@@ -104,14 +104,8 @@ fn resolve_watch_target_path(id: &str) -> Option<PathBuf> {
     let clean_id = resolve_theme_alias(&normalized);
     let filename = format!("{}.toml", clean_id);
 
-    // Search available roots in reverse precedence order (user config first), then extra roots.
-    for root in inerium_theme::loader::get_available_theme_roots().into_iter().rev() {
-        let candidate = root.join(&filename);
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-    }
-    for root in inerium_theme::loader::get_extra_theme_roots().into_iter().rev() {
+    // Search user themes directory.
+    for root in inerium_theme::loader::get_available_theme_roots() {
         let candidate = root.join(&filename);
         if candidate.is_file() {
             return Some(candidate);
@@ -220,10 +214,8 @@ USAGE:
     inerium-theme <COMMAND>
 
 COMMANDS:
-    list [--all] [--json] Show active themes (or all including extra palettes with --all)
-    set <id>              Apply palette by ID (if theme is in extra, installs to persistent)
-    preview <id>          Quick preview palette without copying files
-    install <id>          Install theme from extra into persistent and apply
+    list [--json]         Show available themes in ~/.config/inerium/themes/
+    set <id>              Apply palette by ID
     new <id>              Create new theme template in ~/.config/inerium/themes/<id>.toml
     watch [id]            Watch theme file for live changes (hot reload)
     reload                Reload and reapply active theme from current configuration
@@ -238,10 +230,8 @@ COMMANDS:
     inerium-theme <КОМАНДА>
 
 КОМАНДЫ:
-    list [--all] [--json] Показать активные темы (или все включая дополнительные с --all)
-    set <id>              Применить палитру по ID (если тема в extra, переносит её в постоянные)
-    preview <id>          Быстрый показ палитры (только применение оформления без переноса файла)
-    install <id>          Перенести тему из дополнительных в постоянные и применить
+    list [--json]         Показать доступные темы из ~/.config/inerium/themes/
+    set <id>              Применить палитру по ID
     new <id>              Создать шаблон новой темы в ~/.config/inerium/themes/<id>.toml
     watch [id]            Запустить отслеживание изменений темы (live reload на лету)
     reload                Перезагрузить и повторно применить активную тему
@@ -270,18 +260,12 @@ pub fn run(args: &[String]) {
     match args[0].as_str() {
         "list" => {
             let cur_id = get_current_theme_id();
-            let show_all = args.iter().any(|a| a == "--all" || a == "-a");
-            let themes_map = if show_all {
-                load_all_themes()
-            } else {
-                active_themes.clone()
-            };
+            let themes_map = &active_themes;
 
             if args.iter().any(|a| a == "--json") {
                 let list: Vec<_> = themes_map
                     .iter()
                     .map(|(id, t)| {
-                        let is_extra = !active_themes.contains_key(id);
                         serde_json::json!({
                             "id": id,
                             "name": t.theme.name,
@@ -289,7 +273,6 @@ pub fn run(args: &[String]) {
                             "variant": t.theme.variant,
                             "description": t.theme.description.clone().unwrap_or_default(),
                             "is_active": id == &cur_id,
-                            "is_extra": is_extra,
                             "colors": {
                                 "bg": t.palette.bg_canvas,
                                 "surface": t.palette.bg_surface,
@@ -304,10 +287,9 @@ pub fn run(args: &[String]) {
             }
 
             println!("{}", tr("Available Inerium Desktop palettes:\n", "Доступные палитры Inerium Desktop:\n"));
-            for (id, t) in &themes_map {
+            for (id, t) in themes_map {
                 let active_mark = if id == &cur_id { "* " } else { "  " };
-                let extra_mark = if !active_themes.contains_key(id) { " (extra)" } else { "" };
-                let author_str = format!("({}: {}){}", tr("author", "автор"), t.theme.author, extra_mark);
+                let author_str = format!("({}: {})", tr("author", "автор"), t.theme.author);
                 println!(
                     "{}{:<18} [{:<5}] {:<22} {}",
                     active_mark, id, t.theme.variant, t.theme.name, author_str
@@ -320,8 +302,7 @@ pub fn run(args: &[String]) {
         }
         "status" => {
             let cur_id = get_current_theme_id();
-            let all_themes = load_all_themes();
-            let theme = resolve_status_theme(&cur_id, &all_themes);
+            let theme = resolve_status_theme(&cur_id, &active_themes);
             if let Some(t) = theme {
                 if let Ok(s) = serde_json::to_string(&t.theme) {
                     println!("{}", s);
@@ -350,79 +331,7 @@ pub fn run(args: &[String]) {
                 }
             }
         }
-        "install" | "add" => {
-            if args.len() < 2 {
-                eprintln!(
-                    "{}",
-                    tr(
-                        "Error: specify theme ID. Run 'inerium-theme list --all'.",
-                        "Ошибка: укажите идентификатор темы. Выполните 'inerium-theme list --all'."
-                    )
-                );
-                std::process::exit(1);
-            }
-            let input_id = args[1].to_lowercase();
-            let target_id = resolve_theme_alias(&input_id);
-            match install_extra_theme(target_id) {
-                Ok(theme) => {
-                    apply_theme(&theme);
-                    println!(
-                        "{} '{}' ({}: {}) {}",
-                        tr("Theme", "Тема"),
-                        theme.theme.name,
-                        tr("author", "автор"),
-                        theme.theme.author,
-                        tr("successfully installed to persistent and applied.", "успешно перенесена в постоянные и применена.")
-                    );
-                }
-                Err(e) => {
-                    eprintln!("{}: {e}", tr("Error", "Ошибка"));
-                    std::process::exit(1);
-                }
-            }
-        }
-        "preview" => {
-            if args.len() < 2 {
-                eprintln!(
-                    "{}",
-                    tr(
-                        "Error: specify theme ID for preview. Run 'inerium-theme list --all'.",
-                        "Ошибка: укажите идентификатор темы для превью. Выполните 'inerium-theme list --all'."
-                    )
-                );
-                std::process::exit(1);
-            }
-            let input_id = args[1].to_lowercase();
-            let target_id = resolve_theme_alias(&input_id);
-            let all_themes = load_all_themes();
-            if let Some(target) = all_themes.get(target_id) {
-                apply_theme(target);
-                println!(
-                    "{} {} ({}: {})",
-                    tr("Palette preview:", "Быстрый показ палитры:"),
-                    target.theme.name,
-                    tr("author", "автор"),
-                    target.theme.author
-                );
-            } else {
-                eprintln!(
-                    "{}: {} '{}' {}",
-                    tr("Error", "Ошибка"),
-                    tr("theme", "тема"),
-                    target_id,
-                    tr("not found.", "не найдена.")
-                );
-                println!(
-                    "{}",
-                    tr(
-                        "Run 'inerium-theme list --all' to see all available palettes.",
-                        "Запустите 'inerium-theme list --all' для просмотра всех доступных палитр."
-                    )
-                );
-                std::process::exit(1);
-            }
-        }
-        "set" => {
+        "set" | "preview" | "install" | "add" => {
             if args.len() < 2 {
                 eprintln!(
                     "{}",
@@ -435,24 +344,11 @@ pub fn run(args: &[String]) {
             }
 
             match set_theme_by_id(&args[1]) {
-                Ok((target, false)) => {
+                Ok(target) => {
                     println!(
                         "{} {} ({}: {})",
                         tr("Palette applied:", "Установлена палитра:"),
                         target.theme.name,
-                        tr("author", "автор"),
-                        target.theme.author
-                    );
-                    if let Some(upstream) = &target.theme.upstream {
-                        println!("{}: {}", tr("Original upstream repository", "Оригинальный репозиторий"), upstream);
-                    }
-                }
-                Ok((target, true)) => {
-                    println!(
-                        "{} '{}' {} ({}: {}).",
-                        tr("Palette", "Палитра"),
-                        target.theme.name,
-                        tr("installed from extra into persistent and applied", "перенесена из дополнительных в постоянные и применена"),
                         tr("author", "автор"),
                         target.theme.author
                     );
@@ -473,8 +369,8 @@ pub fn run(args: &[String]) {
                     println!(
                         "{}",
                         tr(
-                            "Run 'inerium-theme list --all' to see all available palettes.",
-                            "Запустите 'inerium-theme list --all' для просмотра всех доступных палитр."
+                            "Run 'inerium-theme list' to see all available palettes.",
+                            "Запустите 'inerium-theme list' для просмотра всех доступных палитр."
                         )
                     );
                     std::process::exit(1);

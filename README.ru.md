@@ -54,7 +54,7 @@ inerium-shell/
 ├── local/                   # Пользовательские скрипты (~/.local/bin/) и меню Dolphin KIO
 ├── scripts/install/         # Модульные стадии установки (00-helpers .. 70-summary)
 ├── system/                  # Системные udev-правила, greetd и юниты systemd
-├── themes/                  # Базовые цветовые палитры (Kanagawa Dragon, Inerium Light) и пул themes/extra/
+├── themes/                  # Поставляемые цветовые палитры (Kanagawa Dragon, Inerium Light, Tokyo Night и др.)
 ├── bootstrap.sh             # Однострочный TTY-бутстраппер
 └── install.sh               # Универсальный оркестратор установки (--bin, --from-source)
 ```
@@ -100,7 +100,7 @@ bash -c "$(curl -fsSL https://raw.githubusercontent.com/ineron01/inerium-shell/m
 > - Стандартная установка бинарников выполняется в `$XDG_DATA_HOME/inerium/shell` (по умолчанию `~/.local/share/inerium/shell`, скрытая папка — не захламляет `$HOME` и защищена от случайного удаления).
 > - Сборка из исходников размещает репозиторий в `~/inerium-shell` (видимая директория в `$HOME` для удобного просмотра и редактирования кода).
 > - Файлы конфигурации: Устанавливаются как реальные файлы прямо в `$XDG_CONFIG_HOME` (`~/.config/{hypr,waybar,kitty,rofi,mako,uwsm,gtk-3.0,gtk-4.0}`) и регистрируются в манифесте (`~/.local/state/inerium/install-manifest`), избавляя систему от хрупких симлинков каталогов. Пользовательские настройки сохраняются при обновлениях; для обновления конфигов используется флаг `--update-configs` с автоматическим созданием бэкапов `.bak.<timestamp>`.
-> - Темы и палитры: Базовые темы размещаются в `~/.config/inerium/themes/` (`kanagawa-dragon.toml`, `inerium-light.toml`, `template.toml.example`), а каталог дополнительных тем доступен в `~/.local/share/inerium/themes/extra/`.
+> - Темы и палитры: Все поставляемые темы копируются один раз в `~/.config/inerium/themes/` (вместе с `template.toml.example`). Удаления и правки пользователя сохраняются при обновлениях; для восстановления стандартных тем передайте `--restore-assets`.
 > - Бинарные файлы: Пользовательские утилиты ставятся в `~/.local/bin/`, а экран входа — в `/usr/local/bin/inerium-greeter`.
 > - Путь к репозиторию можно переопределить переменной: `INERIUM_SHELL_DIR=/любой/путь`.
 
@@ -245,8 +245,8 @@ slider_thumb      = "#e6e2cc"
 temperature = 6500 # Цветовая температура экрана в Кельвинах (6500 для нейтрального дня, 5500 для бумаги)
 ```
 
-### Каталог дополнительных тем (`themes/extra/`)
-Помимо двух основных базовых тем, Inerium содержит коллекцию популярных палитр сообщества, доступных для активации в один клик в мастере `inerium-setup` или через `inerium-theme install <id>` (что навсегда переносит палитру в `~/.config/inerium/themes/`):
+### Поставляемые темы (`themes/`)
+Помимо основных тёмной и светлой тем (`kanagawa-dragon`, `inerium-light`), Inerium включает коллекцию популярных палитр сообщества в `~/.config/inerium/themes/`:
 - **Kanagawa Lotus (`kanagawa-lotus`)**: Тёплая палитра состаренной японской бумаги (автор rebelot) с автоматическим переключением дисплея в мягкие 5500K.
 - **Kanagawa Wave (`kanagawa-wave`)**: Классическая тёмная палитра морских глубин (автор rebelot).
 - **Tokyo Night (`tokyo-night`)**: Неоновая тёмная киберпанк-палитра (автор folke).
@@ -261,10 +261,8 @@ temperature = 6500 # Цветовая температура экрана в К�
 ### Команды CLI
 - `inerium-theme new <id>` — Создать чистый шаблон темы с подробнейшими комментариями в `~/.config/inerium/themes/<id>.toml`.
 - `inerium-theme watch [id]` — Режим Live Watch: отслеживает сохранение файла и мгновенно перекомпилирует и применяет тему на лету.
-- `inerium-theme preview <id>` — Быстрый просмотр любой темы из пула extra без её копирования.
-- `inerium-theme list` — Показать активные темы (`--all` — показать все включая дополнительные, `--json` — машинный вывод).
-- `inerium-theme set <id>` — Применить тему по её идентификатору (автоматически скопирует из extra, если нужно).
-- `inerium-theme install <id>` — Перенести тему из дополнительных в постоянные (`~/.config/inerium/themes/`) и применить.
+- `inerium-theme list [--json]` — Показать доступные темы из `~/.config/inerium/themes/` (`--json` — машинный вывод).
+- `inerium-theme set <id>` — Применить тему по её идентификатору.
 - `inerium-theme toggle` — Быстрое переключение между светлой и тёмной темой.
 - `inerium-theme reload` — Перезагрузить и повторно применить активную тему из текущей конфигурации.
 - `inerium-theme current` — Вывести идентификатор текущей активной темы.
