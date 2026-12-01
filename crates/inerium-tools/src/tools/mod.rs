@@ -2,12 +2,16 @@
 
 pub mod battery;
 pub mod bluetooth;
+pub mod check;
+pub mod cli;
 pub mod clipboard;
 pub mod clock;
 pub mod dnd;
+pub mod greeter;
 pub mod hotspot;
 pub mod hwmon;
 pub mod hypr_ipc_bridge;
+pub mod init;
 pub mod layout;
 pub mod network;
 pub mod osd_watcher;
@@ -19,6 +23,7 @@ pub mod wallpaper;
 /// Run a tool by its name or alias.
 pub fn run_tool(name: &str, args: &[String]) -> Result<(), String> {
     match name {
+        "inerium" => cli::run(args),
         "inerium-battery" | "battery" => battery::run(args),
         "inerium-bluetooth" | "bluetooth" => bluetooth::run(args),
         "inerium-clock" | "clock" => clock::run(args),

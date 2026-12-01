@@ -3,6 +3,6 @@ Description=Inerium Background Package Updates Cache Updater
 
 [Service]
 Type=oneshot
-ExecStart=%h/.local/bin/inerium-updates --check
+ExecStart=/usr/bin/env inerium-updates --check
 IOSchedulingClass=idle
 CPUSchedulingPolicy=idle

@@ -40,8 +40,8 @@ elif [[ -n "${active_phys_gw:-}" ]] && ! [[ "$current_t200" =~ (^|[[:space:]])vi
 fi
 
 if [[ "$need_refresh" -eq 1 ]]; then
-    if ! /usr/local/bin/novpn-up >/dev/null; then
-        echo "novpn-exec: failed to configure direct routing via /usr/local/bin/novpn-up" >&2
+    if ! /usr/bin/novpn-up >/dev/null; then
+        echo "novpn-exec: failed to configure direct routing via /usr/bin/novpn-up" >&2
         exit 1
     fi
 fi

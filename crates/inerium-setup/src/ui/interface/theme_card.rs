@@ -240,22 +240,7 @@ pub fn build_theme_card(status_cb: &StatusCallback, lang: Lang) -> Box {
                 return;
             }
             let home = inerium_hw::sysfs::home_dir();
-            let user_path = home.join(format!(".config/inerium/themes/{id}.toml"));
-            let final_path = if user_path.exists() {
-                user_path
-            } else {
-                let src = inerium_theme::loader::get_available_theme_roots()
-                    .into_iter()
-                    .rev()
-                    .chain(inerium_theme::loader::get_extra_theme_roots().into_iter().rev())
-                    .map(|root| root.join(format!("{id}.toml")))
-                    .find(|p| p.exists());
-                if let Some(src_path) = src {
-                    let _ = std::fs::create_dir_all(home.join(".config/inerium/themes"));
-                    let _ = std::fs::copy(&src_path, &user_path);
-                }
-                user_path
-            };
+            let final_path = home.join(format!(".config/inerium/themes/{id}.toml"));
 
             if !final_path.exists() {
                 status_c.error(&match lang {
@@ -360,24 +345,22 @@ fn populate_setup_themes(
 
     let current_id = inerium_theme::get_current_theme_id();
     let available_themes = inerium_theme::load_available_themes();
-    let all_themes = inerium_theme::load_all_themes();
 
     let mut themes = Vec::new();
-    for (id, cfg) in all_themes {
+    for (id, cfg) in available_themes {
         let is_active = id == current_id;
-        let is_extra = !available_themes.contains_key(&id);
         let name = cfg.theme.name.clone();
         let variant = cfg.theme.variant.clone();
         if is_active {
             selected_id.replace(id.clone());
             selected_name.replace(name.clone());
         }
-        themes.push((id, name, variant, is_active, is_extra));
+        themes.push((id, name, variant, is_active));
     }
 
     let buttons: Rc<RefCell<Vec<(String, Button)>>> = Rc::new(RefCell::new(Vec::new()));
 
-    for (id, name, variant, is_active, is_extra) in themes {
+    for (id, name, variant, is_active) in themes {
         let btn = Button::new();
         btn.add_css_class("wall-card");
         btn.set_size_request(140, -1);
@@ -396,12 +379,6 @@ fn populate_setup_themes(
         let ico = Label::new(Some(ico_str));
         ico.add_css_class("card-title");
         top_row.append(&ico);
-
-        if is_extra {
-            let extra_badge = Label::new(Some("[extra]"));
-            extra_badge.add_css_class("card-meta");
-            top_row.append(&extra_badge);
-        }
         inner.append(&top_row);
 
         let title = Label::new(Some(&name));
@@ -516,8 +493,8 @@ fn populate_setup_themes(
             }
         }
 
-        let all_themes = inerium_theme::load_all_themes();
-        if let Some(cfg) = all_themes.get(&current_id) {
+        let available_themes = inerium_theme::load_available_themes();
+        if let Some(cfg) = available_themes.get(&current_id) {
             sel_name.replace(cfg.theme.name.clone());
         }
         true

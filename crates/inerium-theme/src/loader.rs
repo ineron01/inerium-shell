@@ -36,28 +36,23 @@ pub fn scan_dir_for_themes(dir: &Path, map: &mut BTreeMap<String, ThemeConfig>) 
     }
 }
 
+pub fn get_user_themes_dir() -> PathBuf {
+    get_home().join(".config/inerium/themes")
+}
+
 pub fn get_available_theme_roots() -> Vec<PathBuf> {
-    let home = get_home();
-    let mut theme_roots = vec![
-        PathBuf::from("/usr/share/inerium-shell/themes"),
-        PathBuf::from("/usr/share/inerium/themes"),
-        home.join(".local/share/inerium/themes"),
-    ];
-
-    if let Ok(dir) = std::env::var("INERIUM_SHELL_DIR")
-        && !dir.is_empty()
-    {
-        theme_roots.push(PathBuf::from(dir).join("themes"));
-    }
-
-    theme_roots.push(home.join(".config/inerium/themes"));
-    theme_roots
+    vec![get_user_themes_dir()]
 }
 
 pub fn load_available_themes() -> BTreeMap<String, ThemeConfig> {
     let mut map = BTreeMap::new();
+    let user_dir = get_user_themes_dir();
+    if user_dir.exists() {
+        scan_dir_for_themes(&user_dir, &mut map);
+        return map;
+    }
 
-    // 1. Embedded fallbacks (Default Dark & Default Light)
+    // Embedded fallbacks when ~/.config/inerium/themes does not exist yet
     if let Ok(c) = parse_theme_toml(EMBEDDED_DRAGON) {
         map.insert(c.theme.id.clone(), c);
     }
@@ -65,36 +60,6 @@ pub fn load_available_themes() -> BTreeMap<String, ThemeConfig> {
         map.insert(c.theme.id.clone(), c);
     }
 
-    for root in &get_available_theme_roots() {
-        scan_dir_for_themes(root, &mut map);
-    }
-
-    map
-}
-
-pub fn get_extra_theme_roots() -> Vec<PathBuf> {
-    let home = get_home();
-    let mut roots = vec![
-        PathBuf::from("/usr/share/inerium-shell/themes/extra"),
-        PathBuf::from("/usr/share/inerium/themes/extra"),
-        home.join(".local/share/inerium/themes/extra"),
-    ];
-    if let Ok(dir) = std::env::var("INERIUM_SHELL_DIR")
-        && !dir.is_empty()
-    {
-        roots.push(PathBuf::from(dir).join("themes/extra"));
-    }
-    roots
-}
-
-pub fn load_all_themes() -> BTreeMap<String, ThemeConfig> {
-    let mut map = BTreeMap::new();
-    for root in get_extra_theme_roots() {
-        scan_dir_for_themes(&root, &mut map);
-    }
-    // Themes from load_available_themes (system and user's ~/.config/inerium/themes)
-    // take precedence over extra themes with identical IDs.
-    map.extend(load_available_themes());
     map
 }
 
@@ -104,43 +69,6 @@ pub fn is_valid_theme_id(id: &str) -> bool {
         && id
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-}
-
-pub fn install_extra_theme(id: &str) -> Result<ThemeConfig, String> {
-    if !is_valid_theme_id(id) {
-        return Err(format!("Invalid theme ID: {id}"));
-    }
-    let home = get_home();
-    let dest_dir = home.join(".config/inerium/themes");
-    let dest_file = dest_dir.join(format!("{id}.toml"));
-
-    if dest_file.exists()
-        && let Ok(content) = fs::read_to_string(&dest_file)
-        && let Ok(cfg) = parse_theme_toml(&content)
-    {
-        return Ok(cfg);
-    }
-
-    for root in get_extra_theme_roots() {
-        let src = root.join(format!("{id}.toml"));
-        if src.exists() {
-            let _ = fs::create_dir_all(&dest_dir);
-            if let Err(e) = fs::copy(&src, &dest_file) {
-                return Err(format!("{}: {e}", inerium_i18n::tr("Failed to copy theme file", "Не удалось скопировать файл темы")));
-            }
-            if let Ok(content) = fs::read_to_string(&dest_file)
-                && let Ok(cfg) = parse_theme_toml(&content)
-            {
-                return Ok(cfg);
-            }
-        }
-    }
-
-    let err_template = inerium_i18n::tr(
-        "Theme '{}' not found in extra palettes.",
-        "Тема '{}' не найдена в дополнительных палитрах."
-    );
-    Err(err_template.replace("{}", id))
 }
 
 pub fn resolve_theme_alias(input_id: &str) -> &str {
@@ -187,10 +115,9 @@ pub fn get_current_theme_id() -> String {
 pub fn load_theme_by_id(id: &str) -> Result<ThemeConfig, String> {
     let resolved = resolve_theme_alias(id);
     let available = load_available_themes();
-    if let Some(cfg) = available.get(resolved) {
-        return Ok(cfg.clone());
-    }
-    install_extra_theme(resolved)
+    available.get(resolved).cloned().ok_or_else(|| {
+        inerium_i18n::tr("Theme '{}' not found.", "Тема '{}' не найдена.").replace("{}", resolved)
+    })
 }
 
 pub fn resolve_status_theme<'a>(
@@ -223,33 +150,23 @@ pub fn resolve_toggle_target_id(
     }
 }
 
-/// Resolves a theme by ID or alias (promoting from extra if needed) and applies it.
-/// Returns `(theme, promoted_from_extra)`.
-pub fn set_theme_by_id(id: &str) -> Result<(ThemeConfig, bool), String> {
+/// Resolves a theme by ID or alias and applies it.
+pub fn set_theme_by_id(id: &str) -> Result<ThemeConfig, String> {
     let input_id = id.trim().to_lowercase();
     let target_id = resolve_theme_alias(&input_id);
-    let active_themes = load_available_themes();
-
-    if let Some(target) = active_themes.get(target_id) {
-        crate::apply::apply_theme(target);
-        return Ok((target.clone(), false));
-    }
-
-    let target = install_extra_theme(target_id)?;
+    let target = load_theme_by_id(target_id)?;
     crate::apply::apply_theme(&target);
-    Ok((target, true))
+    Ok(target)
 }
 
 /// Toggles between dark and light variants of the active theme and applies it.
 pub fn toggle_theme() -> Result<ThemeConfig, String> {
     let cur_id = get_current_theme_id();
     let active_themes = load_available_themes();
-    let all_themes = load_all_themes();
-    let target_id = resolve_toggle_target_id(&cur_id, &all_themes, &active_themes);
+    let target_id = resolve_toggle_target_id(&cur_id, &active_themes, &active_themes);
 
     let target = active_themes
         .get(target_id)
-        .or_else(|| all_themes.get(target_id))
         .cloned()
         .ok_or_else(|| format!("target palette '{target_id}' not found"))?;
 
@@ -270,54 +187,36 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_user_theme_overrides_extra_theme() {
+    fn test_scan_dir_respects_deleted_themes() {
         let temp_base = std::env::temp_dir().join(format!("inerium-test-theme-{}", std::process::id()));
-        let extra_dir = temp_base.join("extra");
-        let user_dir = temp_base.join("user");
-        let _ = fs::create_dir_all(&extra_dir);
+        let user_dir = temp_base.join("themes");
         let _ = fs::create_dir_all(&user_dir);
 
-        let mut extra_cfg = parse_theme_toml(EMBEDDED_DRAGON).unwrap();
-        extra_cfg.theme.id = "custom-override".to_string();
-        extra_cfg.theme.name = "Stock Extra Theme".to_string();
-
-        let mut user_cfg = extra_cfg.clone();
-        user_cfg.theme.name = "User Overridden Theme".to_string();
-
-        fs::write(extra_dir.join("custom-override.toml"), toml::to_string(&extra_cfg).unwrap()).unwrap();
-        fs::write(user_dir.join("custom-override.toml"), toml::to_string(&user_cfg).unwrap()).unwrap();
+        let mut cfg = parse_theme_toml(EMBEDDED_DRAGON).unwrap();
+        cfg.theme.id = "custom-test".to_string();
+        let theme_file = user_dir.join("custom-test.toml");
+        fs::write(&theme_file, toml::to_string(&cfg).unwrap()).unwrap();
 
         let mut map = BTreeMap::new();
-        // 1. Scan extra themes first
-        scan_dir_for_themes(&extra_dir, &mut map);
-        assert_eq!(
-            map.get("custom-override").map(|c| c.theme.name.as_str()),
-            Some("Stock Extra Theme")
-        );
-
-        // 2. Scan user themes second (representing load_available_themes extending over extra)
         scan_dir_for_themes(&user_dir, &mut map);
-        assert_eq!(
-            map.get("custom-override").map(|c| c.theme.name.as_str()),
-            Some("User Overridden Theme")
-        );
+        assert!(map.contains_key("custom-test"));
+
+        let _ = fs::remove_file(&theme_file);
+        let mut map_after = BTreeMap::new();
+        scan_dir_for_themes(&user_dir, &mut map_after);
+        assert!(!map_after.contains_key("custom-test"));
 
         let _ = fs::remove_dir_all(&temp_base);
     }
 
     #[test]
-    fn test_all_system_and_extra_themes_validity() {
+    fn test_all_bundled_themes_validity() {
         let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap();
         let themes_dir = repo_root.join("themes");
-        let extra_dir = themes_dir.join("extra");
 
-        let mut theme_paths = vec![
-            themes_dir.join("kanagawa-dragon.toml"),
-            themes_dir.join("inerium-light.toml"),
-            themes_dir.join("template.toml.example"),
-        ];
+        let mut theme_paths = vec![themes_dir.join("template.toml.example")];
 
-        for entry in fs::read_dir(&extra_dir).expect("read extra dir").flatten() {
+        for entry in fs::read_dir(&themes_dir).expect("read themes dir").flatten() {
             if entry.path().extension().is_some_and(|e| e == "toml") {
                 theme_paths.push(entry.path());
             }

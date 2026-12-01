@@ -18,7 +18,7 @@ pub struct BrowserItem {
 }
 
 pub fn detect_installed_browsers() -> Option<(String, Vec<BrowserItem>)> {
-    for helper in ["novpn-desktop", "/usr/local/bin/novpn-desktop"] {
+    for helper in ["novpn-desktop", "/usr/bin/novpn-desktop", "/usr/local/bin/novpn-desktop"] {
         if let Ok(out) = Command::new(helper).arg("--json").output()
             && out.status.success()
             && let Ok(list) = serde_json::from_slice::<Vec<BrowserItem>>(&out.stdout)

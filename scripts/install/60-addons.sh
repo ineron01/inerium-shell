@@ -56,8 +56,8 @@ install_msi_ec_addon() {
         fi
 
         if [[ -n "$fan_bin_src" && -f "$fan_bin_src" ]]; then
-            install_root_if_changed 755 "$fan_bin_src" /usr/local/bin/msi-fan-regulator || return 1
-            manifest_record_system_file "/usr/local/bin/msi-fan-regulator"
+            install_root_if_changed 755 "$fan_bin_src" /usr/bin/msi-fan-regulator || return 1
+            manifest_record_system_file "/usr/bin/msi-fan-regulator"
             manifest_record_system_unit "msi-fan-regulator.service"
             if [[ "$DRY_RUN" -eq 0 ]]; then
                 sudo udevadm control --reload-rules || true
@@ -68,11 +68,11 @@ install_msi_ec_addon() {
                     sudo systemctl restart msi-fan-regulator.service || true
                 fi
             fi
-        elif [[ -x "/usr/local/bin/msi-fan-regulator" ]]; then
-            manifest_record_system_file "/usr/local/bin/msi-fan-regulator"
+        elif [[ -x "/usr/bin/msi-fan-regulator" ]]; then
+            manifest_record_system_file "/usr/bin/msi-fan-regulator"
             manifest_record_system_unit "msi-fan-regulator.service"
         elif [[ "$DRY_RUN" -eq 1 ]]; then
-            printf '[DRY-RUN] install msi-fan-regulator -> /usr/local/bin/msi-fan-regulator\n'
+            printf '[DRY-RUN] install msi-fan-regulator -> /usr/bin/msi-fan-regulator\n'
         fi
     fi
 }
@@ -153,7 +153,7 @@ install_novpn_addon() {
     local novpn_sys="$REPO_DIR/system/novpn"
     if [[ -d "$novpn_sys" ]]; then
         for script in "$novpn_sys/bin"/novpn*; do
-            [[ -f "$script" ]] && { install_root_if_changed 755 "$script" "/usr/local/bin/$(basename "$script")" || return 1; }
+            [[ -f "$script" ]] && { install_root_if_changed 755 "$script" "/usr/bin/$(basename "$script")" || return 1; }
         done
         install_root_if_changed 644 "$novpn_sys/systemd/novpn.service" /etc/systemd/system/novpn.service || return 1
         if [[ -f "$novpn_sys/sudoers.d/inerium-novpn.template" ]]; then
@@ -231,8 +231,6 @@ install_converter_addon() {
         name="$(basename "$desktop")"
         link_item "$desktop" "$HOME/.local/share/kio/servicemenus/$name"
     done
-
-    fetch_silueta_model
 }
 
 install_github_addon() {
@@ -258,8 +256,6 @@ deploy_selected_addons() {
 
     if [[ "$WITH_CONVERTER" -eq 1 ]]; then
         run_live_dryrun_aware_step "Configuring Dolphin Converter addon..." install_converter_addon
-    elif [[ "$FETCH_MODEL" -eq 1 ]]; then
-        fetch_silueta_model
     fi
 
     if [[ "$WITH_MSI_EC" -eq 1 ]]; then

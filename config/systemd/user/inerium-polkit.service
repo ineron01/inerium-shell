@@ -6,7 +6,7 @@ ConditionEnvironment=WAYLAND_DISPLAY
 
 [Service]
 Type=simple
-ExecStart=%h/.local/bin/inerium-polkit
+ExecStart=/usr/bin/env inerium-polkit
 Slice=session.slice
 TimeoutStopSec=5sec
 Restart=on-failure

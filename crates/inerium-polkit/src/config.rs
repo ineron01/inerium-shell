@@ -33,7 +33,6 @@ impl SystemConfig {
             xdg_config_home
                 .as_ref()
                 .map(|c| c.join("inerium/polkit.toml")),
-            Some(PathBuf::from("/usr/local/etc/inerium-polkit/config.toml")),
             Some(PathBuf::from("/etc/inerium-polkit/config.toml")),
         ];
 

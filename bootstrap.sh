@@ -1,163 +1,123 @@
 #!/usr/bin/env bash
 # ============================================================================
-# inerium-shell/bootstrap.sh — One-command TTY/DE bootstrap for Arch/CachyOS
+# inerium-shell/bootstrap.sh — Compact AUR bootstrap for Arch/CachyOS
 # ============================================================================
 set -euo pipefail
 
-REPO_URL="${INERIUM_SHELL_REPO:-${INERIUM_DESKTOP_REPO:-https://github.com/ineron01/inerium-shell.git}}"
-LOG_FILE="/tmp/inerium-install-${UID}.log"
 DRY_RUN=0
-SKIP_PKGS=0
-FROM_SOURCE=0
+YES_MODE=0
+AUR_HELPER=""
 
 for arg in "$@"; do
     case "$arg" in
-        --dry-run)     DRY_RUN=1 ;;
-        --skip-pkgs)   SKIP_PKGS=1 ;;
-        --from-source) FROM_SOURCE=1 ;;
+        --dry-run) DRY_RUN=1 ;;
+        --yes|-y)  YES_MODE=1 ;;
+        -h|--help)
+            cat <<'EOF'
+Usage: bootstrap.sh [--dry-run] [--yes]
+  --dry-run   Print actions without modifying the system
+  --yes, -y   Non-interactive mode (installs inerium-shell-bin + MSI addon on MSI hardware)
+EOF
+            exit 0
+            ;;
+        *)
+            echo "ERROR: Unknown argument: $arg" >&2
+            exit 2
+            ;;
     esac
 done
 
-# Target directory resolution:
-# 1. Environment override (INERIUM_SHELL_DIR / INERIUM_DESKTOP_DIR)
-# 2. Local execution check (if run from an existing local clone)
-# 3. Visible home directory for source builds (~/inerium-shell)
-# 4. Standard XDG data directory for prebuilt binaries (~/.local/share/inerium/shell)
-if [[ -n "${INERIUM_SHELL_DIR:-}" ]]; then
-    TARGET_DIR="$INERIUM_SHELL_DIR"
-elif [[ -n "${INERIUM_DESKTOP_DIR:-}" ]]; then
-    TARGET_DIR="$INERIUM_DESKTOP_DIR"
-elif [[ -f "${BASH_SOURCE[0]:-}" && -f "$(dirname "${BASH_SOURCE[0]}")/install.sh" ]]; then
-    TARGET_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-elif [[ "$FROM_SOURCE" -eq 1 ]]; then
-    TARGET_DIR="$HOME/inerium-shell"
-elif [[ -d "${XDG_DATA_HOME:-$HOME/.local/share}/inerium-shell" && ! -d "${XDG_DATA_HOME:-$HOME/.local/share}/inerium/shell" ]]; then
-    TARGET_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/inerium-shell"
-else
-    TARGET_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/inerium/shell"
+if [[ "${EUID:-$(id -u)}" -eq 0 ]]; then
+    echo "ERROR: Do not run bootstrap.sh as root. Run as your regular user (with sudo)." >&2
+    exit 1
 fi
 
-cd "$HOME" 2>/dev/null || true
+if ! command -v pacman >/dev/null 2>&1; then
+    echo "ERROR: pacman not found. This installer targets Arch Linux / CachyOS." >&2
+    exit 1
+fi
 
-has_gum() {
-    command -v gum >/dev/null 2>&1 && [[ -t 1 ]]
-}
-
-print_banner() {
-    if has_gum; then
-        gum style \
-            --border rounded \
-            --border-foreground 212 \
-            --padding "1 3" \
-            --margin "1 0" \
-            --bold \
-            "INERIUM SHELL" \
-            "Universal Arch / CachyOS Hyprland + Rust Installer"
-    else
-        printf '\n=== INERIUM SHELL — Bootstrap ===\n\n'
-    fi
-}
-
-run_quiet_step() {
-    local title="$1"
-    shift
+run_cmd() {
     if [[ "$DRY_RUN" -eq 1 ]]; then
-        printf '[DRY-RUN] %s: %s\n' "$title" "$*"
-        return 0
-    fi
-    if has_gum; then
-        printf '\n--- %s (%s) ---\n' "$title" "$(date '+%H:%M:%S')" >> "$LOG_FILE"
-        if ! gum spin --spinner dot --title "$title" -- bash -c '"$@" >> "$0" 2>&1' "$LOG_FILE" "$@"; then
-            printf '\n[bootstrap] ERROR during: %s\n' "$title" >&2
-            printf '[bootstrap] Last 25 lines of %s:\n' "$LOG_FILE" >&2
-            tail -n 25 "$LOG_FILE" >&2 || true
-            exit 1
-        fi
+        printf '[DRY-RUN] %s\n' "$*"
     else
-        printf '[bootstrap] %s\n' "$title"
         "$@"
     fi
 }
 
-if [[ "$DRY_RUN" -eq 0 ]]; then
-    : > "$LOG_FILE"
-    if ! sudo -n true 2>/dev/null; then
-        sudo -v
-    fi
-fi
+is_msi_hardware() {
+    local vendor=""
+    [[ -r /sys/devices/virtual/dmi/id/sys_vendor ]] && vendor="$(< /sys/devices/virtual/dmi/id/sys_vendor)"
+    [[ "$vendor" =~ [Mm][Ss][Ii]|Micro-Star ]]
+}
 
-# Ensure bootstrap prerequisites (git, gum)
-if [[ "$SKIP_PKGS" -eq 0 ]] && command -v pacman >/dev/null 2>&1; then
-    declare -a missing_bootstrap=()
-    mapfile -t missing_bootstrap < <(pacman -T git gum 2>/dev/null || true)
-    if [[ ${#missing_bootstrap[@]} -gt 0 ]]; then
-        declare -a sync_dbs=(/var/lib/pacman/sync/*.db)
-        if [[ ! -e "${sync_dbs[0]}" ]]; then
-            if [[ "$DRY_RUN" -eq 1 ]]; then
-                echo "[DRY-RUN] sudo pacman -Sy --noconfirm"
-            else
-                echo "[bootstrap] Syncing pacman databases..."
-                # shellcheck disable=SC2024
-                sudo pacman -Sy --noconfirm >> "$LOG_FILE" 2>&1 || true
-            fi
-        fi
-
+ensure_aur_helper_and_gum() {
+    if command -v paru >/dev/null 2>&1; then
+        AUR_HELPER="paru"
+    elif command -v yay >/dev/null 2>&1; then
+        AUR_HELPER="yay"
+    else
+        echo "[bootstrap] Installing paru-bin from AUR..."
+        run_cmd sudo pacman -S --needed --noconfirm base-devel git
         if [[ "$DRY_RUN" -eq 1 ]]; then
-            echo "[DRY-RUN] sudo pacman -S --needed --noconfirm ${missing_bootstrap[*]}"
+            printf '[DRY-RUN] git clone https://aur.archlinux.org/paru-bin.git && makepkg -si --noconfirm\n'
         else
-            echo "[bootstrap] Installing bootstrap prerequisites (${missing_bootstrap[*]})..."
-            # shellcheck disable=SC2024
-            sudo pacman -S --needed --noconfirm "${missing_bootstrap[@]}" >> "$LOG_FILE" 2>&1 || true
+            local tmp_paru
+            tmp_paru="$(mktemp -d /tmp/inerium-paru-XXXXXX)"
+            git clone --depth 1 https://aur.archlinux.org/paru-bin.git "$tmp_paru/paru-bin"
+            (cd "$tmp_paru/paru-bin" && makepkg -si --noconfirm)
+            rm -rf "$tmp_paru"
         fi
+        AUR_HELPER="paru"
     fi
-elif ! command -v git >/dev/null 2>&1; then
-    if [[ "$DRY_RUN" -eq 1 ]]; then
-        echo "[DRY-RUN] sudo pacman -S --needed --noconfirm git"
-    else
-        sudo pacman -S --needed --noconfirm git
-    fi
-fi
 
-print_banner
-
-if [[ "$DRY_RUN" -eq 0 ]]; then
-    mkdir -p "$(dirname "$TARGET_DIR")"
-fi
-is_managed_xdg_target() {
-    local dir="$1"
-    local xdg_data="${XDG_DATA_HOME:-$HOME/.local/share}"
-    [[ "$dir" == "$xdg_data/inerium/shell" || "$dir" == "$xdg_data/inerium-shell" ]]
-}
-
-update_existing_repo() {
-    local dir="$1"
-    local dirty
-    dirty="$(git -C "$dir" status --porcelain 2>/dev/null || true)"
-
-    if [[ -n "$dirty" ]]; then
-        printf '[bootstrap] Warning: local changes detected in %s; skipping git pull.\n' "$dir" >&2
-    elif is_managed_xdg_target "$dir"; then
-        git -C "$dir" pull --ff-only || {
-            git -C "$dir" fetch --depth 1 origin main && git -C "$dir" reset --hard origin/main
-        }
-    else
-        git -C "$dir" pull --ff-only
+    if ! command -v gum >/dev/null 2>&1; then
+        run_cmd sudo pacman -S --needed --noconfirm gum
     fi
 }
-export -f is_managed_xdg_target update_existing_repo
 
-if [[ -d "$TARGET_DIR/.git" ]]; then
-    run_quiet_step "Updating repository at $TARGET_DIR..." update_existing_repo "$TARGET_DIR"
-else
-    declare -a clone_opts=()
-    if [[ "$FROM_SOURCE" -eq 0 ]]; then
-        clone_opts+=(--depth 1)
+ensure_aur_helper_and_gum
+
+declare -a ADDON_OPTIONS=(
+    "inerium-greeter-bin"
+    "inerium-camera-bin"
+    "inerium-converter-bin"
+    "inerium-novpn"
+    "inerium-msi-cooling-bin"
+)
+declare -a SELECTED_ADDONS=()
+
+if [[ "$YES_MODE" -eq 1 ]]; then
+    if is_msi_hardware; then
+        SELECTED_ADDONS+=("inerium-msi-cooling-bin")
     fi
-    run_quiet_step "Cloning inerium-shell repository..." git clone "${clone_opts[@]}" "$REPO_URL" "$TARGET_DIR"
+elif command -v gum >/dev/null 2>&1 && [[ -t 0 && -t 1 ]]; then
+    gum style --border rounded --border-foreground 212 --padding "0 2" --bold \
+        "INERIUM SHELL" "Arch / CachyOS AUR Bootstrap"
+    declare -a gum_args=(--no-limit --header "Select optional Inerium modules (Space to toggle, Enter to confirm):")
+    if is_msi_hardware; then
+        gum_args+=(--selected "inerium-msi-cooling-bin")
+    fi
+    mapfile -t SELECTED_ADDONS < <(gum choose "${gum_args[@]}" "${ADDON_OPTIONS[@]}" || true)
 fi
 
-if [[ ! -t 0 && -t 1 && -r /dev/tty ]]; then
-    exec "$TARGET_DIR/install.sh" "$@" < /dev/tty
-else
-    exec "$TARGET_DIR/install.sh" "$@"
+declare -a PKGS=("inerium-shell-bin" "${SELECTED_ADDONS[@]}")
+echo "[bootstrap] Installing packages via ${AUR_HELPER}: ${PKGS[*]}"
+run_cmd "$AUR_HELPER" -S --needed "${PKGS[@]}"
+
+echo "[bootstrap] Initializing user configuration..."
+run_cmd inerium init
+
+if printf '%s\n' "${SELECTED_ADDONS[@]}" | grep -qx "inerium-greeter-bin"; then
+    if [[ "$YES_MODE" -eq 1 || "$DRY_RUN" -eq 1 ]]; then
+        run_cmd sudo inerium greeter enable
+    elif command -v gum >/dev/null 2>&1 && [[ -t 0 && -t 1 ]]; then
+        if gum confirm "Enable greetd + inerium-greeter now? (sudo inerium greeter enable)"; then
+            run_cmd sudo inerium greeter enable
+        fi
+    else
+        echo "[bootstrap] To enable the login greeter later, run: sudo inerium greeter enable"
+    fi
 fi
+
+echo "[bootstrap] Done! Reboot or start Hyprland to enter Inerium Shell."

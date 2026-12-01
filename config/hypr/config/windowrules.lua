@@ -2,7 +2,6 @@
 
 -- Generic floating position
 hl.window_rule({ match = { float = true }, persistent_size = true })
-hl.window_rule({ match = { class = "^(org\\.inerium\\.setup|inerium-setup)$" }, float = true, center = true, size = { "900", "640" } })
 
 -- Picture-in-Picture
 hl.window_rule({
@@ -83,13 +82,6 @@ hl.window_rule({
     size = { "720", "560" },
 })
 
-hl.window_rule({
-    match = { class = "^(phone-webcam-gui|org\\.inerium\\.camera)$" },
-    float = true,
-    center = true,
-    size = { "380", "560" },
-})
-
 -- Float Common Modals
 local modalMatches = {
     { title = "^(Open|Authentication Required|Add Folder to Workspace|Choose Files|Save As|Confirm to replace files|File Operation Progress)$" },
@@ -108,14 +100,6 @@ hl.window_rule({
     float  = true,
     center = true,
     size   = { "1000", "700" },
-})
-
--- Окно ввода пароля Polkit (подтверждение действий суперпользователя)
-hl.window_rule({
-    match                = { class = "^(org\\.inerium\\.polkit|inerium-polkit|hyprpolkitagent)$" },
-    float                = true,
-    center               = true,
-    no_shortcuts_inhibit = true,
 })
 
 -- Ignore maximize requests from all apps. You'll probably like this.
@@ -137,46 +121,4 @@ hl.window_rule({
         pin        = false,
     },
     no_focus = true,
-})
-
-
--- Layer rules for Waybar, Mako and Rofi blur
-hl.layer_rule({
-    name = "waybar-blur",
-    match = { namespace = "^waybar$" },
-    blur = true,
-    ignore_alpha = 0.5,
-})
-
-hl.layer_rule({
-    name = "mako-blur",
-    match = { namespace = "^mako$" },
-    blur = true,
-    ignore_alpha = 0.5,
-})
-
-hl.layer_rule({
-    name = "rofi-blur",
-    match = { namespace = "^rofi$" },
-    blur = true,
-    ignore_alpha = 0.5,
-})
-
--- Universal Converter Dialog (Dolphin -> "Convert to...")
-hl.window_rule({
-    match = { title = "^(Универсальный конвертер|Universal Converter|Dolphin Converter)$" },
-    float = true,
-    size  = { 320, 400 },
-    move  = {
-        "max(20, min(cursor_x - 160, monitor_w - window_w - 20))",
-        "max(20, min(cursor_y - 200, monitor_h - window_h - 20))"
-    }
-})
-
--- Converter Error Dialog
-hl.window_rule({
-    match  = { title = "^(Ошибка конвертации|Conversion Error)$" },
-    float  = true,
-    size   = { 520, 320 },
-    center = true
 })

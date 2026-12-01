@@ -44,12 +44,47 @@ pub fn home_dir() -> PathBuf {
 
 pub fn config_dir() -> PathBuf {
     std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| home_dir().join(".config"))
 }
 
+pub fn data_dir() -> PathBuf {
+    std::env::var_os("XDG_DATA_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home_dir().join(".local/share"))
+}
+
 pub fn cache_dir() -> PathBuf {
     std::env::var_os("XDG_CACHE_HOME")
+        .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| home_dir().join(".cache"))
+}
+
+/// Returns ordered asset search directories following:
+/// `$XDG_CONFIG_HOME -> $XDG_DATA_HOME -> /usr/share/inerium-shell`
+/// with repository/legacy fallbacks.
+pub fn asset_search_dirs(subdir: &str) -> Vec<PathBuf> {
+    let home = home_dir();
+    let data = data_dir();
+    let mut dirs = vec![
+        config_dir().join("inerium").join(subdir),
+        data.join("inerium").join(subdir),
+        data.join("inerium/shell/assets").join(subdir),
+        data.join("inerium-shell/assets").join(subdir),
+    ];
+
+    if let Some(shell_dir) = std::env::var_os("INERIUM_SHELL_DIR").filter(|v| !v.is_empty()) {
+        let base = PathBuf::from(shell_dir);
+        dirs.push(base.join(subdir));
+        dirs.push(base.join("assets").join(subdir));
+    }
+
+    dirs.push(home.join("inerium-shell/assets").join(subdir));
+    dirs.push(home.join("Repos/inerium-shell/assets").join(subdir));
+    dirs.push(PathBuf::from("/usr/share/inerium-shell").join(subdir));
+    dirs.push(PathBuf::from("/usr/share/inerium").join(subdir));
+    dirs
 }

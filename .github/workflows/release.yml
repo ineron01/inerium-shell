@@ -1,4 +1,4 @@
-name: Build and Release Inerium Binaries
+name: Build and Release Inerium Shell
 
 on:
   push:
@@ -8,82 +8,32 @@ on:
     - cron: '0 4 * * *'
   workflow_dispatch:
     inputs:
-      tag:
-        description: "Release tag name (e.g. v0.2.5)"
-        required: true
-        default: "v0.2.5"
+      force_rebuild:
+        description: "Force ABI rebuild and bump pkgrel even if ldd -r passes"
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: write
 
 jobs:
   check-abi:
-    name: Check Rolling Binaries ABI
-    if: github.event_name == 'schedule'
+    name: Resolve Release & Check ABI
     runs-on: ubuntu-latest
     container:
       image: archlinux:base-devel
       options: --user root
     outputs:
-      needs_rebuild: ${{ steps.check.outputs.needs_rebuild }}
+      version: ${{ steps.resolve.outputs.version }}
+      tag: ${{ steps.resolve.outputs.tag }}
+      next_pkgrel: ${{ steps.resolve.outputs.next_pkgrel }}
+      needs_build: ${{ steps.abi.outputs.needs_build }}
     steps:
-      - name: Install runtime dependencies
+      - name: Install check dependencies
         run: |
           pacman -Syu --noconfirm --needed \
-            curl tar \
-            gtk4 gtk4-layer-shell vte4 \
-            pango cairo gdk-pixbuf2 glib2 \
-            gstreamer gst-plugins-base-libs
-
-      - name: Check ABI health
-        id: check
-        run: |
-          ARCHIVE_URL="https://github.com/${{ github.repository }}/releases/download/rolling/inerium-binaries-linux-x86_64.tar.gz"
-          mkdir -p /tmp/abi-check
-          echo "Fetching $ARCHIVE_URL..."
-          HTTP_CODE=$(curl -sSL -w "%{http_code}" -o /tmp/abi-check/archive.tar.gz "$ARCHIVE_URL" || true)
-          if [ "$HTTP_CODE" != "200" ]; then
-            echo "Rolling release archive not found (HTTP $HTTP_CODE). Rebuild needed."
-            echo "needs_rebuild=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          if ! tar -xzf /tmp/abi-check/archive.tar.gz -C /tmp/abi-check 2>/dev/null; then
-            echo "Failed to extract rolling archive. Rebuild needed."
-            echo "needs_rebuild=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          NEEDS_REBUILD=false
-          for bin in \
-            inerium-ctl inerium-shell inerium-setup dolphin-convert \
-            inerium-greeter inerium-camera inerium-polkit msi-fan-regulator; do
-            if [ ! -f "/tmp/abi-check/$bin" ]; then
-              echo "Binary $bin missing from archive. Rebuild needed."
-              NEEDS_REBUILD=true
-              break
-            fi
-            MISSING=$(ldd "/tmp/abi-check/$bin" 2>/dev/null | grep "not found" || true)
-            if [ -n "$MISSING" ]; then
-              echo "ABI breakage in $bin: $MISSING"
-              NEEDS_REBUILD=true
-              break
-            fi
-          done
-          echo "needs_rebuild=$NEEDS_REBUILD" >> "$GITHUB_OUTPUT"
-
-  build-arch-x86_64:
-    name: Build Arch x86_64 Binaries
-    needs: check-abi
-    if: ${{ always() && !cancelled() && (github.event_name != 'schedule' || needs.check-abi.outputs.needs_rebuild == 'true') }}
-    runs-on: ubuntu-latest
-    container:
-      image: archlinux:base-devel
-      options: --user root
-
-    steps:
-      - name: Install build dependencies
-        run: |
-          pacman -Syu --noconfirm --needed \
-            git rust pkgconf clang mold binutils \
+            git curl jq zstd tar \
             gtk4 gtk4-layer-shell vte4 \
             pango cairo gdk-pixbuf2 glib2 \
             gstreamer gst-plugins-base-libs
@@ -93,36 +43,275 @@ jobs:
 
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve target release tag and current pkgrel
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ "${{ github.event_name }}" == "push" ]]; then
+            TAG="${{ github.ref_name }}"
+            VERSION="${TAG#v}"
+            echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+            echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+            echo "next_pkgrel=1" >> "$GITHUB_OUTPUT"
+            echo "current_pkgrel=0" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          TAG="$(git tag -l 'v*' --sort=-v:refname | head -n1 || true)"
+          if [[ -z "$TAG" ]]; then
+            echo "No v* tag found in repository." >&2
+            exit 1
+          fi
+          VERSION="${TAG#v}"
+          echo "Resolved latest tag: ${TAG} (version=${VERSION})"
+
+          API_URL="https://api.github.com/repos/${{ github.repository }}/releases/tags/${TAG}"
+          RELEASE_JSON="$(curl -fsSL -H "Authorization: Bearer ${GH_TOKEN}" "$API_URL" 2>/dev/null || echo '{}')"
+          LATEST_PKGREL="$(printf '%s' "$RELEASE_JSON" | jq -r --arg ver "$VERSION" '
+            [ .assets[]?.name // empty
+              | capture("^inerium-shell-" + $ver + "-(?<rel>[0-9]+)-x86_64\\.tar\\.zst$").rel
+              | tonumber ] | max // 0
+          ')"
+
+          NEXT_PKGREL=$((LATEST_PKGREL + 1))
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "current_pkgrel=${LATEST_PKGREL}" >> "$GITHUB_OUTPUT"
+          echo "next_pkgrel=${NEXT_PKGREL}" >> "$GITHUB_OUTPUT"
+
+      - name: Check ABI of latest release tarball
+        id: abi
+        run: |
+          if [[ "${{ github.event_name }}" == "push" ]]; then
+            echo "Tag push: full build required (pkgrel=1)."
+            echo "needs_build=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [[ "${{ inputs.force_rebuild }}" == "true" ]]; then
+            echo "force_rebuild=true: rebuild requested."
+            echo "needs_build=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          CUR_REL="${{ steps.resolve.outputs.current_pkgrel }}"
+          TAG="${{ steps.resolve.outputs.tag }}"
+          VER="${{ steps.resolve.outputs.version }}"
+          if [[ "$CUR_REL" -eq 0 ]]; then
+            echo "No release tarball found for ${TAG}; build required."
+            echo "needs_build=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          ARCHIVE="inerium-shell-${VER}-${CUR_REL}-x86_64.tar.zst"
+          URL="https://github.com/${{ github.repository }}/releases/download/${TAG}/${ARCHIVE}"
+          mkdir -p /tmp/abi-check
+          echo "Downloading ${URL}..."
+          if ! curl -fsSL -o "/tmp/abi-check/${ARCHIVE}" "$URL"; then
+            echo "Failed to download ${ARCHIVE}; rebuild required."
+            echo "needs_build=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if ! tar --zstd -xf "/tmp/abi-check/${ARCHIVE}" -C /tmp/abi-check; then
+            echo "Failed to extract ${ARCHIVE}; rebuild required."
+            echo "needs_build=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          BIN_ROOT="/tmp/abi-check/inerium-shell-${VER}/bin"
+          NEEDS_BUILD=false
+          for bin in \
+            inerium-ctl inerium-shell inerium-setup inerium-polkit \
+            inerium-greeter inerium-camera dolphin-convert msi-fan-regulator; do
+            if [[ ! -x "${BIN_ROOT}/${bin}" ]]; then
+              echo "Missing binary ${bin} in ${ARCHIVE}; rebuild required."
+              NEEDS_BUILD=true
+              break
+            fi
+            MISSING="$(ldd -r "${BIN_ROOT}/${bin}" 2>/dev/null | grep -E "not found|undefined symbol" || true)"
+            if [[ -n "$MISSING" ]]; then
+              echo "ABI breakage detected in ${bin}:"
+              printf '%s\n' "$MISSING"
+              NEEDS_BUILD=true
+              break
+            fi
+          done
+
+          if [[ "$NEEDS_BUILD" == "false" ]]; then
+            echo "ABI intact, rebuild skipped"
+          fi
+          echo "needs_build=${NEEDS_BUILD}" >> "$GITHUB_OUTPUT"
+
+  build-and-release:
+    name: Build & Publish Immutable Tarball
+    needs: check-abi
+    if: needs.check-abi.outputs.needs_build == 'true'
+    runs-on: ubuntu-latest
+    container:
+      image: archlinux:base-devel
+      options: --user root
+    outputs:
+      tarball_sha256: ${{ steps.package.outputs.tarball_sha256 }}
+    steps:
+      - name: Install build dependencies
+        run: |
+          pacman -Syu --noconfirm --needed \
+            git rust pkgconf clang lld binutils zstd tar \
+            gtk4 gtk4-layer-shell vte4 \
+            pango cairo gdk-pixbuf2 glib2 \
+            gstreamer gst-plugins-base-libs
+
+      - name: Configure git safe.directory
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: Checkout target tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.check-abi.outputs.tag }}
+          fetch-depth: 0
 
       - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@v2
 
       - name: Build Rust workspace (release)
         run: |
-          cargo build --manifest-path Cargo.toml --workspace --release
-          cargo build --manifest-path Cargo.toml -p inerium-tools --features msi-ec --bin msi-fan-regulator --release
+          cargo build --manifest-path Cargo.toml --workspace --release -j 4
+          cargo build --manifest-path Cargo.toml -p inerium-tools --features msi-ec --bin msi-fan-regulator --release -j 4
 
-      - name: Package and checksum binaries
+      - name: Build immutable release tarball
+        id: package
         run: |
-          mkdir -p dist
-          for bin in \
-            inerium-ctl inerium-shell inerium-setup dolphin-convert \
-            inerium-greeter inerium-camera inerium-polkit msi-fan-regulator; do
-            install -m 755 "target/release/$bin" "dist/$bin"
-          done
-          strip --strip-unneeded dist/* || true
-          tar -C dist -czf inerium-binaries-linux-x86_64.tar.gz .
-          sha256sum inerium-binaries-linux-x86_64.tar.gz > inerium-binaries-linux-x86_64.tar.gz.sha256
-          ls -lh inerium-binaries-linux-x86_64.tar.gz inerium-binaries-linux-x86_64.tar.gz.sha256
+          VER="${{ needs.check-abi.outputs.version }}"
+          REL="${{ needs.check-abi.outputs.next_pkgrel }}"
+          ./scripts/build-release-tarball.sh \
+            --version "$VER" \
+            --pkgrel "$REL" \
+            --out-dir dist
+          SHA="$(awk '{print $1}' "dist/inerium-shell-${VER}-${REL}-x86_64.tar.zst.sha256")"
+          echo "tarball_sha256=${SHA}" >> "$GITHUB_OUTPUT"
 
-      - name: Publish GitHub Release
+      - name: Verify PKGBUILDs & built packages with namcap
+        run: |
+          pacman -Syu --noconfirm --needed namcap
+          VER="${{ needs.check-abi.outputs.version }}"
+          REL="${{ needs.check-abi.outputs.next_pkgrel }}"
+          SHA="${{ steps.package.outputs.tarball_sha256 }}"
+          TARBALL_ABS="$(pwd)/dist/inerium-shell-${VER}-${REL}-x86_64.tar.zst"
+
+          namcap packaging/aur/inerium-shell-bin/PKGBUILD || true
+          namcap packaging/aur/inerium-shell/PKGBUILD || true
+
+          useradd -m -s /bin/bash builder || true
+          STAGE="/tmp/namcap-bin-pkg"
+          rm -rf "$STAGE"
+          cp -a packaging/aur/inerium-shell-bin "$STAGE"
+          sed -i "s|^pkgver=.*|pkgver=${VER}|" "${STAGE}/PKGBUILD"
+          sed -i "s|^pkgrel=.*|pkgrel=${REL}|" "${STAGE}/PKGBUILD"
+          sed -i "s|^source=.*|source=(\"file://${TARBALL_ABS}\")|" "${STAGE}/PKGBUILD"
+          sed -i "s|^sha256sums=.*|sha256sums=('${SHA}')|" "${STAGE}/PKGBUILD"
+          chown -R builder:builder "$STAGE"
+          su - builder -c "cd '${STAGE}' && makepkg -d --noconfirm"
+          namcap "${STAGE}/"*.pkg.tar.zst || true
+          rm -rf "$STAGE"
+
+      - name: Publish to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ github.event_name == 'schedule' && 'rolling' || (github.event_name == 'push' && github.ref_name || (inputs.tag != '' && inputs.tag || format('v0.2.{0}', github.run_number))) }}
-          name: ${{ github.event_name == 'schedule' && 'Inerium Desktop Rolling' || format('Inerium Desktop {0}', github.event_name == 'push' && github.ref_name || (inputs.tag != '' && inputs.tag || format('v0.2.{0}', github.run_number))) }}
-          prerelease: ${{ github.event_name == 'schedule' || inputs.tag == 'rolling' }}
-          make_latest: ${{ (github.event_name == 'schedule' || inputs.tag == 'rolling') && 'false' || 'true' }}
+          tag_name: ${{ needs.check-abi.outputs.tag }}
+          name: "Inerium Shell ${{ needs.check-abi.outputs.tag }}"
           generate_release_notes: true
           files: |
-            inerium-binaries-linux-x86_64.tar.gz
-            inerium-binaries-linux-x86_64.tar.gz.sha256
+            dist/*.tar.zst
+            dist/*.tar.zst.sha256
+
+  aur-publish:
+    name: Update AUR Packages
+    needs: [check-abi, build-and-release]
+    if: needs.check-abi.outputs.needs_build == 'true'
+    runs-on: ubuntu-latest
+    container:
+      image: archlinux:base-devel
+      options: --user root
+    steps:
+      - name: Configure git safe.directory
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: Checkout target tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.check-abi.outputs.tag }}
+
+      - name: Push updated PKGBUILD & .SRCINFO to AUR
+        env:
+          AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+        run: |
+          if [[ -z "${AUR_SSH_PRIVATE_KEY:-}" ]]; then
+            echo "AUR_SSH_PRIVATE_KEY secret is not configured; skipping AUR publish."
+            exit 0
+          fi
+
+          pacman -Syu --noconfirm --needed git openssh curl
+
+          VER="${{ needs.check-abi.outputs.version }}"
+          REL="${{ needs.check-abi.outputs.next_pkgrel }}"
+          BIN_SHA="${{ needs.build-and-release.outputs.tarball_sha256 }}"
+
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "$AUR_SSH_PRIVATE_KEY" > ~/.ssh/aur
+          chmod 600 ~/.ssh/aur
+          ssh-keyscan -T 10 -H aur.archlinux.org >> ~/.ssh/known_hosts
+          chmod 644 ~/.ssh/known_hosts
+          cat <<'EOF' > ~/.ssh/config
+          Host aur.archlinux.org
+            IdentityFile ~/.ssh/aur
+            User aur
+          EOF
+          chmod 600 ~/.ssh/config
+
+          git config --global user.name "Inerium CI"
+          git config --global user.email "ci@inerium.local"
+
+          # Create non-root builder user for makepkg --printsrcinfo
+          useradd -m -s /bin/bash builder || true
+
+          publish_aur_pkg() {
+            local pkg_name="$1"
+            local src_dir="$2"
+            local pkg_sha="$3"
+            local work_dir="/tmp/aur-${pkg_name}"
+
+            rm -rf "$work_dir"
+            git -c init.defaultBranch=master clone "ssh://aur@aur.archlinux.org/${pkg_name}.git" "$work_dir"
+            cp -a "${src_dir}/." "$work_dir/"
+
+            sed -i "s/^pkgver=.*/pkgver=${VER}/" "${work_dir}/PKGBUILD"
+            sed -i "s/^pkgrel=.*/pkgrel=${REL}/" "${work_dir}/PKGBUILD"
+            sed -i "s/^sha256sums=.*/sha256sums=('${pkg_sha}')/" "${work_dir}/PKGBUILD"
+
+            chown -R builder:builder "$work_dir"
+            su - builder -c "cd '${work_dir}' && makepkg --printsrcinfo > .SRCINFO"
+
+            cd "$work_dir"
+            git checkout -B master
+            if [[ -n "$(git status --porcelain)" ]]; then
+              git add -A
+              git commit -m "chore(aur): release ${pkg_name} ${VER}-${REL}"
+              git push -u origin master
+            else
+              echo "No AUR changes for ${pkg_name}."
+            fi
+          }
+
+          publish_aur_pkg "inerium-shell-bin" "packaging/aur/inerium-shell-bin" "$BIN_SHA"
+
+          if [[ "$REL" -eq 1 ]]; then
+            SRC_URL="https://github.com/${{ github.repository }}/archive/refs/tags/${{ needs.check-abi.outputs.tag }}.tar.gz"
+            SRC_SHA="$(curl -fsSL "$SRC_URL" | sha256sum | awk '{print $1}')"
+            publish_aur_pkg "inerium-shell" "packaging/aur/inerium-shell" "$SRC_SHA"
+          fi

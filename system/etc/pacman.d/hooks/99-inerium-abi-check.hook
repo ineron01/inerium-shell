@@ -1,0 +1,13 @@
+[Trigger]
+Operation = Upgrade
+Type = Package
+Target = gtk4
+Target = gtk4-layer-shell
+Target = vte4
+Target = gstreamer
+Target = gst-plugins-base-libs
+
+[Action]
+Description = Checking Inerium binaries for ABI compatibility...
+When = PostTransaction
+Exec = /usr/bin/inerium-abi-check

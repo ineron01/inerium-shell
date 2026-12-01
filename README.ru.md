@@ -54,7 +54,7 @@ inerium-shell/
 ├── local/                   # Пользовательские скрипты (~/.local/bin/) и меню Dolphin KIO
 ├── scripts/install/         # Модульные стадии установки (00-helpers .. 70-summary)
 ├── system/                  # Системные udev-правила, greetd и юниты systemd
-├── themes/                  # Базовые цветовые палитры (Kanagawa Dragon, Inerium Light) и пул themes/extra/
+├── themes/                  # Поставляемые цветовые палитры (Kanagawa Dragon, Inerium Light, Tokyo Night и др.)
 ├── bootstrap.sh             # Однострочный TTY-бутстраппер
 └── install.sh               # Универсальный оркестратор установки (--bin, --from-source)
 ```
@@ -63,54 +63,55 @@ inerium-shell/
 
 ## Способы установки и быстрый старт
 
-### 1. Однострочный бутстрап (рекомендуется)
+### 1. Пакеты AUR (рекомендуется для Arch / CachyOS)
 
-Работает одинаково как из **чистой TTY-консоли**, так и **внутри любого существующего графического окружения** (KDE Plasma, GNOME и др.):
+Установите предсобранный пакет (или `inerium-shell` для сборки из исходников) и инициализируйте пользовательские конфиги:
 
-**Короткий URL (через GitHub Pages):**
 ```bash
-curl -sL ineron01.github.io/inerium-shell | bash
+paru -S inerium-shell-bin
+inerium init
 ```
 
-**Прямой URL GitHub Raw (рекомендуемый):**
+Опциональные подпакеты:
+- `inerium-greeter-bin`: экран входа Wayland для `greetd` (включается через `sudo inerium greeter enable`)
+- `inerium-camera-bin`: виртуальная веб-камера (Android ADB/Wi-Fi → `/dev/video0`)
+- `inerium-converter-bin`: быстрый конвертер медиа и документов для Dolphin KIO
+- `inerium-novpn`: раздельная маршрутизация трафика в обход VPN
+- `inerium-msi-cooling-bin`: демон охлаждения и кривых кулеров для ноутбуков MSI
+
+> **3-зонная модель владения конфигами и управление:**
+> - **Зона A (Система, `/usr/share/inerium-shell/` и `/usr/lib/systemd/user/`):** неизменяемые ресурсы, шаблоны и юниты, управляемые `pacman`.
+> - **Зона B (Пользователь, `~/.config/`):** конфиги Hyprland, Waybar, Kitty, Rofi, Mako и темы раскладываются один раз через `inerium init` и не перезаписываются при обновлениях пакета.
+> - **Зона C (Генерируемая):** файлы `theme-tokens.*` и локальные аппаратные оверлеи, автоматически компилируемые под текущую тему и железо.
+> - **Команды CLI:** `inerium init` (первичная раскладка конфигов и включение юнитов), `inerium check [--fix]` (диагностика системы, поиск теневых бинарников и починка юнитов), `sudo inerium greeter enable` (настройка `greetd` + `inerium-greeter`).
+
+### 2. Миграция со старой установки (`install.sh` → AUR)
+
+1. Удалите старые бинарники и пользовательские юниты (сохраняет `~/.config/`):
+   ```bash
+   ./install.sh --uninstall
+   ```
+2. Установите пакеты из AUR:
+   ```bash
+   paru -S inerium-shell-bin   # + нужные опциональные подпакеты
+   ```
+3. Проверьте и восстановите службы/конфиги (и при необходимости включите гритер):
+   ```bash
+   inerium check --fix
+   sudo inerium greeter enable   # если используется inerium-greeter-bin
+   ```
+
+### 3. Альтернатива: быстрый старт с чистого TTY (`bootstrap.sh`)
+
+Для установки с чистого TTY или из клонированного репозитория без AUR-хелперов:
+
 ```bash
 bash -c "$(curl -fsSL https://raw.githubusercontent.com/ineron01/inerium-shell/main/bootstrap.sh)"
 ```
 
-- **Интерактивный TUI:** автоматически определяет оборудование (GPU, батарею/шасси ноутбука, установленный дисплейный менеджер) и предлагает быстрый выбор компонентов.
-- **Быстрые предсобранные бинарники (по умолчанию):** загружает компактные релизные архивы (~6 МБ) напрямую из GitHub Releases без долгой компиляции через Cargo.
-- **Умный откат (Smart Fallback):** автоматически переключается на локальную сборку из исходников при несовместимости динамических библиотек.
-- **Сохранение существующего окружения:** при установке поверх KDE/GNOME настраивает Inerium (`Hyprland (UWSM-Waybar)`) сессией по умолчанию в `greetd`, сохраняя KDE Plasma нетронутой и доступной для запуска.
-
-### 2. Тихая / автоматическая установка (для скриптов и SSH)
-
-```bash
-bash -c "$(curl -fsSL https://raw.githubusercontent.com/ineron01/inerium-shell/main/bootstrap.sh)" -- -y
-```
-
-### 3. Сборка из исходников
-
-Клонирует репозиторий в `~/inerium-shell` (видимая папка в домашней директории) и компилирует крейты через Cargo:
-
-```bash
-bash -c "$(curl -fsSL https://raw.githubusercontent.com/ineron01/inerium-shell/main/bootstrap.sh)" -- --from-source
-```
-
-> **Расположение репозитория и пути установки:**
-> - Стандартная установка бинарников выполняется в `$XDG_DATA_HOME/inerium/shell` (по умолчанию `~/.local/share/inerium/shell`, скрытая папка — не захламляет `$HOME` и защищена от случайного удаления).
-> - Сборка из исходников размещает репозиторий в `~/inerium-shell` (видимая директория в `$HOME` для удобного просмотра и редактирования кода).
-> - Файлы конфигурации: Устанавливаются как реальные файлы прямо в `$XDG_CONFIG_HOME` (`~/.config/{hypr,waybar,kitty,rofi,mako,uwsm,gtk-3.0,gtk-4.0}`) и регистрируются в манифесте (`~/.local/state/inerium/install-manifest`), избавляя систему от хрупких симлинков каталогов. Пользовательские настройки сохраняются при обновлениях; для обновления конфигов используется флаг `--update-configs` с автоматическим созданием бэкапов `.bak.<timestamp>`.
-> - Темы и палитры: Базовые темы размещаются в `~/.config/inerium/themes/` (`kanagawa-dragon.toml`, `inerium-light.toml`, `template.toml.example`), а каталог дополнительных тем доступен в `~/.local/share/inerium/themes/extra/`.
-> - Бинарные файлы: Пользовательские утилиты ставятся в `~/.local/bin/`, а экран входа — в `/usr/local/bin/inerium-greeter`.
-> - Путь к репозиторию можно переопределить переменной: `INERIUM_SHELL_DIR=/любой/путь`.
-
-### 4. Локальный запуск из клонированного репозитория
-
-```bash
-git clone https://github.com/ineron01/inerium-shell.git ~/inerium-shell
-cd ~/inerium-shell
-./install.sh --bin --with-greeter --with-gdrive
-```
+- **Тихий режим:** добавьте `-- -y`.
+- **Сборка из исходников:** добавьте `-- --from-source` (клонирует в `~/inerium-shell` и собирает через Cargo).
+- **Локальный запуск:** `./install.sh --bin --with-greeter --with-gdrive` (путь можно переопределить через `INERIUM_SHELL_DIR=/путь`).
 
 ---
 
@@ -245,8 +246,8 @@ slider_thumb      = "#e6e2cc"
 temperature = 6500 # Цветовая температура экрана в Кельвинах (6500 для нейтрального дня, 5500 для бумаги)
 ```
 
-### Каталог дополнительных тем (`themes/extra/`)
-Помимо двух основных базовых тем, Inerium содержит коллекцию популярных палитр сообщества, доступных для активации в один клик в мастере `inerium-setup` или через `inerium-theme install <id>` (что навсегда переносит палитру в `~/.config/inerium/themes/`):
+### Поставляемые темы (`themes/`)
+Помимо основных тёмной и светлой тем (`kanagawa-dragon`, `inerium-light`), Inerium включает коллекцию популярных палитр сообщества в `~/.config/inerium/themes/`:
 - **Kanagawa Lotus (`kanagawa-lotus`)**: Тёплая палитра состаренной японской бумаги (автор rebelot) с автоматическим переключением дисплея в мягкие 5500K.
 - **Kanagawa Wave (`kanagawa-wave`)**: Классическая тёмная палитра морских глубин (автор rebelot).
 - **Tokyo Night (`tokyo-night`)**: Неоновая тёмная киберпанк-палитра (автор folke).
@@ -261,10 +262,8 @@ temperature = 6500 # Цветовая температура экрана в К�
 ### Команды CLI
 - `inerium-theme new <id>` — Создать чистый шаблон темы с подробнейшими комментариями в `~/.config/inerium/themes/<id>.toml`.
 - `inerium-theme watch [id]` — Режим Live Watch: отслеживает сохранение файла и мгновенно перекомпилирует и применяет тему на лету.
-- `inerium-theme preview <id>` — Быстрый просмотр любой темы из пула extra без её копирования.
-- `inerium-theme list` — Показать активные темы (`--all` — показать все включая дополнительные, `--json` — машинный вывод).
-- `inerium-theme set <id>` — Применить тему по её идентификатору (автоматически скопирует из extra, если нужно).
-- `inerium-theme install <id>` — Перенести тему из дополнительных в постоянные (`~/.config/inerium/themes/`) и применить.
+- `inerium-theme list [--json]` — Показать доступные темы из `~/.config/inerium/themes/` (`--json` — машинный вывод).
+- `inerium-theme set <id>` — Применить тему по её идентификатору.
 - `inerium-theme toggle` — Быстрое переключение между светлой и тёмной темой.
 - `inerium-theme reload` — Перезагрузить и повторно применить активную тему из текущей конфигурации.
 - `inerium-theme current` — Вывести идентификатор текущей активной темы.

@@ -1,0 +1,334 @@
+# Maintainer: Ineron <ineron@users.noreply.github.com>
+pkgbase=inerium-shell-bin
+pkgname=(
+    'inerium-shell-bin'
+    'inerium-greeter-bin'
+    'inerium-camera-bin'
+    'inerium-converter-bin'
+    'inerium-novpn'
+    'inerium-msi-cooling-bin'
+)
+pkgver=0.2.5
+pkgrel=1
+arch=('x86_64')
+url='https://github.com/ineron01/inerium-shell'
+license=('GPL-3.0-or-later AND Apache-2.0')
+options=('!strip' '!debug')
+source=("https://github.com/ineron01/inerium-shell/releases/download/v${pkgver}/inerium-shell-${pkgver}-${pkgrel}-x86_64.tar.zst")
+sha256sums=('SKIP')
+
+package_inerium-shell-bin() {
+    pkgdesc='Hyprland + Rust Wayland desktop shell, control center, setup wizard, and system applets'
+    license=('GPL-3.0-or-later AND Apache-2.0')
+    provides=('inerium-shell')
+    conflicts=('inerium-shell')
+    install=inerium-shell-bin.install
+    depends=(
+        'adw-gtk-theme'
+        'bluez'
+        'bluez-utils'
+        'brightnessctl'
+        'cairo'
+        'cliphist'
+        'ddcutil'
+        'gcc-libs'
+        'gdk-pixbuf2'
+        'glib2'
+        'glibc'
+        'grim'
+        'gst-plugins-base-libs'
+        'gstreamer'
+        'gtk4'
+        'gtk4-layer-shell'
+        'gum'
+        'hypridle'
+        'hyprland'
+        'hyprlock'
+        'hyprpaper'
+        'hyprpicker'
+        'hyprsunset'
+        'inter-font'
+        'libnotify'
+        'mako'
+        'networkmanager'
+        'noto-fonts'
+        'noto-fonts-emoji'
+        'nwg-look'
+        'pacman-contrib'
+        'pango'
+        'papirus-icon-theme'
+        'pipewire-alsa'
+        'pipewire-pulse'
+        'power-profiles-daemon'
+        'qt5ct'
+        'qt6ct'
+        'rofi'
+        'satty'
+        'slurp'
+        'swayosd'
+        'ttf-jetbrains-mono-nerd'
+        'upower'
+        'uwsm'
+        'vte4'
+        'waybar'
+        'wireplumber'
+        'wl-clipboard'
+        'xdg-desktop-portal-gtk'
+        'xdg-desktop-portal-hyprland'
+        'xdg-user-dirs'
+        'xdg-utils'
+    )
+    optdepends=(
+        'bibata-cursor-theme-bin: default cursor theme (AUR)'
+        'colloid-icon-theme-git: alternative icon theme (AUR)'
+        'inerium-greeter: Wayland login greeter'
+        'inerium-camera: virtual webcam bridge'
+        'inerium-converter: Dolphin media and document converter'
+        'inerium-novpn: VPN split-tunneling helper'
+        'inerium-msi-cooling: MSI laptop EC cooling and fan curve daemon'
+        'btop: terminal system monitor'
+        'blueman: Bluetooth manager GUI'
+        'dolphin: KDE file manager'
+        'fish: friendly interactive shell'
+        'imagemagick: wallpaper thumbnail processing'
+        'kitty: GPU-accelerated terminal emulator'
+        'pavucontrol: PipeWire/PulseAudio volume control'
+        'playerctl: media player control'
+        'rclone: Google Drive synchronization'
+    )
+
+    local src="${srcdir}/inerium-shell-${pkgver}"
+
+    # Core binaries
+    local bin
+    for bin in inerium-ctl inerium-shell inerium-setup inerium-polkit; do
+        install -Dm755 "${src}/bin/${bin}" "${pkgdir}/usr/bin/${bin}"
+    done
+
+    # Multicall symlinks -> inerium-ctl
+    local applet
+    for applet in \
+        inerium \
+        hypr-ipc-bridge \
+        inerium-battery \
+        inerium-bluetooth \
+        inerium-clipboard \
+        inerium-clock \
+        inerium-dnd \
+        inerium-hotspot \
+        inerium-hwmon \
+        inerium-layout \
+        inerium-network \
+        inerium-osd-watcher \
+        inerium-popup \
+        inerium-updates \
+        inerium-wallpaper \
+        inerium-theme; do
+        ln -s inerium-ctl "${pkgdir}/usr/bin/${applet}"
+    done
+    ln -s inerium-wallpaper "${pkgdir}/usr/bin/set-wallpaper"
+
+    # Helper scripts
+    local script
+    for script in "${src}/local/bin/"*; do
+        [[ -f "$script" ]] || continue
+        install -Dm755 "$script" "${pkgdir}/usr/bin/$(basename "$script")"
+    done
+    install -Dm755 "${src}/system/usr/bin/inerium-abi-check" "${pkgdir}/usr/bin/inerium-abi-check"
+    install -Dm755 "${src}/system/usr/bin/inerium-desktop-indexer" "${pkgdir}/usr/bin/inerium-desktop-indexer"
+
+    # Assets in /usr/share/inerium-shell/
+    install -dm755 "${pkgdir}/usr/share/inerium-shell"
+    cp -a "${src}/config" "${pkgdir}/usr/share/inerium-shell/config"
+    cp -a "${src}/themes" "${pkgdir}/usr/share/inerium-shell/themes"
+    cp -a "${src}/wallpapers" "${pkgdir}/usr/share/inerium-shell/wallpapers"
+    cp -a "${src}/color-schemes" "${pkgdir}/usr/share/inerium-shell/color-schemes"
+    cp -a "${src}/first-login.d" "${pkgdir}/usr/share/inerium-shell/first-login.d"
+    rm -f "${pkgdir}/usr/share/inerium-shell/"**/silueta.onnx 2>/dev/null || true
+
+    # Systemd user units (only own inerium-* units excluding inerium-camera-bridge.service, plus hypr-ipc-bridge.service)
+    install -dm755 "${pkgdir}/usr/lib/systemd/user"
+    local unit
+    for unit in "${src}/config/systemd/user/"inerium-* "${src}/config/systemd/user/hypr-ipc-bridge.service"; do
+        [[ -f "$unit" ]] || continue
+        [[ "$(basename "$unit")" == "inerium-camera-bridge.service" ]] && continue
+        install -Dm644 "$unit" "${pkgdir}/usr/lib/systemd/user/$(basename "$unit")"
+    done
+
+    # Udev rule, ALPM hook, Wayland session, desktop entry
+    install -Dm644 "${src}/system/etc/udev/rules.d/99-inerium-hw.rules" \
+        "${pkgdir}/usr/lib/udev/rules.d/99-inerium-hw.rules"
+    install -Dm644 "${src}/system/etc/pacman.d/hooks/99-inerium-abi-check.hook" \
+        "${pkgdir}/usr/share/libalpm/hooks/99-inerium-abi-check.hook"
+    install -Dm644 "${src}/system/usr/share/wayland-sessions/hyprland-waybar.desktop" \
+        "${pkgdir}/usr/share/wayland-sessions/hyprland-waybar.desktop"
+    install -Dm644 "${src}/local/share/applications/inerium-setup.desktop" \
+        "${pkgdir}/usr/share/applications/inerium-setup.desktop"
+
+    # Licenses
+    install -Dm644 "${src}/LICENSE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+    install -Dm644 "${src}/NOTICE" "${pkgdir}/usr/share/licenses/${pkgname}/NOTICE"
+    install -Dm644 "${src}/LICENSES/Apache-2.0.txt" "${pkgdir}/usr/share/licenses/${pkgname}/Apache-2.0.txt"
+}
+
+package_inerium-greeter-bin() {
+    pkgdesc='Wayland greetd login greeter for Inerium Shell'
+    license=('GPL-3.0-or-later')
+    provides=('inerium-greeter')
+    conflicts=('inerium-greeter')
+    install=inerium-greeter-bin.install
+    depends=('cage' 'cairo' 'gcc-libs' 'gdk-pixbuf2' 'glib2' 'glibc' 'greetd' 'gtk4' 'inerium-shell' 'pango')
+
+    local src="${srcdir}/inerium-shell-${pkgver}"
+
+    install -Dm755 "${src}/bin/inerium-greeter" "${pkgdir}/usr/bin/inerium-greeter"
+    install -Dm644 "${src}/system/usr/lib/tmpfiles.d/inerium-greeter.conf" \
+        "${pkgdir}/usr/lib/tmpfiles.d/inerium-greeter.conf"
+
+    install -dm755 "${pkgdir}/usr/share/inerium-shell/greeter"
+    install -Dm644 "${src}/system/etc/greetd/config.toml" \
+        "${pkgdir}/usr/share/inerium-shell/greeter/config.toml"
+    install -Dm644 "${src}/system/etc/greetd/environments" \
+        "${pkgdir}/usr/share/inerium-shell/greeter/environments"
+    install -Dm644 "${src}/system/etc/greetd/inerium-greeter.json.template" \
+        "${pkgdir}/usr/share/inerium-shell/greeter/inerium-greeter.json.template"
+    install -Dm644 "${src}/system/etc/pam.d/greetd" \
+        "${pkgdir}/usr/share/inerium-shell/greeter/pam.d-greetd"
+
+    install -Dm644 "${src}/LICENSE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+}
+
+package_inerium-camera-bin() {
+    pkgdesc='Virtual webcam bridge and GTK4 camera manager for Inerium Shell'
+    license=('GPL-3.0-or-later')
+    provides=('inerium-camera')
+    conflicts=('inerium-camera')
+    depends=(
+        'android-tools'
+        'gcc-libs'
+        'glib2'
+        'glibc'
+        'gst-plugins-bad'
+        'gst-plugins-base'
+        'gst-plugins-base-libs'
+        'gst-plugins-good'
+        'gstreamer'
+        'gtk4'
+        'scrcpy'
+        'v4l-utils'
+        'v4l2loopback-dkms'
+        'v4l2loopback-utils'
+    )
+
+    local src="${srcdir}/inerium-shell-${pkgver}"
+
+    install -Dm755 "${src}/bin/inerium-camera" "${pkgdir}/usr/bin/inerium-camera"
+    ln -s inerium-camera "${pkgdir}/usr/bin/phone-webcam"
+    ln -s inerium-camera "${pkgdir}/usr/bin/phone-webcam-gui"
+
+    install -Dm644 "${src}/system/camera/udev/rules.d/99-phone-webcam.rules" \
+        "${pkgdir}/usr/lib/udev/rules.d/99-phone-webcam.rules"
+    install -Dm644 "${src}/system/camera/modprobe.d/v4l2loopback.conf" \
+        "${pkgdir}/usr/lib/modprobe.d/v4l2loopback.conf"
+    install -Dm644 "${src}/system/camera/modules-load.d/v4l2loopback.conf" \
+        "${pkgdir}/usr/lib/modules-load.d/v4l2loopback.conf"
+    install -Dm644 "${src}/config/systemd/user/inerium-camera-bridge.service" \
+        "${pkgdir}/usr/lib/systemd/user/inerium-camera-bridge.service"
+
+    install -dm755 "${pkgdir}/usr/share/applications"
+    sed 's|__HOME__/\.local/bin/inerium-camera|inerium-camera|g' \
+        "${src}/local/share/applications/phone-webcam.desktop.template" \
+        > "${pkgdir}/usr/share/applications/phone-webcam.desktop"
+    chmod 0644 "${pkgdir}/usr/share/applications/phone-webcam.desktop"
+
+    install -Dm644 "${src}/LICENSE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+}
+
+package_inerium-converter-bin() {
+    pkgdesc='Fast multi-format Dolphin KIO converter with optional AI background removal'
+    license=('GPL-3.0-or-later')
+    provides=('inerium-converter')
+    conflicts=('inerium-converter')
+    depends=('curl' 'gcc-libs' 'glibc')
+    optdepends=(
+        'dolphin: KDE KIO service menu integration'
+        'ffmpeg: audio and video format conversions'
+        'imagemagick: additional image format conversions'
+        'libreoffice-fresh: office document conversions'
+        'onnxruntime: AI background removal (--to png-nobg)'
+        'poppler: PDF conversions'
+    )
+
+    local src="${srcdir}/inerium-shell-${pkgver}"
+
+    install -Dm755 "${src}/bin/dolphin-convert" "${pkgdir}/usr/bin/dolphin-convert"
+    install -dm755 "${pkgdir}/usr/share/kio/servicemenus"
+    local kio
+    for kio in "${src}/local/share/kio/servicemenus/"converter-*.desktop; do
+        [[ -f "$kio" ]] || continue
+        install -Dm644 "$kio" "${pkgdir}/usr/share/kio/servicemenus/$(basename "$kio")"
+    done
+
+    install -Dm644 "${src}/LICENSE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+}
+
+package_inerium-novpn() {
+    pkgdesc='Network-namespace split-tunneling helper (novpn) for Inerium Shell'
+    arch=('any')
+    license=('GPL-3.0-or-later')
+    install=inerium-novpn.install
+    depends=('iproute2' 'iptables' 'networkmanager' 'sudo')
+    backup=('etc/sudoers.d/inerium-novpn')
+
+    local src="${srcdir}/inerium-shell-${pkgver}"
+
+    local bin
+    for bin in novpn novpn-desktop novpn-exec novpn-up novpn-down; do
+        install -Dm755 "${src}/system/novpn/bin/${bin}" "${pkgdir}/usr/bin/${bin}"
+    done
+
+    install -Dm644 "${src}/system/novpn/systemd/novpn.service" \
+        "${pkgdir}/usr/lib/systemd/system/novpn.service"
+    install -Dm755 "${src}/system/novpn/dispatcher.d/98-novpn-sync.sh" \
+        "${pkgdir}/usr/lib/NetworkManager/dispatcher.d/98-novpn-sync.sh"
+
+    install -dm750 "${pkgdir}/etc/sudoers.d"
+    sed 's/__USER__/%wheel/g' "${src}/system/novpn/sudoers.d/inerium-novpn.template" \
+        > "${pkgdir}/etc/sudoers.d/inerium-novpn"
+    chmod 0440 "${pkgdir}/etc/sudoers.d/inerium-novpn"
+
+    install -Dm644 "${src}/LICENSE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+}
+
+package_inerium-msi-cooling-bin() {
+    pkgdesc='MSI laptop EC cooling and fan curve regulator daemon for Inerium Shell'
+    license=('GPL-3.0-or-later')
+    provides=('inerium-msi-cooling')
+    conflicts=('inerium-msi-cooling')
+    install=inerium-msi-cooling-bin.install
+    depends=('gcc-libs' 'glibc' 'sudo')
+    optdepends=(
+        'envycontrol: hybrid GPU mode switching'
+        'msi-ec-dkms-git: MSI Embedded Controller kernel module (AUR)'
+    )
+    backup=('etc/sudoers.d/inerium-msi')
+
+    local src="${srcdir}/inerium-shell-${pkgver}"
+
+    install -Dm755 "${src}/bin/msi-fan-regulator" "${pkgdir}/usr/bin/msi-fan-regulator"
+    install -Dm644 "${src}/system/msi-cooling/systemd/system/msi-fan-regulator.service" \
+        "${pkgdir}/usr/lib/systemd/system/msi-fan-regulator.service"
+    install -Dm644 "${src}/system/msi-cooling/modprobe.d/msi-fan-regulator.conf" \
+        "${pkgdir}/usr/lib/modprobe.d/msi-fan-regulator.conf"
+    install -Dm644 "${src}/system/msi-cooling/modules-load.d/msi-ec.conf" \
+        "${pkgdir}/usr/lib/modules-load.d/msi-ec.conf"
+    install -Dm644 "${src}/system/msi-cooling/modules-load.d/msi-fan-regulator.conf" \
+        "${pkgdir}/usr/lib/modules-load.d/msi-fan-regulator.conf"
+
+    install -dm750 "${pkgdir}/etc/sudoers.d"
+    sed 's/__USER__/%wheel/g' "${src}/system/msi-cooling/sudoers.d/inerium-msi.template" \
+        > "${pkgdir}/etc/sudoers.d/inerium-msi"
+    chmod 0440 "${pkgdir}/etc/sudoers.d/inerium-msi"
+
+    install -Dm644 "${src}/LICENSE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+}

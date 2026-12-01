@@ -8,6 +8,7 @@ use inerium_tools::ipc::PidRegistry;
 use inerium_tools::tools::run_tool;
 
 const TOOLS: &[&str] = &[
+    "inerium",
     "inerium-battery",
     "inerium-bluetooth",
     "inerium-clock",

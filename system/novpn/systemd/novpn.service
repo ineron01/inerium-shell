@@ -6,8 +6,8 @@ Wants=network-online.target
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/usr/local/bin/novpn-up
-ExecStop=/usr/local/bin/novpn-down
+ExecStart=/usr/bin/novpn-up
+ExecStop=/usr/bin/novpn-down
 
 [Install]
 WantedBy=multi-user.target
