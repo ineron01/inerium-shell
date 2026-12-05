@@ -71,4 +71,4 @@ Guidelines and architectural principles for working on the Inerium Shell desktop
    cargo check --workspace
    cargo clippy --workspace -- -D warnings
    ```
-4. **Deployment:** Atomically copy `inerium-ctl` into `~/.local/bin/` and establish symlinks for all 15 applets pointing to `inerium-ctl`. System-wide `msi-fan-regulator` (when `--features msi-ec` is enabled) is deployed to `/usr/local/bin/msi-fan-regulator`.
+4. **Deployment:** Atomically copy `inerium-ctl` into `~/.local/bin/` and establish symlinks for all 15 applets pointing to `inerium-ctl`. System-wide `msi-fan-regulator` (when `--features msi-ec` is enabled) is packaged to `/usr/bin/msi-fan-regulator`.
