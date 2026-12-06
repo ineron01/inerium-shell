@@ -12,10 +12,10 @@ end
 -----------------------------------
 
 -- Application launcher (Rofi drun)
-hl.bind(mainMod .. " + Space", hl.dsp.exec_cmd(launchPrefix .. "rofi -show drun"))
+hl.bind(mainMod .. " + Space", hl.dsp.exec_cmd("inerium-ctl toggle-rofi drun"))
 
 -- Window switcher
-hl.bind(mainMod .. " + Tab", hl.dsp.exec_cmd(launchPrefix .. "rofi -show window"))
+hl.bind(mainMod .. " + Tab", hl.dsp.exec_cmd("inerium-ctl toggle-rofi window"))
 
 -- Control Center
 hl.bind(mainMod .. " + A", hl.dsp.exec_cmd("inerium-popup control"))
