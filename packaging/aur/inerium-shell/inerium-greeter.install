@@ -13,3 +13,14 @@ post_upgrade() {
       inerium greeter status
 EOF
 }
+
+pre_remove() {
+    if grep -q 'inerium-greeter' /etc/greetd/config.toml 2>/dev/null || \
+       systemctl is-enabled --quiet greetd.service 2>/dev/null; then
+        cat <<'EOF'
+==> WARNING: greetd is configured or enabled on this system.
+    Before rebooting, disable greetd or switch /etc/greetd/config.toml to another greeter:
+      sudo systemctl disable greetd.service
+EOF
+    fi
+}
