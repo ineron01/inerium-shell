@@ -160,6 +160,49 @@ fn sanitize_ini_value(s: &str) -> String {
         .collect()
 }
 
+pub fn icon_theme_search_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    let home = get_home();
+
+    if let Some(xdg_data_home) = std::env::var_os("XDG_DATA_HOME").filter(|s| !s.is_empty()) {
+        dirs.push(PathBuf::from(xdg_data_home).join("icons"));
+    } else {
+        dirs.push(home.join(".local/share/icons"));
+    }
+
+    dirs.push(home.join(".icons"));
+
+    let mut xdg_dirs = Vec::new();
+    if let Ok(raw) = std::env::var("XDG_DATA_DIRS") {
+        for segment in raw.split(':').map(str::trim).filter(|s| !s.is_empty()) {
+            xdg_dirs.push(PathBuf::from(segment).join("icons"));
+        }
+    }
+
+    if xdg_dirs.is_empty() {
+        dirs.push(PathBuf::from("/usr/local/share/icons"));
+        dirs.push(PathBuf::from("/usr/share/icons"));
+    } else {
+        dirs.extend(xdg_dirs);
+    }
+
+    dirs
+}
+
+pub fn resolve_icon_theme_in(is_dark: bool, search_dirs: &[PathBuf]) -> &'static str {
+    let preferred = if is_dark { "Colloid-Dark" } else { "Colloid-Light" };
+    let fallback = if is_dark { "Papirus-Dark" } else { "Papirus-Light" };
+
+    if search_dirs
+        .iter()
+        .any(|dir| dir.join(preferred).join("index.theme").is_file())
+    {
+        preferred
+    } else {
+        fallback
+    }
+}
+
 pub fn update_kdeglobals(path: &Path, scheme_name: &str, theme_name: &str, icon_theme: &str, kde_colors: &str) {
     let scheme_name = sanitize_ini_value(scheme_name);
     let theme_name = sanitize_ini_value(theme_name);
@@ -540,9 +583,9 @@ pub fn apply_theme(theme: &ThemeConfig) {
     let kde_colors_path = home.join(format!(".local/share/color-schemes/{}.colors", kde_scheme_name));
     let _ = atomic_write(&kde_colors_path, &kde_colors_content);
 
-    let kde_icon_theme = if is_dark { "Colloid-Dark" } else { "Colloid-Light" };
+    let kde_qt_icon_theme = resolve_icon_theme_in(is_dark, &icon_theme_search_dirs());
     let kdeglobals_path = home.join(".config/kdeglobals");
-    update_kdeglobals(&kdeglobals_path, &kde_scheme_name, &theme.theme.name, kde_icon_theme, &kde_colors_content);
+    update_kdeglobals(&kdeglobals_path, &kde_scheme_name, &theme.theme.name, kde_qt_icon_theme, &kde_colors_content);
 
     let dolphinrc_path = home.join(".config/dolphinrc");
     if let Ok(content) = fs::read_to_string(&dolphinrc_path) {
@@ -560,7 +603,7 @@ pub fn apply_theme(theme: &ThemeConfig) {
     let qtct_content = emit_qtct_colors(theme);
     for (dir_name, icon_theme) in [
         ("qt5ct", if is_dark { "Papirus-Dark" } else { "Papirus-Light" }),
-        ("qt6ct", if is_dark { "Colloid-Dark" } else { "Colloid-Light" }),
+        ("qt6ct", kde_qt_icon_theme),
     ] {
         let colors_dir = home.join(format!(".config/{}/colors", dir_name));
         let _ = fs::create_dir_all(&colors_dir);
@@ -876,5 +919,31 @@ BackgroundNormal=34,31,31
         assert_eq!(fs::read_to_string(&target).unwrap(), "new");
 
         let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_resolve_icon_theme_in() {
+        static TEST_ICON_NONCE: AtomicU64 = AtomicU64::new(0);
+        let nonce = TEST_ICON_NONCE.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!("inerium-icon-theme-test-{nonce}"));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+
+        let dirs = vec![root.clone()];
+        assert_eq!(resolve_icon_theme_in(true, &dirs), "Papirus-Dark");
+        assert_eq!(resolve_icon_theme_in(false, &dirs), "Papirus-Light");
+
+        let dark_dir = root.join("Colloid-Dark");
+        fs::create_dir_all(&dark_dir).unwrap();
+        fs::write(dark_dir.join("index.theme"), "[Icon Theme]\n").unwrap();
+        assert_eq!(resolve_icon_theme_in(true, &dirs), "Colloid-Dark");
+        assert_eq!(resolve_icon_theme_in(false, &dirs), "Papirus-Light");
+
+        let light_dir = root.join("Colloid-Light");
+        fs::create_dir_all(&light_dir).unwrap();
+        fs::write(light_dir.join("index.theme"), "[Icon Theme]\n").unwrap();
+        assert_eq!(resolve_icon_theme_in(false, &dirs), "Colloid-Light");
+
+        let _ = fs::remove_dir_all(&root);
     }
 }
