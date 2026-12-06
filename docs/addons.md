@@ -1,10 +1,10 @@
 # Inerium Shell — Optional Modules & Add-ons
 
-Inerium Shell includes optional system modules that can be installed as split AUR packages (or selected via `install.sh` flags: `--with-github`, `--with-gdrive`, `--with-converter`, `--with-camera`, `--with-msi-ec`, `--with-fan-regulator`, `--with-novpn`, `--all-addons`).
+Inerium Shell includes optional system modules that can be installed as split packages from the `[inerium]` repository (`inerium-camera-bin`, `inerium-msi-cooling-bin`, `inerium-novpn`, `inerium-converter-bin`) or standard Arch packages (`rclone`, `github-cli`).
 
 ---
 
-## 1. Inerium Camera (`--with-camera`)
+## 1. Inerium Camera (`inerium-camera-bin`)
 
 - **Description:** Native Rust/GTK4 virtual webcam manager and streamer. Turns an Android smartphone into a high-definition (1080p @ 30fps) webcam for Linux via USB ADB or wireless Wi-Fi/Hotspot.
 - **Components (AUR package `inerium-camera` / `inerium-camera-bin`):**
@@ -20,12 +20,9 @@ Inerium Shell includes optional system modules that can be installed as split AU
 
 ---
 
-## 2. MSI Cooling & Fan Regulator (`--with-msi-ec`, `--with-fan-regulator`)
+## 2. MSI Cooling & Fan Regulator (`inerium-msi-cooling-bin`)
 
 - **Description:** Patched `msi-ec` DKMS kernel driver (`msi-ec-dkms-git` package from AUR) and background software fan regulator daemon (`msi-fan-regulator`).
-- **Flags:**
-  - `--with-msi-ec`: Installs `msi-ec-dkms-git` kernel driver, udev rules, and kernel module configuration for battery threshold and platform registers.
-  - `--with-fan-regulator`: Installs and activates `msi-fan-regulator.service` (automatically implies `--with-msi-ec` if not already specified).
 - **Hardware Compatibility & Notice:**
   - Starting with version 0.18 (PR #773), `msi-ec` natively supports the Bravo 15 C7VE / C7V / C7UCX family out of the box via EC firmware prefix matching (`158NIMS1.1`).
   - The fan regulator daemon monitors CPU/GPU temperatures and dynamically regulates fan speed curves via `ec_sys` debug registers (`options ec_sys write_support=1`).
@@ -41,7 +38,7 @@ Inerium Shell includes optional system modules that can be installed as split AU
 
 ---
 
-## 3. noVPN Split-Tunneling (`--with-novpn`)
+## 3. noVPN Split-Tunneling (`inerium-novpn`)
 
 - **Description:** Lightweight network-namespace-based split-tunneling utility to route specific applications directly through the physical ISP gateway, bypassing any active global VPN (AmneziaVPN, WireGuard, OpenVPN).
 - **Components (AUR package `inerium-novpn`):**
@@ -60,7 +57,7 @@ Inerium Shell includes optional system modules that can be installed as split AU
 
 ---
 
-## 4. Google Drive Integration (`--with-gdrive`)
+## 4. Google Drive Integration (`rclone`)
 
 - **Description:** Direct background synchronization and mounting of Google Drive inside Dolphin file manager via `rclone`.
 - **Components:**
@@ -73,7 +70,7 @@ Inerium Shell includes optional system modules that can be installed as split AU
 
 ---
 
-## 5. Dolphin Converter (`--with-converter`)
+## 5. Dolphin Converter (`inerium-converter-bin`)
 
 - **Description:** High-performance native Rust context menu converter integrated directly into Dolphin KIO service menus.
 - **Components (AUR package `inerium-converter` / `inerium-converter-bin`):**
@@ -87,7 +84,7 @@ Inerium Shell includes optional system modules that can be installed as split AU
 
 ---
 
-## 6. GitHub CLI (`--with-github`)
+## 6. GitHub CLI (`github-cli`)
 
 - **Description:** Official GitHub CLI tool (`gh`) integrated with the first-login onboarding workflow for seamless authentication, HTTPS git credentials, and commit signing.
 - **Components:**

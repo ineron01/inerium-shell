@@ -1,10 +1,10 @@
 # Inerium Shell — Дополнительные модули и компоненты
 
-В состав Inerium Shell входят опциональные системные модули, которые устанавливаются как отдельные пакеты из AUR (либо через флаги `install.sh`: `--with-github`, `--with-gdrive`, `--with-converter`, `--with-camera`, `--with-msi-ec`, `--with-fan-regulator`, `--with-novpn`, `--all-addons`).
+В состав Inerium Shell входят опциональные системные модули, которые устанавливаются как отдельные пакеты из репозитория `[inerium]` (`inerium-camera-bin`, `inerium-msi-cooling-bin`, `inerium-novpn`, `inerium-converter-bin`) или системные пакеты Arch (`rclone`, `github-cli`).
 
 ---
 
-## 1. Inerium Camera (`--with-camera`)
+## 1. Inerium Camera (`inerium-camera-bin`)
 
 - **Описание:** Нативный Rust/GTK4 менеджер и стример виртуальной веб-камеры. Превращает Android-смартфон в веб-камеру высокого разрешения (1080p @ 30fps) для Linux по USB (ADB) или Wi-Fi/точке доступа.
 - **Состав (AUR-пакет `inerium-camera` / `inerium-camera-bin`):**
@@ -20,12 +20,9 @@
 
 ---
 
-## 2. Модуль охлаждения MSI (`--with-msi-ec`, `--with-fan-regulator`)
+## 2. Модуль охлаждения MSI (`inerium-msi-cooling-bin`)
 
 - **Описание:** Пропатченный DKMS-драйвер ядра `msi-ec` (пакет `msi-ec-dkms-git` из AUR) и системный демон регулировки скорости кулеров (`msi-fan-regulator`).
-- **Флаги:**
-  - `--with-msi-ec`: Устанавливает драйвер ядра `msi-ec-dkms-git`, правила udev и модули ядра для лимита батареи и регистров платформы.
-  - `--with-fan-regulator`: Устанавливает и активирует службу `msi-fan-regulator.service` (автоматически включает `--with-msi-ec`, если он не был указан).
 - **Совместимость и особенности:**
   - Начиная с версии 0.18 (PR #773), `msi-ec` поддерживает семейство Bravo 15 C7VE / C7V / C7UCX из коробки благодаря сопоставлению префикса прошивки EC (`158NIMS1.1`).
   - Демон регулятора непрерывно считывает температуры CPU/GPU и регулирует обороты кулеров через debug-регистры `ec_sys` (`options ec_sys write_support=1`).
@@ -41,7 +38,7 @@
 
 ---
 
-## 3. noVPN — обход VPN для отдельных программ (`--with-novpn`)
+## 3. noVPN — обход VPN для отдельных программ (`inerium-novpn`)
 
 - **Описание:** Легковесная утилита split-tunneling на базе изолированных сетевых пространств имен Linux (`ip netns`). Позволяет запускать выбранные приложения напрямую через физический шлюз провайдера, минуя любой глобальный VPN (AmneziaVPN, WireGuard, OpenVPN).
 - **Состав (AUR-пакет `inerium-novpn`):**
@@ -60,7 +57,7 @@
 
 ---
 
-## 4. Интеграция с Google Drive (`--with-gdrive`)
+## 4. Интеграция с Google Drive (`rclone`)
 
 - **Описание:** Прямая фоновая синхронизация и монтирование Google Диска в файловый менеджер Dolphin через `rclone`.
 - **Состав:**
@@ -73,7 +70,7 @@
 
 ---
 
-## 5. Универсальный конвертер Dolphin (`--with-converter`)
+## 5. Универсальный конвертер Dolphin (`inerium-converter-bin`)
 
 - **Описание:** Высокопроизводительный нативный Rust-конвертер, интегрированный прямо в контекстное меню Dolphin KIO.
 - **Состав (AUR-пакет `inerium-converter` / `inerium-converter-bin`):**
@@ -87,7 +84,7 @@
 
 ---
 
-## 6. Консольный клиент GitHub (`--with-github`)
+## 6. Консольный клиент GitHub (`github-cli`)
 
 - **Описание:** Официальная консольная утилита GitHub (`github-cli` / `gh`), интегрированная в сценарий первого входа для быстрой авторизации, настройки git push по HTTPS и подписи коммитов.
 - **Состав:**

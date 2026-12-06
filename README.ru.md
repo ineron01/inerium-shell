@@ -37,7 +37,7 @@
 ```
 inerium-shell/
 ├── assets/                  # Обои по умолчанию, снимки витрины и фоны экрана входа
-├── config/                  # Разворачиваемые конфигурации по манифесту (~/.config/*)
+├── config/                  # Конфигурации рабочего стола, разворачиваемые через inerium init (~/.config/*)
 ├── crates/                  # Единый воркспейс утилит на Rust
 │   ├── dolphin-converter/   # Конвертер медиа и документов для Dolphin с AI-удалением фона
 │   ├── inerium-camera/      # Менеджер виртуальной веб-камеры (Android ADB/Wi-Fi в /dev/video0)
@@ -52,11 +52,9 @@ inerium-shell/
 ├── docs/                    # Иллюстрированные руководства, горячие клавиши и инструкции
 ├── first-login.d/           # Шаги первичной авторизации (GitHub CLI, Google Drive, No-VPN маршрутизация)
 ├── local/                   # Пользовательские скрипты (~/.local/bin/) и меню Dolphin KIO
-├── scripts/install/         # Модульные стадии установки (00-helpers .. 70-summary)
 ├── system/                  # Системные udev-правила, greetd и юниты systemd
 ├── themes/                  # Поставляемые цветовые палитры (Kanagawa Dragon, Inerium Light, Tokyo Night и др.)
-├── bootstrap.sh             # Однострочный TTY-бутстраппер
-└── install.sh               # Универсальный оркестратор установки (--bin, --from-source)
+└── bootstrap.sh             # Однострочный TTY-бутстраппер
 ```
 
 ---

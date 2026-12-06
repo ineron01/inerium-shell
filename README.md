@@ -37,7 +37,7 @@ Universal CachyOS / Arch Linux desktop environment built around **Hyprland (Lua 
 ```
 inerium-shell/
 ├── assets/                  # Default wallpapers, preview showcases, and greeter background
-├── config/                  # Deployed desktop configurations managed via manifest (~/.config/*)
+├── config/                  # Deployed desktop configurations symlinked/deployed via inerium init (~/.config/*)
 ├── crates/                  # Unified Rust workspace suite
 │   ├── dolphin-converter/   # Fast document/media converter CLI with ONNX background removal
 │   ├── inerium-camera/      # High-performance virtual webcam manager (Android to /dev/video0)
@@ -52,11 +52,9 @@ inerium-shell/
 ├── docs/                    # Illustrated guides, keybindings, and module runbooks
 ├── first-login.d/           # Onboarding sign-in steps (GitHub CLI, Google Drive rclone, No-VPN routing)
 ├── local/                   # User executables (~/.local/bin/) and Dolphin KIO servicemenus
-├── scripts/install/         # Modular installation phases (00-helpers through 70-summary)
 ├── system/                  # System-wide udev rules, greetd configs, and systemd units
 ├── themes/                  # Bundled color palettes (Kanagawa Dragon, Inerium Light, Tokyo Night, etc.)
-├── bootstrap.sh             # One-command TTY bootstrap installer
-└── install.sh               # Universal idempotent orchestrator (--bin, --from-source)
+└── bootstrap.sh             # One-command TTY bootstrap installer
 ```
 
 ---
