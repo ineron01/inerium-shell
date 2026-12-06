@@ -22,5 +22,5 @@ export ELECTRON_OZONE_PLATFORM_HINT="auto"
 export _JAVA_AWT_WM_NONREPARENTING="1"
 
 # Диалог подтверждения пароля (Askpass) в стиле Inerium Dragon
-export SUDO_ASKPASS="$HOME/.local/bin/inerium-askpass"
-export SSH_ASKPASS="$HOME/.local/bin/inerium-askpass"
+export SUDO_ASKPASS="$(command -v inerium-askpass || echo /usr/bin/inerium-askpass)"
+export SSH_ASKPASS="$(command -v inerium-askpass || echo /usr/bin/inerium-askpass)"

@@ -47,7 +47,7 @@ for home_dir in /home/*; do
 done
 
 if [[ "$broken" -eq 1 ]]; then
-    echo "[inerium] Run 'inerium update --rolling' (as your user) to restore ABI-compatible binaries." >&2
+    echo "[inerium] Run 'inerium update' or 'sudo pacman -Syu' to restore ABI-compatible binaries." >&2
 fi
 
 exit 0
