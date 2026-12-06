@@ -1,6 +1,7 @@
 pub mod displays;
 pub mod integrations;
 pub mod interface;
+pub mod power;
 
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};

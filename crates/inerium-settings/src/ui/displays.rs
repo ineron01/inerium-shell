@@ -297,6 +297,13 @@ pub fn build_displays_tab(
 
     // Bottom action row for monitors
     let action_row = Box::new(Orientation::Horizontal, 8);
+    let save_btn = Button::with_label(tr(lang, "󰄬 Save & Apply", "󰄬 Сохранить и применить"));
+    save_btn.add_css_class("btn-primary");
+    if managed_overlay {
+        save_btn.set_sensitive(false);
+    }
+    action_row.append(&save_btn);
+
     let reset_btn = Button::with_label(tr(
         lang,
         "Reset to auto-detect",
@@ -715,14 +722,14 @@ pub fn build_displays_tab(
     }
 
     // Save & Apply
-    let save_fn: Rc<dyn Fn() -> Result<(), String>> = {
+    let apply_displays = {
         let read_current_configs = read_current_configs.clone();
         let paths = paths.clone();
         let populate = populate.clone();
         let win_c = win.clone();
         let displays_dirty = displays_dirty.clone();
-        Rc::new(move || {
-            if is_managed_monitors_overlay(&paths) || !displays_dirty.get() {
+        Rc::new(move |only_dirty: bool| -> Result<(), String> {
+            if is_managed_monitors_overlay(&paths) || (only_dirty && !displays_dirty.get()) {
                 return Ok(());
             }
             let configs = read_current_configs();
@@ -750,6 +757,25 @@ pub fn build_displays_tab(
             Ok(())
         })
     };
+
+    let save_fn: Rc<dyn Fn() -> Result<(), String>> = {
+        let apply_displays = apply_displays.clone();
+        Rc::new(move || apply_displays(true))
+    };
+
+    // Local Save & Apply
+    {
+        let apply_displays = apply_displays.clone();
+        let status_cb = status_cb.clone();
+        save_btn.connect_clicked(move |_| match apply_displays(false) {
+            Ok(()) => status_cb.ok(tr(
+                lang,
+                "Display settings saved and applied",
+                "Настройки мониторов сохранены и применены",
+            )),
+            Err(e) => status_cb.error(&e),
+        });
+    }
 
     // Reset to auto-detection
     {

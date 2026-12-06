@@ -10,7 +10,7 @@ use gtk4::{ApplicationWindow, Box, Orientation, PolicyType, ScrolledWindow};
 
 use crate::i18n::Lang;
 use crate::model::{SetupPaths, ensure_default_wallpapers};
-use crate::ui::StatusCallback;
+use crate::ui::{StatusCallback, power};
 
 pub fn build_interface_tab(
     win: ApplicationWindow,
@@ -36,8 +36,17 @@ pub fn build_interface_tab(
     let wallpaper_card = wallpaper_card::build_wallpaper_card(&win, &paths, &status_cb, lang);
     content.append(&wallpaper_card);
 
-    let (input_card, save_fn) = input_overrides::build_input_overrides_card(&paths, &status_cb, lang);
+    let (input_card, save_input) = input_overrides::build_input_overrides_card(&paths, &status_cb, lang);
     content.append(&input_card);
+
+    let (power_card, save_power) = power::build_power_card(&paths, &status_cb, lang);
+    content.append(&power_card);
+
+    let save_fn: Rc<dyn Fn() -> Result<(), String>> = Rc::new(move || {
+        save_input()?;
+        save_power()?;
+        Ok(())
+    });
 
     scroll.set_child(Some(&content));
     outer.append(&scroll);
