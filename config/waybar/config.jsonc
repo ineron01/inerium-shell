@@ -64,6 +64,7 @@
 
     // Медиаплеер MPRIS
     "mpris": {
+        "ignored-players": ["playerctld"],
         "format": "{player_icon} {title}",
         "format-paused": "{status_icon} <i>{title}</i>",
         "format-stopped": "",
