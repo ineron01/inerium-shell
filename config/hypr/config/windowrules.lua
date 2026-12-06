@@ -29,6 +29,7 @@ hl.window_rule({
     },
     content          = "game",
     decorate         = false,
+    fullscreen       = true,
     fullscreen_state = 2,
     size             = { "monitor_w", "monitor_h" },
     sync_fullscreen  = true,
