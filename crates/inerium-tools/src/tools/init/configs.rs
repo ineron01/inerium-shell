@@ -71,6 +71,12 @@ pub fn sync_zone1(root: &Path, cfg_dir: &Path, dry_run: bool) -> Result<usize, S
             continue;
         }
         let dst = dst_dir.join(entry.file_name());
+        if dst.is_symlink() {
+            if dry_run {
+                println!("[SKIP symlink] {}", dst.display());
+            }
+            continue;
+        }
         let differs = !dst.exists()
             || fs::read(&src).ok() != fs::read(&dst).ok();
         if differs {
@@ -84,6 +90,29 @@ pub fn sync_zone1(root: &Path, cfg_dir: &Path, dry_run: bool) -> Result<usize, S
         }
     }
     Ok(updated)
+}
+
+/// Checks whether any Zone 1 file (`hypr/inerium/*.lua`) is missing or differs from the asset root.
+pub fn zone1_needs_sync(root: &Path, cfg_dir: &Path) -> Result<bool, String> {
+    let src_dir = root.join("config/hypr/inerium");
+    if !src_dir.is_dir() {
+        return Err(format!("Zone 1 source directory not found: {}", src_dir.display()));
+    }
+    let dst_dir = cfg_dir.join("hypr/inerium");
+    let entries = fs::read_dir(&src_dir).map_err(|e| format!("read {}: {e}", src_dir.display()))?;
+    for entry in entries.flatten() {
+        let src = entry.path();
+        if !src.is_file() || src.extension().is_none_or(|e| e != "lua") {
+            continue;
+        }
+        let dst = dst_dir.join(entry.file_name());
+        let src_bytes = fs::read(&src).map_err(|e| format!("read {}: {e}", src.display()))?;
+        match fs::read(&dst) {
+            Ok(dst_bytes) if dst_bytes == src_bytes => {}
+            _ => return Ok(true),
+        }
+    }
+    Ok(false)
 }
 
 pub struct Zone3Result {
@@ -397,6 +426,44 @@ mod tests {
         assert!(!cfg_gh_novpn.join("inerium/first-login.d/20-gdrive").exists());
         assert!(!cfg_gh_novpn.join("rclone/filter.txt").exists());
         assert!(!cfg_gh_novpn.join("systemd/user/gdrive.service").exists());
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn test_sync_zone1_and_needs_sync_symlink_protection() {
+        let base = std::env::temp_dir().join(format!("inerium-z1-sync-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let root = base.join("root");
+        let cfg = base.join("cfg");
+        let src_z1 = root.join("config/hypr/inerium");
+        let dst_z1 = cfg.join("hypr/inerium");
+        fs::create_dir_all(&src_z1).unwrap();
+        fs::create_dir_all(&dst_z1).unwrap();
+
+        let src_rules = src_z1.join("rules.lua");
+        let src_extra = src_z1.join("extra.lua");
+        fs::write(&src_rules, b"-- new rules\n").unwrap();
+        fs::write(&src_extra, b"-- extra\n").unwrap();
+
+        assert!(zone1_needs_sync(&root, &cfg).unwrap());
+
+        let updated = sync_zone1(&root, &cfg, false).unwrap();
+        assert_eq!(updated, 2);
+        assert!(!zone1_needs_sync(&root, &cfg).unwrap());
+
+        // Replace rules.lua with a symlink pointing to a different content
+        let sym_target = base.join("custom_rules.lua");
+        fs::write(&sym_target, b"-- custom symlinked rules\n").unwrap();
+        let dst_rules = dst_z1.join("rules.lua");
+        fs::remove_file(&dst_rules).unwrap();
+        std::os::unix::fs::symlink(&sym_target, &dst_rules).unwrap();
+
+        assert!(zone1_needs_sync(&root, &cfg).unwrap());
+        let updated_after = sync_zone1(&root, &cfg, false).unwrap();
+        assert_eq!(updated_after, 0);
+        assert!(dst_rules.is_symlink());
+        assert_eq!(fs::read(&sym_target).unwrap(), b"-- custom symlinked rules\n");
 
         let _ = fs::remove_dir_all(&base);
     }
