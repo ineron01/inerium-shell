@@ -55,18 +55,32 @@ pub fn handle_header_msg(
         }
         ControlCenterMsg::LaunchUpdateTerminal => {
             (model.close_cb)();
-            let err_prompt = inerium_i18n::tr(
-                "\\n[paru exited with code %s] Press Enter to close...",
-                "\\n[paru завершился с кодом %s] Нажмите Enter для закрытия...",
+            let Some(helper) = inerium_tools::tools::updates::detect_upgrade_helper() else {
+                return true;
+            };
+            let Some(term) = inerium_tools::desktop::resolve_terminal() else {
+                return true;
+            };
+            let err_prompt = inerium_i18n::tr_fmt!(
+                "\\n[{helper} exited with code %s] Press Enter to close...",
+                "\\n[{helper} завершился с кодом %s] Нажмите Enter для закрытия...",
+                helper = helper.label(),
             );
             let cmd = format!(
-                "paru; rc=$?; inerium-updates --check >/dev/null 2>&1 || true; if [ \"$rc\" -ne 0 ]; then printf '{err_prompt}' \"$rc\"; read -r _; fi"
+                "{}; rc=$?; inerium-updates --check >/dev/null 2>&1 || true; if [ \"$rc\" -ne 0 ]; then printf '{err_prompt}' \"$rc\"; read -r _; fi",
+                helper.shell_cmd()
+            );
+            let term_args = inerium_tools::desktop::build_terminal_args(
+                &term,
+                Some("Inerium Update"),
+                &["sh", "-c", &cmd],
             );
             thread::spawn(move || {
                 let child = Command::new("uwsm")
-                    .args(["app", "--", "kitty", "-e", "sh", "-c", &cmd])
+                    .args(["app", "--", &term])
+                    .args(&term_args)
                     .spawn()
-                    .or_else(|_| Command::new("kitty").args(["-e", "sh", "-c", &cmd]).spawn());
+                    .or_else(|_| Command::new(&term).args(&term_args).spawn());
                 if let Ok(mut c) = child {
                     let _ = c.wait();
                 }

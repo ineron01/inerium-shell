@@ -194,6 +194,8 @@ pub struct ControlCenterModel {
     pub battery_line: String,
     pub uptime_line: String,
     pub updates: hw::SystemUpdates,
+    pub has_updates_tool: bool,
+    pub upgrade_helper_name: &'static str,
     pub is_updating_check: bool,
 
     // Toggles
@@ -377,6 +379,7 @@ impl SimpleComponent for ControlCenterModel {
                         gtk4::Button {
                             add_css_class: "cc-meta-btn",
                             set_valign: Align::Center,
+                            set_visible: model.has_updates_tool,
                             #[watch]
                             set_css_classes: if model.updates.total > 0 {
                                 &["cc-meta-btn", "has-updates"]
@@ -406,16 +409,18 @@ impl SimpleComponent for ControlCenterModel {
                                         tt.push_str(tr("\n\nPackages:\n  ", "\n\nПакеты:\n  "));
                                         tt.push_str(&model.updates.sample_packages.join(", "));
                                     }
-                                    tt.push_str(tr(
-                                        "\n\nLMB: Update system (paru)\nRMB: Recheck",
-                                        "\n\nЛКМ: Обновить систему (paru)\nПКМ: Перепроверить",
+                                    tt.push_str(&tr_fmt!(
+                                        "\n\nLMB: Update system ({helper})\nRMB: Recheck",
+                                        "\n\nЛКМ: Обновить систему ({helper})\nПКМ: Перепроверить",
+                                        helper = model.upgrade_helper_name,
                                     ));
                                     tt
                                 } else {
-                                    tr(
-                                        "All packages up to date\nLMB: Update (paru)\nRMB: Recheck",
-                                        "Все пакеты обновлены\nЛКМ: Обновить (paru)\nПКМ: Перепроверить",
-                                    ).to_string()
+                                    tr_fmt!(
+                                        "All packages up to date\nLMB: Update ({helper})\nRMB: Recheck",
+                                        "Все пакеты обновлены\nЛКМ: Обновить ({helper})\nПКМ: Перепроверить",
+                                        helper = model.upgrade_helper_name,
+                                    )
                                 }
                             }),
 
@@ -1196,7 +1201,15 @@ impl SimpleComponent for ControlCenterModel {
         let hostname = hw::get_hostname();
         let battery_line = hw::get_battery_line();
         let uptime_line = hw::get_uptime_line();
-        let updates = hw::get_updates_info();
+        let has_updates_tool = inerium_tools::tools::updates::has_arch_update_tools();
+        let upgrade_helper_name = inerium_tools::tools::updates::detect_upgrade_helper()
+            .map(|h| h.label())
+            .unwrap_or("pacman");
+        let updates = if has_updates_tool {
+            hw::get_updates_info()
+        } else {
+            hw::SystemUpdates::default()
+        };
 
         let (is_dark_theme, theme_name, theme_author) = get_theme_info();
 
@@ -1335,6 +1348,8 @@ impl SimpleComponent for ControlCenterModel {
             battery_line,
             uptime_line,
             updates,
+            has_updates_tool,
+            upgrade_helper_name,
             is_updating_check: false,
 
             is_wifi,

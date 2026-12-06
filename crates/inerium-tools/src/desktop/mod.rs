@@ -2,6 +2,7 @@
 
 pub mod wallpaper;
 
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
 
@@ -31,6 +32,81 @@ pub fn open_folder(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+fn is_executable_file(path: &Path) -> bool {
+    path.metadata()
+        .is_ok_and(|m| m.is_file() && (m.permissions().mode() & 0o111 != 0))
+}
+
+/// Checks whether a command name or path resolves to an executable file.
+pub fn command_in_path(name: &str) -> bool {
+    if name.is_empty() {
+        return false;
+    }
+    if name.contains('/') {
+        return is_executable_file(Path::new(name));
+    }
+    let Some(path_var) = std::env::var_os("PATH") else {
+        return false;
+    };
+    std::env::split_paths(&path_var).any(|dir| is_executable_file(&dir.join(name)))
+}
+
+/// Resolves the preferred terminal emulator using an explicit `$TERMINAL` value and existence predicate.
+pub fn resolve_terminal_from(
+    env_terminal: Option<&str>,
+    exists: impl Fn(&str) -> bool,
+) -> Option<String> {
+    if let Some(term) = env_terminal.map(str::trim).filter(|s| !s.is_empty())
+        && exists(term)
+    {
+        return Some(term.to_string());
+    }
+    for candidate in ["kitty", "xdg-terminal-exec"] {
+        if exists(candidate) {
+            return Some(candidate.to_string());
+        }
+    }
+    None
+}
+
+/// Resolves the preferred terminal emulator from `$TERMINAL`, falling back to `kitty` or `xdg-terminal-exec`.
+pub fn resolve_terminal() -> Option<String> {
+    let env_term = std::env::var("TERMINAL").ok();
+    resolve_terminal_from(env_term.as_deref(), command_in_path)
+}
+
+/// Builds terminal-specific CLI arguments to execute `exec_args` with an optional window title.
+pub fn build_terminal_args(term: &str, title: Option<&str>, exec_args: &[&str]) -> Vec<String> {
+    let basename = Path::new(term)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(term);
+
+    let mut args = Vec::new();
+    match basename {
+        "xdg-terminal-exec" => {}
+        "kitty" => {
+            if let Some(t) = title {
+                args.push("--title".to_string());
+                args.push(t.to_string());
+            }
+            args.push("-e".to_string());
+        }
+        "wezterm" => {
+            args.push("start".to_string());
+            args.push("--".to_string());
+        }
+        "gnome-terminal" => {
+            args.push("--".to_string());
+        }
+        _ => {
+            args.push("-e".to_string());
+        }
+    }
+    args.extend(exec_args.iter().map(|s| (*s).to_string()));
+    args
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -39,5 +115,42 @@ mod tests {
     fn test_open_folder_nonexistent() {
         let nonexistent = Path::new("/nonexistent_path_inerium_test_12345");
         assert!(open_folder(nonexistent).is_err());
+    }
+
+    #[test]
+    fn test_resolve_terminal_from() {
+        assert_eq!(
+            resolve_terminal_from(Some("  alacritty  "), |t| t == "alacritty" || t == "kitty"),
+            Some("alacritty".to_string())
+        );
+        assert_eq!(
+            resolve_terminal_from(Some("missing"), |t| t == "kitty" || t == "xdg-terminal-exec"),
+            Some("kitty".to_string())
+        );
+        assert_eq!(
+            resolve_terminal_from(Some(""), |t| t == "xdg-terminal-exec"),
+            Some("xdg-terminal-exec".to_string())
+        );
+        assert_eq!(resolve_terminal_from(None, |_| false), None);
+    }
+
+    #[test]
+    fn test_build_terminal_args() {
+        assert_eq!(
+            build_terminal_args("kitty", Some("Inerium Update"), &["sh", "-c", "paru"]),
+            vec!["--title", "Inerium Update", "-e", "sh", "-c", "paru"]
+        );
+        assert_eq!(
+            build_terminal_args("/usr/bin/xdg-terminal-exec", Some("Title"), &["sh", "-c", "paru"]),
+            vec!["sh", "-c", "paru"]
+        );
+        assert_eq!(
+            build_terminal_args("alacritty", Some("Title"), &["sh", "-c", "paru"]),
+            vec!["-e", "sh", "-c", "paru"]
+        );
+        assert_eq!(
+            build_terminal_args("wezterm", None, &["sh", "-c", "paru"]),
+            vec!["start", "--", "sh", "-c", "paru"]
+        );
     }
 }

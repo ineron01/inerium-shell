@@ -13,6 +13,51 @@ use inerium_tools::ipc::PidRegistry;
 use inerium_tools::sys::posix::SIGUSR1;
 use serde::{Deserialize, Serialize};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpgradeHelper {
+    Paru,
+    Yay,
+    Pacman,
+}
+
+impl UpgradeHelper {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Paru => "paru",
+            Self::Yay => "yay",
+            Self::Pacman => "pacman",
+        }
+    }
+
+    pub fn shell_cmd(self) -> &'static str {
+        match self {
+            Self::Paru => "paru",
+            Self::Yay => "yay",
+            Self::Pacman => "sudo pacman -Syu",
+        }
+    }
+}
+
+pub fn detect_upgrade_helper_with(exists: impl Fn(&str) -> bool) -> Option<UpgradeHelper> {
+    if exists("paru") {
+        Some(UpgradeHelper::Paru)
+    } else if exists("yay") {
+        Some(UpgradeHelper::Yay)
+    } else if exists("pacman") {
+        Some(UpgradeHelper::Pacman)
+    } else {
+        None
+    }
+}
+
+pub fn detect_upgrade_helper() -> Option<UpgradeHelper> {
+    detect_upgrade_helper_with(crate::desktop::command_in_path)
+}
+
+pub fn has_arch_update_tools() -> bool {
+    crate::desktop::command_in_path("pacman") && crate::desktop::command_in_path("checkupdates")
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct UpdatesCache {
     pub total: usize,
@@ -68,6 +113,10 @@ fn acquire_updates_lock() -> Option<UpdatesLockGuard> {
 }
 
 pub fn perform_check() -> UpdatesCache {
+    if !has_arch_update_tools() {
+        return UpdatesCache::default();
+    }
+
     let Some(_lock) = acquire_updates_lock() else {
         return read_cache().unwrap_or_default();
     };
@@ -95,10 +144,16 @@ pub fn perform_check() -> UpdatesCache {
     }
 
     let mut aur_pkgs = Vec::new();
-    if let Ok(output) = Command::new("timeout")
-        .env("LC_ALL", "C")
-        .args(["60", "paru", "-Qua"])
-        .output()
+    let aur_helper = match detect_upgrade_helper() {
+        Some(UpgradeHelper::Paru) => Some("paru"),
+        Some(UpgradeHelper::Yay) => Some("yay"),
+        _ => None,
+    };
+    if let Some(helper) = aur_helper
+        && let Ok(output) = Command::new("timeout")
+            .env("LC_ALL", "C")
+            .args(["60", helper, "-Qua"])
+            .output()
         && output.status.success()
     {
         let text = String::from_utf8_lossy(&output.stdout);
@@ -169,5 +224,27 @@ pub fn run(args: &[String]) {
         println!("0");
         // Start background check so next time it's available
         let _ = Command::new(&args[0]).arg("--check").spawn();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_detect_upgrade_helper_with() {
+        assert_eq!(
+            detect_upgrade_helper_with(|c| matches!(c, "paru" | "yay" | "pacman")),
+            Some(UpgradeHelper::Paru)
+        );
+        assert_eq!(
+            detect_upgrade_helper_with(|c| matches!(c, "yay" | "pacman")),
+            Some(UpgradeHelper::Yay)
+        );
+        assert_eq!(
+            detect_upgrade_helper_with(|c| c == "pacman"),
+            Some(UpgradeHelper::Pacman)
+        );
+        assert_eq!(detect_upgrade_helper_with(|_| false), None);
     }
 }
