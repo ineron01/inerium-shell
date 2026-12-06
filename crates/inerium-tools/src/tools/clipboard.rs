@@ -302,6 +302,14 @@ pub fn run(args: &[String]) {
     }
 
     let images_only = args.iter().any(|a| a == "--images" || a == "-i");
+    let target = if images_only {
+        crate::tools::rofi::RofiKind::ClipboardImages
+    } else {
+        crate::tools::rofi::RofiKind::Clipboard
+    };
+    if crate::tools::rofi::toggle_or_close_other_rofi(target) {
+        return;
+    }
 
     let mut items = get_cliphist_items();
     if images_only {

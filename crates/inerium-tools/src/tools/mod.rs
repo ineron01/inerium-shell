@@ -16,6 +16,7 @@ pub mod layout;
 pub mod network;
 pub mod osd_watcher;
 pub mod popup;
+pub mod rofi;
 pub mod theme;
 pub mod updates;
 pub mod wallpaper;
