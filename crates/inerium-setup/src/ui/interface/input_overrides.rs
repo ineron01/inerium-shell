@@ -8,8 +8,7 @@ use gtk4::{
 use crate::i18n::{Lang, tr};
 use crate::model::{
     IdleConfig, InputOverrides, SetupPaths, detect_battery_charge_threshold,
-    parse_hypridle_conf, parse_inputs_lua_with_fallback, parse_launcher_bind,
-    set_battery_charge_threshold,
+    parse_hypridle_conf, parse_inputs_lua_with_fallback, set_battery_charge_threshold,
 };
 use crate::system::{
     apply_hypridle, query_live_inputs, reset_interface_overrides, save_inputs_and_reload,
@@ -21,15 +20,6 @@ pub const KB_TOGGLE_OPTIONS: &[(&str, &str, &str)] = &[
     ("grp:caps_toggle", "Caps Lock", "Caps Lock"),
     ("grp:ctrl_shift_toggle", "Ctrl + Shift", "Ctrl + Shift"),
     ("grp:win_space_toggle", "Super + Space", "Super + Space"),
-];
-
-pub const LAUNCHER_BIND_OPTIONS: &[(&str, &str, &str)] = &[
-    ("SUPER + R", "Super + R (Run style)", "Super + R (в стиле Run диалога)"),
-    ("ALT + Space", "Alt + Space (Spotlight style)", "Alt + Space (как в macOS / Spotlight)"),
-    ("SUPER + slash", "Super + / (Search style)", "Super + / (быстрый поиск)"),
-    ("SUPER + grave", "Super + ` (Quick access)", "Super + ` (тильда над Tab)"),
-    ("ALT + F2", "Alt + F2 (Classic Linux)", "Alt + F2 (классический диалог Linux)"),
-    ("SUPER + Z", "Super + Z (Ergonomic)", "Super + Z (быстрая клавиша левой руки)"),
 ];
 
 pub const IDLE_PRESETS: &[(&str, &str, u32, u32, u32)] = &[
@@ -63,8 +53,8 @@ pub fn build_input_overrides_card(
 
     let ovr_sub = Label::new(Some(tr(
         lang,
-        "Saved to ~/.config/hypr/config/{input,keybinds}.lua & hypridle_local.conf",
-        "Сохраняется в ~/.config/hypr/config/{input,keybinds}.lua и hypridle_local.conf",
+        "Saved to ~/.config/hypr/config/input.lua & hypridle_local.conf",
+        "Сохраняется в ~/.config/hypr/config/input.lua и hypridle_local.conf",
     )));
     ovr_sub.add_css_class("card-muted");
     ovr_sub.set_xalign(0.0);
@@ -101,14 +91,6 @@ pub fn build_input_overrides_card(
         .or_else(|_| std::fs::read_to_string(paths.inputs_local_path()))
         .map(|s| parse_inputs_lua_with_fallback(&s, live_inputs.clone()))
         .unwrap_or(live_inputs);
-    let saved_binds_launcher = std::fs::read_to_string(paths.keybinds_lua_path())
-        .ok()
-        .and_then(|s| parse_launcher_bind(&s))
-        .or_else(|| {
-            std::fs::read_to_string(paths.binds_local_path())
-                .ok()
-                .and_then(|s| parse_launcher_bind(&s))
-        });
     let saved_idle = std::fs::read_to_string(paths.hypridle_local_conf_path())
         .or_else(|_| std::fs::read_to_string(paths.hypr_dir().join("hypridle.conf")))
         .map(|s| parse_hypridle_conf(&s))
@@ -199,42 +181,20 @@ pub fn build_input_overrides_card(
     kb_row.append(&opt_box);
     kb_section.append(&kb_row);
 
-    // Dynamic conflict warning & launcher shortcut selector
+    // Dynamic conflict warning
     let conflict_box = Box::new(Orientation::Vertical, 4);
     conflict_box.add_css_class("setup-subcard");
     conflict_box.set_margin_top(4);
 
     let conflict_warn_lbl = Label::new(Some(tr(
         lang,
-        "󰀦 Super + Space is bound to layout toggle. Choose a new shortcut for Application Launcher:",
-        "󰀦 Super + Space занят сменой языка. Выберите новую клавишу для Лаунчера приложений:",
+        "󰀦 Super + Space is bound to layout toggle. You can change the Application Launcher shortcut manually in keybinds.lua (Keybinds button above).",
+        "󰀦 Super + Space занят сменой языка. Хоткей лаунчера можно изменить вручную в keybinds.lua (кнопка «Хоткеи» выше).",
     )));
     conflict_warn_lbl.add_css_class("card-title");
     conflict_warn_lbl.set_xalign(0.0);
     conflict_warn_lbl.set_wrap(true);
     conflict_box.append(&conflict_warn_lbl);
-
-    let launcher_row = Box::new(Orientation::Horizontal, 8);
-    let launcher_lbl = Label::new(Some(tr(lang, "Launcher Shortcut:", "Клавиша лаунчера:")));
-    launcher_lbl.add_css_class("card-meta");
-    launcher_row.append(&launcher_lbl);
-
-    let launcher_labels: Vec<&str> = LAUNCHER_BIND_OPTIONS
-        .iter()
-        .map(|(_, en, ru)| tr(lang, en, ru))
-        .collect();
-    let launcher_dd = DropDown::new(Some(StringList::new(&launcher_labels)), gtk4::Expression::NONE);
-    launcher_dd.add_css_class("setup-dropdown");
-    launcher_dd.set_hexpand(true);
-
-    let cur_launcher = saved_binds_launcher.as_deref().unwrap_or("SUPER + R");
-    let launcher_idx = LAUNCHER_BIND_OPTIONS
-        .iter()
-        .position(|(val, _, _)| *val == cur_launcher)
-        .unwrap_or(0);
-    launcher_dd.set_selected(launcher_idx as u32);
-    launcher_row.append(&launcher_dd);
-    conflict_box.append(&launcher_row);
 
     conflict_box.set_visible(saved_inputs.kb_options == "grp:win_space_toggle");
 
@@ -254,13 +214,6 @@ pub fn build_input_overrides_card(
             let idx = dd.selected() as usize;
             let opt = kb_opt_values_c.get(idx).map(|s| s.as_str()).unwrap_or("");
             conflict_box_c.set_visible(opt == "grp:win_space_toggle");
-        });
-    }
-
-    {
-        let inputs_dirty_c = inputs_dirty.clone();
-        launcher_dd.connect_selected_notify(move |_| {
-            inputs_dirty_c.set(true);
         });
     }
 
@@ -535,7 +488,6 @@ pub fn build_input_overrides_card(
         let paths = paths.clone();
         let kb_entry = kb_entry.clone();
         let opt_dd = opt_dd.clone();
-        let launcher_dd = launcher_dd.clone();
         let sens_scale = sens_scale.clone();
         let sw_flat = sw_flat.clone();
         let scroll_scale = scroll_scale.clone();
@@ -573,24 +525,6 @@ pub fn build_input_overrides_card(
                     .cloned()
                     .unwrap_or_else(|| "grp:alt_shift_toggle".to_string());
 
-                let launcher_bind = if kb_options == "grp:win_space_toggle" {
-                    let l_idx = launcher_dd.selected() as usize;
-                    LAUNCHER_BIND_OPTIONS
-                        .get(l_idx)
-                        .map(|(v, _, _)| v.to_string())
-                } else {
-                    let current_bind = std::fs::read_to_string(paths.keybinds_lua_path())
-                        .ok()
-                        .and_then(|s| parse_launcher_bind(&s));
-                    if let Some(cur) = current_bind
-                        && LAUNCHER_BIND_OPTIONS.iter().any(|(v, _, _)| *v == cur)
-                    {
-                        Some("SUPER + Space".to_string())
-                    } else {
-                        None
-                    }
-                };
-
                 let input_cfg = InputOverrides {
                     kb_layout: layout,
                     kb_options,
@@ -604,7 +538,6 @@ pub fn build_input_overrides_card(
                         "adaptive".to_string()
                     },
                     scroll_factor: scroll_scale.value(),
-                    launcher_bind,
                 };
 
                 save_inputs_and_reload(&paths, &input_cfg)?;

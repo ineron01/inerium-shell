@@ -354,7 +354,6 @@ mod tests {
             sensitivity: 0.25,
             accel_profile: "flat".to_string(),
             scroll_factor: 1.2,
-            launcher_bind: Some("SUPER_L".to_string()),
         };
         let lua = generate_inputs_lua(&inputs);
         let parsed = parse_inputs_lua(&lua);
@@ -379,14 +378,6 @@ mod tests {
         assert_eq!(fallback_parsed.kb_layout, "fr");
         assert_eq!(fallback_parsed.kb_options, "grp:caps_toggle");
         assert_eq!(fallback_parsed.sensitivity, -0.5);
-
-        let test_keybinds = "hl.bind(mainMod .. \" + Space\", hl.dsp.exec_cmd(launchPrefix .. \"rofi -show drun\"))\n";
-        assert_eq!(parse_launcher_bind(test_keybinds), Some("SUPER + Space".to_string()));
-        let replaced = replace_launcher_bind(test_keybinds, "ALT + Space");
-        assert!(replaced.contains("hl.bind(\"ALT + Space\", hl.dsp.exec_cmd(launchPrefix .. \"rofi -show drun\"))"));
-        assert_eq!(parse_launcher_bind(&replaced), Some("ALT + Space".to_string()));
-        let restored = replace_launcher_bind(&replaced, "SUPER + Space");
-        assert_eq!(parse_launcher_bind(&restored), Some("SUPER + Space".to_string()));
 
         let idle = IdleConfig {
             enabled: true,
@@ -595,20 +586,6 @@ hl.gesture({
             extract_lua_field(block, "note"),
             Some("quoted \"val\" -- keep".to_string())
         );
-    }
-
-    #[test]
-    fn launcher_bind_ignores_lua_comments() {
-        let content = "-- hl.bind(\"SUPER + X\", hl.dsp.exec_cmd(launchPrefix .. \"rofi -show drun\"))\n\
-                       hl.bind(mainMod .. \" + Space\", hl.dsp.exec_cmd(launchPrefix .. \"rofi -show drun\"))\n";
-        assert_eq!(
-            parse_launcher_bind(content),
-            Some("SUPER + Space".to_string())
-        );
-        let updated = replace_launcher_bind(content, "ALT + Space");
-        assert!(updated.starts_with("-- hl.bind(\"SUPER + X\""));
-        assert!(updated.contains("hl.bind(\"ALT + Space\", hl.dsp.exec_cmd(launchPrefix .. \"rofi -show drun\"))"));
-        assert_eq!(parse_launcher_bind(&updated), Some("ALT + Space".to_string()));
     }
 
     #[test]

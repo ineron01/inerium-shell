@@ -12,7 +12,6 @@ pub struct InputOverrides {
     pub sensitivity: f64,
     pub accel_profile: String,
     pub scroll_factor: f64,
-    pub launcher_bind: Option<String>,
 }
 
 impl Default for InputOverrides {
@@ -26,7 +25,6 @@ impl Default for InputOverrides {
             sensitivity: 0.0,
             accel_profile: "flat".to_string(),
             scroll_factor: 1.0,
-            launcher_bind: None,
         }
     }
 }
@@ -144,63 +142,6 @@ pub fn parse_inputs_lua_with_fallback(content: &str, fallback: InputOverrides) -
 #[allow(dead_code)]
 pub fn parse_inputs_lua(content: &str) -> InputOverrides {
     parse_inputs_lua_with_fallback(content, InputOverrides::default())
-}
-
-pub fn parse_launcher_bind(content: &str) -> Option<String> {
-    for line in content.lines() {
-        if line.trim_start().starts_with("--") {
-            continue;
-        }
-        if line.contains("rofi -show drun") && line.contains("hl.bind(") {
-            let start = line.find("hl.bind(")?;
-            let rem = &line[start + 8..];
-            let comma = rem.find(',')?;
-            let key_expr = rem[..comma].trim();
-            if key_expr.contains("mainMod .. \" + ") {
-                if let Some(suffix) = key_expr.split("mainMod .. \" + ").nth(1) {
-                    let clean = suffix.trim_matches('"').trim();
-                    return Some(format!("SUPER + {clean}"));
-                }
-            } else if key_expr.starts_with('"') && key_expr.ends_with('"') && key_expr.len() >= 2 {
-                return Some(key_expr[1..key_expr.len() - 1].to_string());
-            } else {
-                return Some(key_expr.to_string());
-            }
-        }
-    }
-    None
-}
-
-pub fn replace_launcher_bind(content: &str, new_key: &str) -> String {
-    let mut lines = Vec::new();
-    let mut replaced = false;
-    let escaped_key = escape_lua_string(new_key);
-    for line in content.lines() {
-        if !line.trim_start().starts_with("--")
-            && line.contains("rofi -show drun")
-            && line.contains("hl.bind(")
-            && !replaced
-        {
-            let bind_str = if new_key == "SUPER + Space" {
-                "hl.bind(mainMod .. \" + Space\", hl.dsp.exec_cmd(launchPrefix .. \"rofi -show drun\"))"
-                    .to_string()
-            } else {
-                format!(
-                    "hl.bind(\"{escaped_key}\", hl.dsp.exec_cmd(launchPrefix .. \"rofi -show drun\"))"
-                )
-            };
-            lines.push(bind_str);
-            replaced = true;
-        } else {
-            lines.push(line.to_string());
-        }
-    }
-    if !replaced {
-        lines.push(format!(
-            "hl.bind(\"{escaped_key}\", hl.dsp.exec_cmd(launchPrefix .. \"rofi -show drun\"))"
-        ));
-    }
-    lines.join("\n") + "\n"
 }
 
 pub fn detect_battery_charge_threshold() -> Option<(PathBuf, u8)> {

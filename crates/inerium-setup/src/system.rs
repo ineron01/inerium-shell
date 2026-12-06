@@ -7,7 +7,7 @@ use crate::model::{
     atomic_write, extract_gestures_lua, generate_hypridle_conf, generate_hypridle_dropin,
     generate_inputs_lua, generate_inputs_lua_with_gestures, generate_monitors_lua,
     list_executable_steps, mark_step_done, merge_for_save, parse_hypr_monitors_json,
-    parse_monitors_lua, replace_launcher_bind, step_done_marker,
+    parse_monitors_lua, step_done_marker,
 };
 
 pub fn query_hypr_monitors() -> Result<Vec<HyprMonitor>, String> {
@@ -268,16 +268,6 @@ pub fn save_inputs_and_reload(paths: &SetupPaths, cfg: &InputOverrides) -> Resul
         let _ = fs::remove_file(&legacy_in);
     }
 
-    // Direct keybinds.lua update (only if launcher_bind was explicitly configured)
-    if let Some(ref launcher_key) = cfg.launcher_bind {
-        let keybinds_path = paths.keybinds_lua_path();
-        if let Ok(content) = fs::read_to_string(&keybinds_path) {
-            let updated_keybinds = replace_launcher_bind(&content, launcher_key);
-            validate_lua_syntax(&updated_keybinds)?;
-            atomic_write(&keybinds_path, &updated_keybinds)?;
-        }
-    }
-
     // Clean up legacy binds_local.lua
     let legacy_binds = paths.binds_local_path();
     if fs::symlink_metadata(&legacy_binds).is_ok() {
@@ -341,14 +331,6 @@ pub fn reset_interface_overrides(paths: &SetupPaths) -> Result<(), String> {
     let in_lua = generate_inputs_lua(&InputOverrides::default());
     validate_lua_syntax(&in_lua)?;
     atomic_write(&paths.input_lua_path(), &in_lua)?;
-
-    // Reset launcher in keybinds.lua to SUPER + Space
-    let kb_path = paths.keybinds_lua_path();
-    if let Ok(content) = fs::read_to_string(&kb_path) {
-        let reset_kb = replace_launcher_bind(&content, "SUPER + Space");
-        validate_lua_syntax(&reset_kb)?;
-        atomic_write(&kb_path, &reset_kb)?;
-    }
 
     let _ = run_systemctl_user(&["daemon-reload"]);
     let _ = run_systemctl_user(&["enable", "--now", "hypridle.service"]);
