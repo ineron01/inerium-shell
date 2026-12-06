@@ -47,12 +47,15 @@ impl StatusCallback {
     }
 }
 
+pub type TabSelectCb = Rc<dyn Fn(&str)>;
+pub type TabSelectSlot = Rc<RefCell<Option<TabSelectCb>>>;
+
 pub fn build_main_window(
     app: &Application,
     paths: SetupPaths,
     autostart_mode: bool,
     initial_tab: Option<String>,
-) -> ApplicationWindow {
+) -> (ApplicationWindow, TabSelectCb) {
     let lang = Lang::get();
     let win = ApplicationWindow::builder()
         .application(app)
@@ -64,11 +67,6 @@ pub fn build_main_window(
     win.add_css_class("setup-window");
     displays::clamp_window_to_screen(&win);
 
-    win.connect_close_request(|_| {
-        crate::update::clear_active_update_btn();
-        glib::Propagation::Proceed
-    });
-
     let tab_name = match initial_tab.as_deref() {
         Some("interface") => "interface",
         Some("integrations") => "integrations",
@@ -76,6 +74,7 @@ pub fn build_main_window(
     };
     let initial_tab = Rc::new(RefCell::new(tab_name.to_string()));
 
+    let current_select_tab: TabSelectSlot = Rc::new(RefCell::new(None));
     let rebuild: RebuildCb = Rc::new(RefCell::new(None));
     let rebuild_weak: RebuildWeakCb = Rc::downgrade(&rebuild);
     let win_weak = win.downgrade();
@@ -83,12 +82,13 @@ pub fn build_main_window(
         let paths = paths.clone();
         let active_tab = initial_tab.clone();
         let rebuild_ref = rebuild_weak;
+        let current_select_tab_ref = current_select_tab.clone();
         Rc::new(move |new_lang: Lang, init_status: InitialStatus| {
             let Some(win) = win_weak.upgrade() else {
                 return;
             };
             win.set_title(Some(tr(new_lang, "Inerium Setup", "Настройка Inerium")));
-            let (shell, status_cb) = build_shell(
+            let (shell, status_cb, select_tab) = build_shell(
                 &win,
                 &paths,
                 autostart_mode,
@@ -96,6 +96,7 @@ pub fn build_main_window(
                 new_lang,
                 rebuild_ref.clone(),
             );
+            *current_select_tab_ref.borrow_mut() = Some(select_tab);
             if let Some(res) = init_status {
                 match res {
                     Ok(Some(warn)) => status_cb.warn(&warn),
@@ -110,11 +111,24 @@ pub fn build_main_window(
     rebuild_fn(lang, None);
 
     let rebuild_cleanup = rebuild;
+    let select_tab_cleanup = current_select_tab.clone();
     win.connect_destroy(move |_| {
         *rebuild_cleanup.borrow_mut() = None;
+        *select_tab_cleanup.borrow_mut() = None;
     });
 
-    win
+    let select_tab_outer: TabSelectCb = Rc::new(move |raw_tab: &str| {
+        let normalized = match raw_tab {
+            "appearance" | "interface" => "interface",
+            "modules" | "integrations" => "integrations",
+            _ => "displays",
+        };
+        if let Some(cb) = current_select_tab.borrow().as_ref() {
+            cb(normalized);
+        }
+    });
+
+    (win, select_tab_outer)
 }
 
 type InitialStatus = Option<Result<Option<String>, String>>;
@@ -129,7 +143,7 @@ fn build_shell(
     active_tab: Rc<RefCell<String>>,
     lang: Lang,
     rebuild_ref: RebuildWeakCb,
-) -> (Box, StatusCallback) {
+) -> (Box, StatusCallback, TabSelectCb) {
     let shell = Box::new(Orientation::Vertical, 12);
     shell.add_css_class("setup-shell");
 
@@ -169,16 +183,6 @@ fn build_shell(
     subtitle.set_xalign(0.0);
     title_box.append(&subtitle);
     header.append(&title_box);
-
-    // Update button (hidden by default, shown only if newer version is available)
-    let update_btn = Button::new();
-    update_btn.add_css_class("update-btn");
-    update_btn.set_valign(Align::Center);
-    update_btn.set_visible(false);
-    header.append(&update_btn);
-
-    // Initial check from fast cache, or schedule background check
-    crate::update::attach_update_checker(&update_btn, lang);
 
     // Language toggle (EN / RU)
     let lang_seg = Box::new(Orientation::Horizontal, 2);
@@ -260,35 +264,6 @@ fn build_shell(
     footer.append(&status_lbl);
 
     let status_cb = StatusCallback::new(status_lbl);
-
-    {
-        let status_cb_upd = status_cb.clone();
-        update_btn.connect_clicked(move |_| {
-            match std::process::Command::new("kitty")
-                .args([
-                    "--title",
-                    "Inerium Update",
-                    "-e",
-                    "sh",
-                    "-c",
-                    "inerium update || { echo; read -r _; }",
-                ])
-                .spawn()
-            {
-                Ok(mut child) => {
-                    std::thread::spawn(move || {
-                        let _ = child.wait();
-                    });
-                }
-                Err(e) => {
-                    status_cb_upd.error(&match lang {
-                        Lang::En => format!("Failed to launch kitty for update: {e}"),
-                        Lang::Ru => format!("Не удалось запустить kitty для обновления: {e}"),
-                    });
-                }
-            }
-        });
-    }
 
     // Content Stack
     let stack = Stack::builder()
@@ -473,5 +448,5 @@ fn build_shell(
     }
 
     shell.append(&footer);
-    (shell, status_cb)
+    (shell, status_cb, select_tab)
 }
