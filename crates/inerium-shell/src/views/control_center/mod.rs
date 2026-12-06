@@ -41,6 +41,70 @@ struct CliStateSnapshot {
 }
 
 static LAST_CLI_STATE: std::sync::Mutex<Option<CliStateSnapshot>> = std::sync::Mutex::new(None);
+static WARMUP_IN_FLIGHT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn query_cli_state_snapshot() -> CliStateSnapshot {
+    let has_ppd = hw::has_power_profiles();
+    let current_profile = if has_ppd {
+        hw::get_power_profile()
+    } else {
+        String::new()
+    };
+    let (has_envycontrol, gpu_mode) = match hw::query_gpu_mode() {
+        Some(mode) => (true, mode),
+        None => (false, String::new()),
+    };
+    let is_wifi = hw::is_wifi_enabled();
+    let wifi_sub = get_wifi_sub(is_wifi);
+    let has_bluetooth = hw::has_bluetooth();
+    let is_bt = if has_bluetooth {
+        hw::is_bluetooth_enabled()
+    } else {
+        false
+    };
+    let is_dnd = hw::is_dnd_active();
+    let is_mic_muted = hw::is_mic_muted();
+    let is_idle_active = hw::is_hypridle_active();
+    let (volume, volume_muted) = hw::get_sink_volume_state().unwrap_or((75, false));
+
+    CliStateSnapshot {
+        has_ppd,
+        current_profile,
+        has_envycontrol,
+        gpu_mode,
+        is_wifi,
+        wifi_sub,
+        has_bluetooth,
+        is_bt,
+        is_dnd,
+        is_mic_muted,
+        is_idle_active,
+        volume,
+        volume_muted,
+    }
+}
+
+pub fn warmup_cli_state() {
+    if WARMUP_IN_FLIGHT
+        .compare_exchange(
+            false,
+            true,
+            std::sync::atomic::Ordering::AcqRel,
+            std::sync::atomic::Ordering::Acquire,
+        )
+        .is_err()
+    {
+        return;
+    }
+    std::thread::spawn(|| {
+        let snap = query_cli_state_snapshot();
+        {
+            let mut g = LAST_CLI_STATE.lock().unwrap_or_else(|e| e.into_inner());
+            *g = Some(snap);
+        }
+        WARMUP_IN_FLIGHT.store(false, std::sync::atomic::Ordering::Release);
+    });
+}
 
 pub(super) fn update_cached_bt(is_bt: bool) {
     let mut g = LAST_CLI_STATE.lock().unwrap_or_else(|e| e.into_inner());
@@ -438,7 +502,6 @@ impl SimpleComponent for ControlCenterModel {
                 set_propagate_natural_width: true,
                 set_vexpand: true,
                 set_hexpand: true,
-                set_min_content_height: 480,
 
                 gtk4::Box {
                     set_orientation: Orientation::Vertical,
@@ -1203,70 +1266,33 @@ impl SimpleComponent for ControlCenterModel {
 
         let sender_cli = sender.clone();
         std::thread::spawn(move || {
-            let has_ppd = hw::has_power_profiles();
-            let current_profile = if has_ppd {
-                hw::get_power_profile()
-            } else {
-                String::new()
-            };
-            let (has_envycontrol, gpu_mode) = match hw::query_gpu_mode() {
-                Some(mode) => (true, mode),
-                None => (false, String::new()),
-            };
-            let real_wifi = hw::is_wifi_enabled();
-            let wifi_sub = get_wifi_sub(real_wifi);
-            let real_has_bt = hw::has_bluetooth();
-            let real_bt = if real_has_bt {
-                hw::is_bluetooth_enabled()
-            } else {
-                false
-            };
-            let real_dnd = hw::is_dnd_active();
-            let real_mic_muted = hw::is_mic_muted();
-            let real_idle_active = hw::is_hypridle_active();
-            let (real_volume, real_volume_muted) = hw::get_sink_volume_state().unwrap_or((75, false));
-
-            let snap = CliStateSnapshot {
-                has_ppd,
-                current_profile: current_profile.clone(),
-                has_envycontrol,
-                gpu_mode: gpu_mode.clone(),
-                is_wifi: real_wifi,
-                wifi_sub: wifi_sub.clone(),
-                has_bluetooth: real_has_bt,
-                is_bt: real_bt,
-                is_dnd: real_dnd,
-                is_mic_muted: real_mic_muted,
-                is_idle_active: real_idle_active,
-                volume: real_volume,
-                volume_muted: real_volume_muted,
-            };
+            let snap = query_cli_state_snapshot();
             {
                 let mut g = LAST_CLI_STATE.lock().unwrap_or_else(|e| e.into_inner());
-                *g = Some(snap);
+                *g = Some(snap.clone());
             }
 
             let _ = sender_cli.input_sender().send(ControlCenterMsg::CliStateLoaded {
-                has_ppd,
-                current_profile,
-                has_envycontrol,
-                gpu_mode,
+                has_ppd: snap.has_ppd,
+                current_profile: snap.current_profile,
+                has_envycontrol: snap.has_envycontrol,
+                gpu_mode: snap.gpu_mode,
                 initial_wifi: is_wifi,
-                is_wifi: real_wifi,
-                wifi_sub,
-                has_bluetooth: real_has_bt,
+                is_wifi: snap.is_wifi,
+                wifi_sub: snap.wifi_sub,
+                has_bluetooth: snap.has_bluetooth,
                 initial_bt: is_bt,
-                is_bt: real_bt,
+                is_bt: snap.is_bt,
                 initial_dnd: is_dnd,
-                is_dnd: real_dnd,
+                is_dnd: snap.is_dnd,
                 initial_mic_muted: is_mic_muted,
-                is_mic_muted: real_mic_muted,
+                is_mic_muted: snap.is_mic_muted,
                 initial_idle_active: is_idle_active,
-                is_idle_active: real_idle_active,
+                is_idle_active: snap.is_idle_active,
                 initial_volume: volume,
                 initial_volume_muted: volume_muted,
-                volume: real_volume,
-                volume_muted: real_volume_muted,
+                volume: snap.volume,
+                volume_muted: snap.volume_muted,
             });
         });
 
@@ -1527,6 +1553,45 @@ impl Drop for ControlCenterModel {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn compute_control_center_height(
+    has_backlight: bool,
+    has_external_monitor: bool,
+    has_ppd: bool,
+    has_fan_telem: bool,
+    has_ec: bool,
+    has_bat_thresh: bool,
+    has_envycontrol: bool,
+    gpu_switching: bool,
+) -> i32 {
+    let mut h = 304;
+    if has_backlight {
+        h += 34;
+    }
+    if has_external_monitor {
+        h += 34;
+    }
+    if has_ppd || has_fan_telem || has_bat_thresh {
+        h += 24;
+    }
+    if has_ppd {
+        h += 42;
+    }
+    if has_fan_telem {
+        h += 26;
+    }
+    if has_ec || has_bat_thresh {
+        h += 38;
+    }
+    if has_envycontrol {
+        h += 50;
+        if gpu_switching {
+            h += 28;
+        }
+    }
+    h
+}
+
 pub fn build_control_center<FNav, FClose>(
     nav_cb: FNav,
     close_cb: FClose,
@@ -1535,6 +1600,28 @@ where
     FNav: Fn(&str) + 'static + Clone,
     FClose: Fn() + 'static + Clone,
 {
+    let (has_ppd, has_envycontrol) = {
+        let g = LAST_CLI_STATE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(ref snap) = *g {
+            (snap.has_ppd, snap.has_envycontrol)
+        } else {
+            (
+                std::path::Path::new("/usr/bin/powerprofilesctl").is_file(),
+                std::path::Path::new("/usr/bin/envycontrol").is_file(),
+            )
+        }
+    };
+    let req_h = compute_control_center_height(
+        hw::has_backlight(),
+        hw::has_external_monitor(),
+        has_ppd,
+        hw::has_fan_telemetry(),
+        hw::has_msi_ec(),
+        hw::has_battery_threshold(),
+        has_envycontrol,
+        graphics::GPU_SWITCH_IN_FLIGHT.load(std::sync::atomic::Ordering::Acquire),
+    );
+
     let init = ControlCenterInit {
         nav_cb: std::boxed::Box::new(nav_cb),
         close_cb: std::boxed::Box::new(close_cb),
@@ -1542,5 +1629,38 @@ where
 
     let controller = ControlCenterModel::builder().launch(init).detach();
     let root = controller.widget().clone();
-    (root, 384, 540, Box::new(controller))
+    (root, 384, req_h, Box::new(controller))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::compute_control_center_height;
+
+    #[test]
+    fn height_bare_desktop() {
+        assert_eq!(
+            compute_control_center_height(false, false, false, false, false, false, false, false),
+            304
+        );
+    }
+
+    #[test]
+    fn height_standard_laptop() {
+        assert_eq!(
+            compute_control_center_height(true, false, true, false, false, false, false, false),
+            304 + 34 + 24 + 42
+        );
+    }
+
+    #[test]
+    fn height_full_msi_laptop() {
+        assert_eq!(
+            compute_control_center_height(true, true, true, true, true, true, true, false),
+            304 + 34 + 34 + 24 + 42 + 26 + 38 + 50
+        );
+        assert_eq!(
+            compute_control_center_height(true, true, true, true, true, true, true, true),
+            304 + 34 + 34 + 24 + 42 + 26 + 38 + 50 + 28
+        );
+    }
 }

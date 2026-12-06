@@ -177,6 +177,7 @@ fn main() {
 
         // Initialize Night Light state/schedule and sync every 5s (fast minute-boundary response)
         hw::night_light::init_on_startup();
+        views::control_center::warmup_cli_state();
         glib::timeout_add_seconds_local(5, || {
             if hw::night_light::sync_schedule_tick() {
                 let enabled = hw::night_light::load_config().enabled;
@@ -355,7 +356,9 @@ fn handle_command(cmd: &str) {
 
     let should_hide = STATE.with(|s| {
         let state = s.borrow();
-        state.is_visible && state.current_view == target
+        state.is_visible
+            && (state.current_view == target
+                || (target == "control" && state.current_view != "power"))
     });
 
     if should_hide {
