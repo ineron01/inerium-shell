@@ -10,9 +10,47 @@ use std::process::Command;
 
 use inerium_i18n::tr;
 
+pub const CURRENT_STATE_VERSION: u32 = 1;
+
 pub struct InitOptions {
     pub dry_run: bool,
     pub no_systemd: bool,
+}
+
+/// Resolves the Inerium state directory (`$XDG_STATE_HOME/inerium`, fallback `~/.local/state/inerium`).
+pub fn state_dir() -> PathBuf {
+    if let Ok(xdg) = env::var("XDG_STATE_HOME") {
+        let trimmed = xdg.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed).join("inerium");
+        }
+    }
+    inerium_hw::sysfs::home_dir().join(".local/state/inerium")
+}
+
+/// Reads the persisted schema version from `state_dir/state_version`.
+pub fn read_state_version(state_dir: &Path) -> Option<u32> {
+    fs::read_to_string(state_dir.join("state_version"))
+        .ok()
+        .and_then(|s| s.trim().parse::<u32>().ok())
+}
+
+/// Atomically writes `state_dir/state_version`, or logs `[CREATE]` when `dry_run` is true.
+pub fn write_state_version(state_dir: &Path, version: u32, dry_run: bool) -> Result<(), String> {
+    let path = state_dir.join("state_version");
+    if dry_run {
+        println!("[CREATE] {} ({version})", path.display());
+        return Ok(());
+    }
+    fs::create_dir_all(state_dir).map_err(|e| format!("mkdir {}: {e}", state_dir.display()))?;
+    let tmp = state_dir.join(format!(".state_version.tmp.{}", std::process::id()));
+    fs::write(&tmp, format!("{version}\n"))
+        .map_err(|e| format!("write {}: {e}", tmp.display()))?;
+    fs::rename(&tmp, &path).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        format!("rename {} -> {}: {e}", tmp.display(), path.display())
+    })?;
+    Ok(())
 }
 
 const USER_UNITS_ENABLE: &[&str] = &[
@@ -160,6 +198,7 @@ pub fn run_init_with_root(opts: &InitOptions, root: &Path) -> Result<(), String>
 
     configs::sync_zone1(root, &cfg_dir, opts.dry_run)?;
     let z3 = configs::deploy_zone3_configs(root, &cfg_dir, &home, opts.dry_run)?;
+    configs::deploy_conditional_addons(root, &cfg_dir, opts.dry_run, crate::desktop::command_in_path)?;
     configs::deploy_assets_with_sentinels(root, &cfg_dir, &data_dir, opts.dry_run)?;
     hw::detect_and_generate_overlays(&cfg_dir, z3.input_created, z3.monitors_created, opts.dry_run)?;
 
@@ -169,6 +208,7 @@ pub fn run_init_with_root(opts: &InitOptions, root: &Path) -> Result<(), String>
 
     ensure_zone2_theme(&cfg_dir, opts.dry_run);
     enable_systemd_units(root, &cfg_dir, opts);
+    write_state_version(&state_dir(), CURRENT_STATE_VERSION, opts.dry_run)?;
 
     Ok(())
 }
@@ -242,10 +282,12 @@ mod tests {
         {
             let cfg = dry_home.join(".config");
             let data = dry_home.join(".local/share");
+            let state = dry_home.join(".local/state");
             let _g = EnvGuard::set(&[
                 ("HOME", &dry_home),
                 ("XDG_CONFIG_HOME", &cfg),
                 ("XDG_DATA_HOME", &data),
+                ("XDG_STATE_HOME", &state),
             ]);
             run_init_with_root(
                 &InitOptions {
@@ -256,18 +298,24 @@ mod tests {
             )
             .unwrap();
             assert!(!cfg.exists(), "dry-run must not create ~/.config");
+            assert!(
+                !state.join("inerium/state_version").exists(),
+                "dry-run must not create state_version"
+            );
         }
 
         // 2. First init creates Zone 1, Zone 3, templates, sentinels, and Zone 2
         let home = base.join("home");
         let cfg = home.join(".config");
         let data = home.join(".local/share");
+        let state = home.join(".local/state");
         fs::create_dir_all(&home).unwrap();
         {
             let _g = EnvGuard::set(&[
                 ("HOME", &home),
                 ("XDG_CONFIG_HOME", &cfg),
                 ("XDG_DATA_HOME", &data),
+                ("XDG_STATE_HOME", &state),
             ]);
             run_init_with_root(
                 &InitOptions {
@@ -277,6 +325,11 @@ mod tests {
                 repo_root,
             )
             .unwrap();
+
+            assert_eq!(
+                read_state_version(&state.join("inerium")),
+                Some(CURRENT_STATE_VERSION)
+            );
 
             assert!(cfg.join("hypr/inerium/rules.lua").is_file());
             assert!(cfg.join("mako/config").is_file());

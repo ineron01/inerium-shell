@@ -29,6 +29,31 @@ const SHADOW_CHECK_BINS: &[&str] = &[
     "inerium-camera",
     "inerium-greeter",
     "msi-fan-regulator",
+    "hypr-ipc-bridge",
+    "inerium-battery",
+    "inerium-bluetooth",
+    "inerium-clipboard",
+    "inerium-clock",
+    "inerium-dnd",
+    "inerium-hotspot",
+    "inerium-hwmon",
+    "inerium-layout",
+    "inerium-network",
+    "inerium-osd-watcher",
+    "inerium-popup",
+    "inerium-updates",
+    "inerium-wallpaper",
+    "inerium-theme",
+    "set-wallpaper",
+    "inerium-askpass",
+    "inerium-browser",
+    "hypr-screenshot",
+    "inerium-toggle-bluetooth",
+    "inerium-toggle-network",
+    "inerium-abi-check",
+    "inerium-desktop-indexer",
+    "phone-webcam",
+    "phone-webcam-gui",
 ];
 
 const CORE_USER_UNITS: &[&str] = &[
@@ -147,6 +172,61 @@ pub fn hyprland_lua_has_inerium_rules(content: &str) -> bool {
     })
 }
 
+/// Checks if `uwsm/env` has active (non-comment) `SUDO_ASKPASS` or `SSH_ASKPASS`
+/// pointing to `$HOME/.local/bin/inerium-askpass` or `${HOME}/.local/bin/inerium-askpass`.
+pub fn uwsm_env_has_legacy_askpass(content: &str) -> bool {
+    content.lines().any(|line| legacy_askpass_key(line).is_some())
+}
+
+fn legacy_askpass_key(line: &str) -> Option<&'static str> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() || trimmed.starts_with('#') {
+        return None;
+    }
+    let rest = trimmed
+        .strip_prefix("export")
+        .map(str::trim_start)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(trimmed);
+    let (key, val) = rest.split_once('=')?;
+    let key_name = match key.trim() {
+        "SUDO_ASKPASS" => "SUDO_ASKPASS",
+        "SSH_ASKPASS" => "SSH_ASKPASS",
+        _ => return None,
+    };
+    let val = val.trim();
+    if val.contains("$HOME/.local/bin/inerium-askpass")
+        || val.contains("${HOME}/.local/bin/inerium-askpass")
+    {
+        Some(key_name)
+    } else {
+        None
+    }
+}
+
+/// Replaces legacy `$HOME/.local/bin/inerium-askpass` assignments with PATH-based lookup.
+pub fn patch_uwsm_env_askpass(content: &str) -> String {
+    let mut out: Vec<String> = Vec::new();
+    for line in content.lines() {
+        match legacy_askpass_key(line) {
+            Some("SUDO_ASKPASS") => out.push(
+                "export SUDO_ASKPASS=\"$(command -v inerium-askpass || echo /usr/bin/inerium-askpass)\""
+                    .to_string(),
+            ),
+            Some("SSH_ASKPASS") => out.push(
+                "export SSH_ASKPASS=\"$(command -v inerium-askpass || echo /usr/bin/inerium-askpass)\""
+                    .to_string(),
+            ),
+            _ => out.push(line.to_string()),
+        }
+    }
+    let mut joined = out.join("\n");
+    if content.ends_with('\n') && !joined.ends_with('\n') {
+        joined.push('\n');
+    }
+    joined
+}
+
 /// Finds items present in both `system_dir` and any of `local_dirs`.
 pub fn detect_shadowed_items(
     names: &[&str],
@@ -161,12 +241,64 @@ pub fn detect_shadowed_items(
         }
         for local_dir in local_dirs {
             let local_path = local_dir.join(name);
-            if local_path.exists() {
+            if local_path.exists() || local_path.is_symlink() {
                 shadowed.push((name.to_string(), sys_path.clone(), local_path));
             }
         }
     }
     shadowed
+}
+
+fn normalize_lexical(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            std::path::Component::ParentDir => {
+                let _ = out.pop();
+            }
+            std::path::Component::CurDir => {}
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// Returns `true` only if `path` is a symlink pointing into `home/Repos` or a git+Cargo repo.
+pub fn is_dev_repo_symlink(path: &Path, home: &Path) -> bool {
+    if !path.is_symlink() {
+        return false;
+    }
+    let resolved = fs::canonicalize(path).unwrap_or_else(|_| match fs::read_link(path) {
+        Ok(target) if target.is_relative() => {
+            let joined = path.parent().map(|p| p.join(&target)).unwrap_or(target);
+            normalize_lexical(&joined)
+        }
+        Ok(target) => normalize_lexical(&target),
+        Err(_) => path.to_path_buf(),
+    });
+    if resolved.starts_with(home.join("Repos")) {
+        return true;
+    }
+    let mut cur = resolved.parent();
+    while let Some(dir) = cur {
+        if dir.join(".git").exists() && dir.join("Cargo.toml").is_file() {
+            return true;
+        }
+        cur = dir.parent();
+    }
+    false
+}
+
+/// Removes a shadowed file/symlink unless it is in `/usr/local/` or a dev repo symlink.
+pub fn clean_shadow_path(path: &Path, home: &Path) -> Result<bool, String> {
+    if path.starts_with("/usr/local") && !path.starts_with(home) {
+        return Ok(false);
+    }
+    if is_dev_repo_symlink(path, home) {
+        return Ok(false);
+    }
+    fs::remove_file(path).map_err(|e| format!("remove {}: {e}", path.display()))?;
+    Ok(true)
 }
 
 fn check_abi(home: &Path, counters: &mut CheckCounters) {
@@ -226,7 +358,7 @@ fn check_abi(home: &Path, counters: &mut CheckCounters) {
     }
 }
 
-fn check_shadowing(home: &Path, counters: &mut CheckCounters) {
+fn check_shadowing(home: &Path, fix: bool, counters: &mut CheckCounters) {
     let usr_bin = Path::new("/usr/bin");
     let local_bin = home.join(".local/bin");
     let usr_local_bin = Path::new("/usr/local/bin");
@@ -237,15 +369,34 @@ fn check_shadowing(home: &Path, counters: &mut CheckCounters) {
         &[local_bin.as_path(), usr_local_bin],
     );
     for (name, sys_p, loc_p) in &bin_shadows {
-        counters.warn(&format!(
-            "{}: {} ({}) -> {} ({} '{}')",
-            tr("Binary shadow", "Тень бинарника"),
-            loc_p.display(),
-            tr("local", "локальный"),
-            sys_p.display(),
-            tr("shadows pacman/AUR binary", "перекрывает пакетный бинарник из pacman/AUR"),
-            name
-        ));
+        if fix {
+            match clean_shadow_path(loc_p, home) {
+                Ok(true) => counters.ok(&format!(
+                    "{}: {} ({} '{}')",
+                    tr("Removed binary shadow", "Удалена тень бинарника"),
+                    loc_p.display(),
+                    tr("shadows", "перекрывал"),
+                    name
+                )),
+                Ok(false) => counters.warn(&format!(
+                    "{}: {} ({})",
+                    tr("Protected binary shadow kept", "Защищённая тень бинарника сохранена"),
+                    loc_p.display(),
+                    tr("dev repo symlink or /usr/local", "симлинк из ~/Repos или /usr/local")
+                )),
+                Err(e) => counters.fail(&e),
+            }
+        } else {
+            counters.warn(&format!(
+                "{}: {} ({}) -> {} ({} '{}')",
+                tr("Binary shadow", "Тень бинарника"),
+                loc_p.display(),
+                tr("local", "локальный"),
+                sys_p.display(),
+                tr("shadows pacman/AUR binary", "перекрывает пакетный бинарник из pacman/AUR"),
+                name
+            ));
+        }
     }
 
     let sys_units = Path::new("/usr/lib/systemd/user");
@@ -255,15 +406,44 @@ fn check_shadowing(home: &Path, counters: &mut CheckCounters) {
         sys_units,
         &[user_units.as_path()],
     );
+    let mut unit_removed = false;
     for (name, sys_p, loc_p) in &unit_shadows {
-        counters.warn(&format!(
-            "{}: {} -> {} ({} '{}')",
-            tr("Unit shadow", "Тень systemd-юнита"),
-            loc_p.display(),
-            sys_p.display(),
-            tr("overrides packaged unit", "перекрывает пакетный юнит"),
-            name
-        ));
+        if fix {
+            match clean_shadow_path(loc_p, home) {
+                Ok(true) => {
+                    unit_removed = true;
+                    counters.ok(&format!(
+                        "{}: {} ({} '{}')",
+                        tr("Removed unit shadow", "Удалена тень systemd-юнита"),
+                        loc_p.display(),
+                        tr("overrides", "перекрывал"),
+                        name
+                    ));
+                }
+                Ok(false) => counters.warn(&format!(
+                    "{}: {} ({})",
+                    tr("Protected unit shadow kept", "Защищённая тень юнита сохранена"),
+                    loc_p.display(),
+                    tr("dev repo symlink", "симлинк из ~/Repos")
+                )),
+                Err(e) => counters.fail(&e),
+            }
+        } else {
+            counters.warn(&format!(
+                "{}: {} -> {} ({} '{}')",
+                tr("Unit shadow", "Тень systemd-юнита"),
+                loc_p.display(),
+                sys_p.display(),
+                tr("overrides packaged unit", "перекрывает пакетный юнит"),
+                name
+            ));
+        }
+    }
+
+    if unit_removed {
+        let _ = Command::new("systemctl")
+            .args(["--user", "daemon-reload"])
+            .status();
     }
 
     if bin_shadows.is_empty() && unit_shadows.is_empty() {
@@ -284,6 +464,15 @@ fn check_config_bridges(cfg_dir: &Path, fix: bool, counters: &mut CheckCounters)
             counters.ok(tr(
                 "Mako config includes ~/.config/mako/colors",
                 "Конфиг Mako подключает ~/.config/mako/colors",
+            ));
+        } else if fix && mako_cfg.is_symlink() {
+            counters.warn(&format!(
+                "{} ({})",
+                mako_cfg.display(),
+                tr(
+                    "symlink is not edited automatically",
+                    "симлинк не редактируется автоматически"
+                )
             ));
         } else if fix {
             match backup_file(&mako_cfg) {
@@ -412,6 +601,60 @@ fn check_config_bridges(cfg_dir: &Path, fix: bool, counters: &mut CheckCounters)
             tr("run 'inerium check --fix' or 'inerium-theme reload'", "запустите 'inerium check --fix' или 'inerium-theme reload'")
         ));
     }
+
+    // 4. UWSM env legacy askpass paths
+    let uwsm_env = cfg_dir.join("uwsm/env");
+    if uwsm_env.exists() && let Ok(content) = fs::read_to_string(&uwsm_env) {
+        if uwsm_env_has_legacy_askpass(&content) {
+            if fix && !uwsm_env.is_symlink() {
+                match backup_file(&uwsm_env) {
+                    Ok(bak) => {
+                        let patched = patch_uwsm_env_askpass(&content);
+                        if let Err(e) = fs::write(&uwsm_env, patched) {
+                            counters.fail(&format!(
+                                "{} {}: {e}",
+                                tr("Failed to update", "Не удалось обновить"),
+                                uwsm_env.display()
+                            ));
+                        } else {
+                            counters.ok(&format!(
+                                "{} {} ({}: {})",
+                                tr("Updated askpass paths in", "Обновлены пути askpass в"),
+                                uwsm_env.display(),
+                                tr("backup", "бэкап"),
+                                bak.display()
+                            ));
+                        }
+                    }
+                    Err(e) => counters.fail(&e),
+                }
+            } else if fix && uwsm_env.is_symlink() {
+                counters.warn(&format!(
+                    "{} ({})",
+                    uwsm_env.display(),
+                    tr(
+                        "symlink is not edited automatically",
+                        "симлинк не редактируется автоматически"
+                    )
+                ));
+            } else {
+                counters.warn(&format!(
+                    "{} {} ({})",
+                    uwsm_env.display(),
+                    tr(
+                        "contains legacy $HOME/.local/bin/inerium-askpass path",
+                        "содержит устаревший путь $HOME/.local/bin/inerium-askpass"
+                    ),
+                    tr("run 'inerium check --fix'", "запустите 'inerium check --fix'")
+                ));
+            }
+        } else {
+            counters.ok(tr(
+                "UWSM env askpass paths are up to date",
+                "Пути askpass в UWSM env актуальны",
+            ));
+        }
+    }
 }
 
 fn check_systemd_units(fix: bool, counters: &mut CheckCounters) {
@@ -473,9 +716,41 @@ pub fn run_check(fix: bool, abi_only: bool) -> i32 {
     check_abi(&home, &mut counters);
 
     if !abi_only {
-        check_shadowing(&home, &mut counters);
+        check_shadowing(&home, fix, &mut counters);
         check_config_bridges(&cfg_dir, fix, &mut counters);
         check_systemd_units(fix, &mut counters);
+
+        let state_dir = super::init::state_dir();
+        match super::init::read_state_version(&state_dir) {
+            Some(v) if v >= super::init::CURRENT_STATE_VERSION => {
+                counters.ok(&format!(
+                    "{}: v{v}",
+                    tr("State schema version", "Версия схемы состояния")
+                ));
+            }
+            _ if fix && counters.fail == 0 => {
+                match super::init::write_state_version(
+                    &state_dir,
+                    super::init::CURRENT_STATE_VERSION,
+                    false,
+                ) {
+                    Ok(()) => counters.ok(&format!(
+                        "{}: v{}",
+                        tr("Updated state schema version to", "Обновлена версия схемы состояния до"),
+                        super::init::CURRENT_STATE_VERSION
+                    )),
+                    Err(e) => counters.fail(&e),
+                }
+            }
+            _ => counters.warn(&format!(
+                "{} ({})",
+                tr(
+                    "State schema version missing or outdated",
+                    "Версия схемы состояния отсутствует или устарела"
+                ),
+                tr("run 'inerium check --fix'", "запустите 'inerium check --fix'")
+            )),
+        }
     }
 
     println!(
@@ -553,6 +828,68 @@ mod tests {
         assert!(!cfg.join("hypr/inerium/rules.lua").exists());
         super::super::init::configs::sync_zone1(repo_root, &cfg, false).unwrap();
         assert!(cfg.join("hypr/inerium/rules.lua").is_file());
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn test_uwsm_env_legacy_askpass_detection_and_patch() {
+        let sample = "\
+# comment about SUDO_ASKPASS=$HOME/.local/bin/inerium-askpass
+export EDITOR=nvim
+export SUDO_ASKPASS=\"$HOME/.local/bin/inerium-askpass\"
+SSH_ASKPASS=${HOME}/.local/bin/inerium-askpass
+export PATH=\"$HOME/.local/bin:$PATH\"
+";
+        assert!(uwsm_env_has_legacy_askpass(sample));
+
+        let patched = patch_uwsm_env_askpass(sample);
+        assert!(!uwsm_env_has_legacy_askpass(&patched));
+        assert!(patched.contains("# comment about SUDO_ASKPASS=$HOME/.local/bin/inerium-askpass"));
+        assert!(patched.contains("export EDITOR=nvim"));
+        assert!(patched.contains("export PATH=\"$HOME/.local/bin:$PATH\""));
+        assert!(patched.contains(
+            "export SUDO_ASKPASS=\"$(command -v inerium-askpass || echo /usr/bin/inerium-askpass)\""
+        ));
+        assert!(patched.contains(
+            "export SSH_ASKPASS=\"$(command -v inerium-askpass || echo /usr/bin/inerium-askpass)\""
+        ));
+    }
+
+    #[test]
+    fn test_is_dev_repo_symlink_and_clean_shadow_path() {
+        let base = std::env::temp_dir().join(format!("inerium-shadow-clean-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let home = base.join("home");
+        let dev_bin = home.join("Repos/inerium-shell/target/release/inerium-ctl");
+        let ext_bin = base.join("opt/inerium-ctl");
+        let local_bin = home.join(".local/bin");
+
+        fs::create_dir_all(dev_bin.parent().unwrap()).unwrap();
+        fs::create_dir_all(ext_bin.parent().unwrap()).unwrap();
+        fs::create_dir_all(&local_bin).unwrap();
+        fs::write(&dev_bin, b"dev").unwrap();
+        fs::write(&ext_bin, b"ext").unwrap();
+
+        let sym_dev = local_bin.join("inerium-ctl-dev");
+        let sym_ext = local_bin.join("inerium-ctl-ext");
+        let reg_file = local_bin.join("inerium-ctl-reg");
+        std::os::unix::fs::symlink(&dev_bin, &sym_dev).unwrap();
+        std::os::unix::fs::symlink(&ext_bin, &sym_ext).unwrap();
+        fs::write(&reg_file, b"reg").unwrap();
+
+        assert!(is_dev_repo_symlink(&sym_dev, &home));
+        assert!(!is_dev_repo_symlink(&sym_ext, &home));
+        assert!(!is_dev_repo_symlink(&reg_file, &home));
+
+        assert!(!clean_shadow_path(&sym_dev, &home).unwrap());
+        assert!(sym_dev.is_symlink(), "dev repo symlink must be preserved");
+
+        assert!(clean_shadow_path(&sym_ext, &home).unwrap());
+        assert!(!sym_ext.exists() && !sym_ext.is_symlink());
+
+        assert!(clean_shadow_path(&reg_file, &home).unwrap());
+        assert!(!reg_file.exists());
 
         let _ = fs::remove_dir_all(&base);
     }

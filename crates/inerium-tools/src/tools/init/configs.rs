@@ -214,6 +214,47 @@ pub fn deploy_zone3_configs(
     })
 }
 
+/// Deploys optional addon configs and first-login steps only when their tools are installed.
+pub fn deploy_conditional_addons<F>(
+    root: &Path,
+    cfg_dir: &Path,
+    dry_run: bool,
+    has_cmd: F,
+) -> Result<(), String>
+where
+    F: Fn(&str) -> bool,
+{
+    if has_cmd("gh") {
+        let src = root.join("first-login.d/10-github");
+        if src.is_file() {
+            copy_if_missing(&src, &cfg_dir.join("inerium/first-login.d/10-github"), dry_run)?;
+        }
+    }
+
+    if has_cmd("rclone") {
+        let items = [
+            ("first-login.d/20-gdrive", "inerium/first-login.d/20-gdrive"),
+            ("config/rclone/filter.txt", "rclone/filter.txt"),
+            ("config/systemd/user/gdrive.service", "systemd/user/gdrive.service"),
+        ];
+        for (src_rel, dst_rel) in items {
+            let src = root.join(src_rel);
+            if src.is_file() {
+                copy_if_missing(&src, &cfg_dir.join(dst_rel), dry_run)?;
+            }
+        }
+    }
+
+    if has_cmd("novpn") {
+        let src = root.join("first-login.d/30-novpn");
+        if src.is_file() {
+            copy_if_missing(&src, &cfg_dir.join("inerium/first-login.d/30-novpn"), dry_run)?;
+        }
+    }
+
+    Ok(())
+}
+
 /// Deploys one-shot themes, wallpapers (by sentinel), and KDE color schemes.
 pub fn deploy_assets_with_sentinels(
     root: &Path,
@@ -305,4 +346,58 @@ pub fn deploy_assets_with_sentinels(
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_deploy_conditional_addons() {
+        let base = std::env::temp_dir().join(format!("inerium-addons-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let root = base.join("root");
+
+        for rel in [
+            "first-login.d/10-github",
+            "first-login.d/20-gdrive",
+            "first-login.d/30-novpn",
+            "config/rclone/filter.txt",
+            "config/systemd/user/gdrive.service",
+        ] {
+            let p = root.join(rel);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(&p, b"test\n").unwrap();
+        }
+
+        // 1. None installed -> nothing deployed
+        let cfg_none = base.join("cfg_none");
+        deploy_conditional_addons(&root, &cfg_none, false, |_| false).unwrap();
+        assert!(!cfg_none.join("inerium/first-login.d/10-github").exists());
+        assert!(!cfg_none.join("inerium/first-login.d/20-gdrive").exists());
+        assert!(!cfg_none.join("inerium/first-login.d/30-novpn").exists());
+        assert!(!cfg_none.join("rclone/filter.txt").exists());
+        assert!(!cfg_none.join("systemd/user/gdrive.service").exists());
+
+        // 2. Only rclone installed -> only rclone assets deployed
+        let cfg_rclone = base.join("cfg_rclone");
+        deploy_conditional_addons(&root, &cfg_rclone, false, |c| c == "rclone").unwrap();
+        assert!(cfg_rclone.join("inerium/first-login.d/20-gdrive").is_file());
+        assert!(cfg_rclone.join("rclone/filter.txt").is_file());
+        assert!(cfg_rclone.join("systemd/user/gdrive.service").is_file());
+        assert!(!cfg_rclone.join("inerium/first-login.d/10-github").exists());
+        assert!(!cfg_rclone.join("inerium/first-login.d/30-novpn").exists());
+
+        // 3. gh + novpn installed -> only 10-github & 30-novpn deployed
+        let cfg_gh_novpn = base.join("cfg_gh_novpn");
+        deploy_conditional_addons(&root, &cfg_gh_novpn, false, |c| matches!(c, "gh" | "novpn"))
+            .unwrap();
+        assert!(cfg_gh_novpn.join("inerium/first-login.d/10-github").is_file());
+        assert!(cfg_gh_novpn.join("inerium/first-login.d/30-novpn").is_file());
+        assert!(!cfg_gh_novpn.join("inerium/first-login.d/20-gdrive").exists());
+        assert!(!cfg_gh_novpn.join("rclone/filter.txt").exists());
+        assert!(!cfg_gh_novpn.join("systemd/user/gdrive.service").exists());
+
+        let _ = fs::remove_dir_all(&base);
+    }
 }
