@@ -264,7 +264,7 @@ pub fn detect_and_generate_overlays(
             atomic_write(&idle_local, build_hypridle_overlay(laptop))?;
             let dropin = cfg_dir.join("systemd/user/hypridle.service.d/local.conf");
             let escaped = idle_local.display().to_string().replace('%', "%%").replace('"', "\\\"");
-            let dropin_content = format!("[Service]\nExecStart=\nExecStart=/usr/bin/hypridle -c \"{escaped}\"\n");
+            let dropin_content = format!("[Service]\nExecStart=\nExecStart=/usr/bin/env hypridle -c \"{escaped}\"\n");
             atomic_write(&dropin, &dropin_content)?;
         }
     } else if dry_run {

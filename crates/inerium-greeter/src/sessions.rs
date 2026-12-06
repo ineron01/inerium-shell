@@ -1,5 +1,6 @@
+use std::collections::HashSet;
 use std::fs;
-use std::path::Path;
+use std::path::PathBuf;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Session {
@@ -8,7 +9,30 @@ pub struct Session {
     pub env: Vec<String>,
 }
 
-const SESSION_DIRS: &[&str] = &["/usr/share/wayland-sessions"];
+const DEFAULT_SESSION_DIRS: &[&str] = &[
+    "/usr/local/share/wayland-sessions",
+    "/usr/share/wayland-sessions",
+];
+
+pub fn resolve_session_dirs(xdg_data_dirs: Option<&str>) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    let mut seen = HashSet::new();
+
+    if let Some(raw) = xdg_data_dirs {
+        for segment in raw.split(':').map(str::trim).filter(|s| !s.is_empty()) {
+            let candidate = PathBuf::from(segment).join("wayland-sessions");
+            if seen.insert(candidate.clone()) {
+                dirs.push(candidate);
+            }
+        }
+    }
+
+    if dirs.is_empty() {
+        return DEFAULT_SESSION_DIRS.iter().map(PathBuf::from).collect();
+    }
+
+    dirs
+}
 
 /// Разбирает строку Exec= из .desktop файла по правилам Freedesktop/POSIX
 pub fn parse_exec_line(line: &str) -> Vec<String> {
@@ -58,14 +82,15 @@ fn is_freedesktop_specifier(token: &str) -> bool {
 
 pub fn read_sessions_filtered(hide: &[String], default_session: &str) -> Vec<Session> {
     let mut sessions = Vec::new();
+    let mut seen_files = HashSet::new();
+    let session_dirs = resolve_session_dirs(std::env::var("XDG_DATA_DIRS").ok().as_deref());
 
-    for dir in SESSION_DIRS {
-        let path = Path::new(dir);
+    for path in session_dirs {
         if !path.is_dir() {
             continue;
         }
 
-        let mut entries = match fs::read_dir(path) {
+        let mut entries = match fs::read_dir(&path) {
             Ok(rd) => rd
                 .filter_map(|e| e.ok())
                 .map(|e| e.path())
@@ -81,6 +106,9 @@ pub fn read_sessions_filtered(hide: &[String], default_session: &str) -> Vec<Ses
                 .file_name()
                 .and_then(|s| s.to_str())
                 .unwrap_or("");
+            if fname.is_empty() || !seen_files.insert(fname.to_string()) {
+                continue;
+            }
             if hide.iter().any(|h| h == fname) {
                 continue;
             }
@@ -241,5 +269,33 @@ Exec=/usr/bin/start-hyprland
 NoDisplay=true
 "#;
         assert!(parse_desktop_file(nodisplay, "hyprland").is_none());
+    }
+
+    #[test]
+    fn test_resolve_session_dirs() {
+        assert_eq!(
+            resolve_session_dirs(None),
+            vec![
+                PathBuf::from("/usr/local/share/wayland-sessions"),
+                PathBuf::from("/usr/share/wayland-sessions"),
+            ]
+        );
+        assert_eq!(
+            resolve_session_dirs(Some("  : :  ")),
+            vec![
+                PathBuf::from("/usr/local/share/wayland-sessions"),
+                PathBuf::from("/usr/share/wayland-sessions"),
+            ]
+        );
+        assert_eq!(
+            resolve_session_dirs(Some(
+                "/custom/share::/usr/local/share:/custom/share:/usr/share"
+            )),
+            vec![
+                PathBuf::from("/custom/share/wayland-sessions"),
+                PathBuf::from("/usr/local/share/wayland-sessions"),
+                PathBuf::from("/usr/share/wayland-sessions"),
+            ]
+        );
     }
 }

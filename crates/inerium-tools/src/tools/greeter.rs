@@ -47,24 +47,33 @@ fn is_root() -> bool {
     unsafe { libc::geteuid() == 0 }
 }
 
-fn resolve_target_user(explicit: Option<&str>) -> String {
-    if let Some(u) = explicit
-        && !u.trim().is_empty()
-    {
-        return u.trim().to_string();
+fn resolve_target_user_from(
+    explicit: Option<&str>,
+    sudo_user: Option<&str>,
+    user: Option<&str>,
+) -> Option<String> {
+    if let Some(u) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
+        return Some(u.to_string());
     }
-    if let Ok(sudo_user) = env::var("SUDO_USER")
-        && !sudo_user.trim().is_empty()
-        && sudo_user.trim() != "root"
+    if let Some(su) = sudo_user
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "root")
     {
-        return sudo_user.trim().to_string();
+        return Some(su.to_string());
     }
-    if let Ok(user) = env::var("USER")
-        && !user.trim().is_empty()
+    if let Some(u) = user
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "root")
     {
-        return user.trim().to_string();
+        return Some(u.to_string());
     }
-    "ineron".to_string()
+    None
+}
+
+fn resolve_target_user(explicit: Option<&str>) -> Option<String> {
+    let sudo_user = env::var("SUDO_USER").ok();
+    let user = env::var("USER").ok();
+    resolve_target_user_from(explicit, sudo_user.as_deref(), user.as_deref())
 }
 
 fn resolve_template_sources(repo_dir: Option<&Path>) -> (PathBuf, PathBuf) {
@@ -327,7 +336,19 @@ fn cmd_enable(args: &[String]) {
         i += 1;
     }
 
-    let target_user = resolve_target_user(explicit_user.as_deref());
+    let target_user = match resolve_target_user(explicit_user.as_deref()) {
+        Some(user) => user,
+        None => {
+            eprintln!(
+                "{}",
+                tr(
+                    "[inerium] Error: target user could not be determined. Pass --user <name>.",
+                    "[inerium] Ошибка: не удалось определить целевого пользователя. Укажите --user <name>."
+                )
+            );
+            process::exit(1);
+        }
+    };
 
     if !dry_run && !is_root() {
         eprintln!(
@@ -384,15 +405,17 @@ fn cmd_status() {
         .status()
         .is_ok_and(|s| s.success());
 
-    let user = resolve_target_user(None);
-    let in_greeter_group = Command::new("id")
-        .args(["-Gn", &user])
-        .output()
-        .is_ok_and(|o| {
-            String::from_utf8_lossy(&o.stdout)
-                .split_whitespace()
-                .any(|g| g == "greeter")
-        });
+    let target_user = resolve_target_user(None);
+    let in_greeter_group = target_user.as_deref().is_some_and(|user| {
+        Command::new("id")
+            .args(["-Gn", user])
+            .output()
+            .is_ok_and(|o| {
+                String::from_utf8_lossy(&o.stdout)
+                    .split_whitespace()
+                    .any(|g| g == "greeter")
+            })
+    });
 
     let mark = |ok: bool| if ok { "✓" } else { "✗" };
     println!("inerium-greeter status:");
@@ -406,7 +429,11 @@ fn cmd_status() {
     } else {
         println!("  [{}] Cache dir ({CACHE_DIR})", mark(cache_ok));
     }
-    println!("  [{}] User '{user}' in group 'greeter'", mark(in_greeter_group));
+    if let Some(user) = &target_user {
+        println!("  [{}] User '{user}' in group 'greeter'", mark(in_greeter_group));
+    } else {
+        println!("  [✗] Target user unknown (set USER/SUDO_USER)");
+    }
     println!("  [{}] greetd.service enabled", mark(svc_ok));
 }
 
@@ -533,5 +560,26 @@ mod tests {
         assert!(pam_etc.is_file());
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_resolve_target_user_from() {
+        assert_eq!(
+            resolve_target_user_from(Some(" alice "), Some("bob"), Some("carol")),
+            Some("alice".to_string())
+        );
+        assert_eq!(
+            resolve_target_user_from(Some("  "), Some(" bob "), Some("carol")),
+            Some("bob".to_string())
+        );
+        assert_eq!(
+            resolve_target_user_from(None, Some("root"), Some(" carol ")),
+            Some("carol".to_string())
+        );
+        assert_eq!(
+            resolve_target_user_from(None, Some("root"), Some("root")),
+            None
+        );
+        assert_eq!(resolve_target_user_from(None, None, Some("")), None);
     }
 }

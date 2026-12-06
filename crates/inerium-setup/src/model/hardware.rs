@@ -306,5 +306,5 @@ pub fn generate_hypridle_dropin(conf_path: &Path) -> String {
         .to_string()
         .replace('%', "%%")
         .replace('"', "\\\"");
-    format!("[Service]\nExecStart=\nExecStart=/usr/bin/hypridle -c \"{escaped}\"\n")
+    format!("[Service]\nExecStart=\nExecStart=/usr/bin/env hypridle -c \"{escaped}\"\n")
 }
