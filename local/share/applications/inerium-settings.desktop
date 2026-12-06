@@ -1,12 +1,13 @@
 [Desktop Entry]
 Type=Application
-Name=Inerium Setup
-Name[ru]=Настройка Inerium
+Name=Inerium Settings
+Name[ru]=Настройки Inerium
 GenericName=System Settings
 GenericName[ru]=Параметры системы
 Comment=Configure displays, workspaces, profile, wallpapers and accounts
 Comment[ru]=Настройка мониторов, рабочих столов, профиля, обоев и аккаунтов
-Exec=inerium-setup
+Exec=inerium-settings
+StartupWMClass=org.inerium.settings
 Icon=preferences-system
 Terminal=false
 Categories=Settings;DesktopSettings;

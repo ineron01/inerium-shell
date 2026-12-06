@@ -6,7 +6,7 @@ members = [
     "crates/inerium-tools",
     "crates/inerium-shell",
     "crates/inerium-greeter",
-    "crates/inerium-setup",
+    "crates/inerium-settings",
     "crates/dolphin-converter",
     "crates/inerium-camera",
     "crates/inerium-polkit",

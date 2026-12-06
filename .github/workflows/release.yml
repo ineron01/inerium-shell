@@ -126,7 +126,7 @@ jobs:
           BIN_ROOT="/tmp/abi-check/inerium-shell-${VER}/bin"
           NEEDS_BUILD=false
           for bin in \
-            inerium-ctl inerium-shell inerium-setup inerium-polkit \
+            inerium-ctl inerium-shell inerium-settings inerium-polkit \
             inerium-greeter inerium-camera dolphin-convert msi-fan-regulator; do
             if [[ ! -x "${BIN_ROOT}/${bin}" ]]; then
               echo "Missing binary ${bin} in ${ARCHIVE}; rebuild required."

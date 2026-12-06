@@ -11,7 +11,7 @@ use inerium_i18n::tr;
 const INERIUM_BINS: &[&str] = &[
     "inerium-ctl",
     "inerium-shell",
-    "inerium-setup",
+    "inerium-settings",
     "inerium-polkit",
     "dolphin-convert",
     "inerium-camera",
@@ -23,6 +23,7 @@ const SHADOW_CHECK_BINS: &[&str] = &[
     "inerium",
     "inerium-ctl",
     "inerium-shell",
+    "inerium-settings",
     "inerium-setup",
     "inerium-polkit",
     "dolphin-convert",

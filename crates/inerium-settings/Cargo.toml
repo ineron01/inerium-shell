@@ -1,6 +1,6 @@
 [package]
-name = "inerium-setup"
-description = "GTK4 first-login onboarding, monitor calibration, and account sign-in wizard"
+name = "inerium-settings"
+description = "GTK4 system settings, monitor calibration, and onboarding hub for Inerium Shell"
 version.workspace = true
 edition.workspace = true
 repository.workspace = true
@@ -11,6 +11,7 @@ authors.workspace = true
 inerium-hw = { workspace = true }
 inerium-i18n = { workspace = true }
 inerium-theme = { workspace = true }
+inerium-tools = { workspace = true }
 gtk4 = { workspace = true }
 gdk4 = { workspace = true }
 glib = { workspace = true }

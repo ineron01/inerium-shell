@@ -4,7 +4,7 @@ post_install() {
     Initialize user configs, themes, and user units:
       inerium init
     Verify environment and ABI health:
-      inerium check
+      inerium check --fix
 EOF
 }
 
@@ -12,6 +12,6 @@ post_upgrade() {
     cat <<'EOF'
 ==> Inerium Shell upgraded.
     If you updated from an older version, run:
-      inerium check
+      inerium check --fix
 EOF
 }

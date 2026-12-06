@@ -13,12 +13,12 @@ use crate::system::should_open_autostart;
 
 fn print_usage() {
     println!(
-        "Usage: inerium-setup [OPTIONS]\n\
+        "Usage: inerium-settings [OPTIONS]\n\
          \n\
          Options:\n\
            --autostart            Open setup only if wizard or first-login.d steps are pending\n\
            --reset                Reset first-login and wizard completion markers\n\
-           --tab <name>           Open specific tab (displays | interface | integrations)\n\
+           --tab <name>           Open specific tab (displays | appearance | input | power | modules | system)\n\
            -h, --help             Show this help"
     );
 }
@@ -37,7 +37,12 @@ fn main() -> glib::ExitCode {
             "--tab" => {
                 i += 1;
                 if let Some(val) = args.get(i) {
-                    initial_tab = Some(val.clone());
+                    let normalized = match val.as_str() {
+                        "appearance" | "interface" => "interface",
+                        "modules" | "integrations" => "integrations",
+                        other => other,
+                    };
+                    initial_tab = Some(normalized.to_string());
                 } else {
                     eprintln!("--tab requires an argument");
                     return glib::ExitCode::FAILURE;
@@ -82,7 +87,7 @@ fn main() -> glib::ExitCode {
     }
 
     let app = Application::builder()
-        .application_id("org.inerium.setup")
+        .application_id("org.inerium.settings")
         .build();
 
     let initial_tab = start_tab;

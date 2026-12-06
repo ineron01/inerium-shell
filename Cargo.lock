@@ -1025,7 +1025,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "inerium-setup"
+name = "inerium-settings"
 version = "0.3.0"
 dependencies = [
  "gdk4",
@@ -1035,6 +1035,7 @@ dependencies = [
  "inerium-hw",
  "inerium-i18n",
  "inerium-theme",
+ "inerium-tools",
  "serde",
  "serde_json",
  "vte4",

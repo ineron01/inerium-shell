@@ -74,7 +74,7 @@ fi
 readonly -a BINARIES=(
     inerium-ctl
     inerium-shell
-    inerium-setup
+    inerium-settings
     inerium-polkit
     inerium-greeter
     inerium-camera

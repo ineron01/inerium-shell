@@ -3,7 +3,7 @@
 
 -- Inerium Setup
 hl.window_rule({
-    match  = { class = "^(org\\.inerium\\.setup|inerium-setup)$" },
+    match  = { class = "^(org\\.inerium\\.settings|inerium-settings|org\\.inerium\\.setup|inerium-setup)$" },
     float  = true,
     center = true,
     size   = { "900", "640" },
