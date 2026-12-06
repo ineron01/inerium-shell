@@ -121,8 +121,9 @@ pub fn handle_header_msg(
             model.theme_author = author.clone();
             true
         }
-        ControlCenterMsg::NavAppearance => {
-            (model.nav_cb)("appearance");
+        ControlCenterMsg::OpenSettings => {
+            (model.close_cb)();
+            crate::spawn_inerium_settings(None);
             true
         }
         ControlCenterMsg::LockScreen => {

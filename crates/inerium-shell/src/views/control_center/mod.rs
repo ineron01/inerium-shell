@@ -1,4 +1,3 @@
-pub mod graphics;
 pub mod header;
 pub mod power_cooling;
 pub mod sliders;
@@ -27,8 +26,6 @@ static DDC_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new
 struct CliStateSnapshot {
     has_ppd: bool,
     current_profile: String,
-    has_envycontrol: bool,
-    gpu_mode: String,
     is_wifi: bool,
     wifi_sub: String,
     has_bluetooth: bool,
@@ -50,10 +47,6 @@ fn query_cli_state_snapshot() -> CliStateSnapshot {
     } else {
         String::new()
     };
-    let (has_envycontrol, gpu_mode) = match hw::query_gpu_mode() {
-        Some(mode) => (true, mode),
-        None => (false, String::new()),
-    };
     let is_wifi = hw::is_wifi_enabled();
     let wifi_sub = get_wifi_sub(is_wifi);
     let has_bluetooth = hw::has_bluetooth();
@@ -70,8 +63,6 @@ fn query_cli_state_snapshot() -> CliStateSnapshot {
     CliStateSnapshot {
         has_ppd,
         current_profile,
-        has_envycontrol,
-        gpu_mode,
         is_wifi,
         wifi_sub,
         has_bluetooth,
@@ -156,12 +147,12 @@ pub(super) fn update_cached_volume_muted(volume_muted: bool) {
     }
 }
 
-pub fn on_night_light_updated(enabled: bool) {
+pub fn on_night_light_updated(cfg: hw::night_light::NightLightConfig) {
     DDC_SENDER.with(|s| {
         if let Some((_, ref sender)) = *s.borrow() {
             let _ = sender
                 .input_sender()
-                .send(ControlCenterMsg::NightLightStateUpdated(enabled));
+                .send(ControlCenterMsg::NightLightStateUpdated(cfg));
         }
     });
 }
@@ -170,14 +161,6 @@ pub(super) fn update_cached_profile(profile: &str) {
     let mut g = LAST_CLI_STATE.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(ref mut snap) = *g {
         snap.current_profile = profile.to_string();
-    }
-}
-
-pub(super) fn update_last_cli_gpu_mode(mode: &str) {
-    let mut g = LAST_CLI_STATE.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(ref mut snap) = *g {
-        snap.gpu_mode = mode.to_string();
-        snap.has_envycontrol = true;
     }
 }
 
@@ -234,14 +217,6 @@ pub struct ControlCenterModel {
     pub has_bat_thresh: bool,
     pub battery_threshold: u32,
 
-    // Graphics
-    pub has_envycontrol: bool,
-    pub gpu_mode: String,
-    pub gpu_switching: bool,
-    pub gpu_status_text: String,
-    pub gpu_status_ok: bool,
-    pub show_reboot: bool,
-
     pub nav_cb: std::boxed::Box<dyn Fn(&str) + 'static>,
     pub close_cb: std::boxed::Box<dyn Fn() + 'static>,
     pub instance_gen: u64,
@@ -252,8 +227,6 @@ pub enum ControlCenterMsg {
     CliStateLoaded {
         has_ppd: bool,
         current_profile: String,
-        has_envycontrol: bool,
-        gpu_mode: String,
         initial_wifi: bool,
         is_wifi: bool,
         wifi_sub: String,
@@ -284,7 +257,7 @@ pub enum ControlCenterMsg {
     },
     LockScreen,
     PowerMenu,
-    NavAppearance,
+    OpenSettings,
 
     // Quick Tiles
     ToggleWifi,
@@ -303,7 +276,7 @@ pub enum ControlCenterMsg {
     SetDdcBrightness(u32),
     DdcUpdated(u32),
     SetNightLightEnabled(bool),
-    NightLightStateUpdated(bool),
+    NightLightStateUpdated(hw::night_light::NightLightConfig),
     NavNightLight,
 
     // Power & Cooling
@@ -311,11 +284,6 @@ pub enum ControlCenterMsg {
     RefreshFanTelemetry,
     ToggleCoolerBoost,
     ToggleBatteryThreshold,
-
-    // GPU
-    SwitchGpuMode(&'static str),
-    GpuSwitchFinished(bool, &'static str),
-    Reboot,
 }
 
 pub struct ControlCenterInit {
@@ -444,19 +412,19 @@ impl SimpleComponent for ControlCenterModel {
                     set_spacing: 6,
                     set_valign: Align::Center,
 
-                    #[name = "appearance_btn"]
+                    #[name = "settings_btn"]
                     gtk4::Button {
                         add_css_class: "cc-icon-btn",
                         set_valign: Align::Center,
-                        set_label: "󰏘",
+                        set_label: "󰒓",
                         #[watch]
                         set_tooltip_text: Some(&format!(
                             "{}: {} — {}",
-                            tr("Appearance", "Оформление"),
+                            tr("Settings", "Настройки"),
                             model.theme_name,
-                            tr("LMB: themes & wallpapers, RMB: toggle theme", "ЛКМ: темы и обои, ПКМ: быстрая смена")
+                            tr("LMB: open Inerium Settings, RMB: toggle theme", "ЛКМ: открыть Inerium Settings, ПКМ: переключить тему")
                         )),
-                        connect_clicked => ControlCenterMsg::NavAppearance,
+                        connect_clicked => ControlCenterMsg::OpenSettings,
                     },
 
                     #[name = "idle_btn"]
@@ -1084,110 +1052,6 @@ impl SimpleComponent for ControlCenterModel {
                             connect_clicked => ControlCenterMsg::ToggleBatteryThreshold,
                         },
                     },
-
-                    // 5. Graphics (EnvyControl)
-                    #[name = "gpu_sec"]
-                    gtk4::Box {
-                        set_orientation: Orientation::Vertical,
-                        set_spacing: 6,
-                        #[watch]
-                        set_visible: model.has_envycontrol,
-
-                        gtk4::Box {
-                            set_orientation: Orientation::Horizontal,
-                            set_spacing: 8,
-                            set_valign: Align::Center,
-
-                            gtk4::Box {
-                                set_orientation: Orientation::Vertical,
-                                set_spacing: 2,
-                                set_hexpand: true,
-                                set_valign: Align::Center,
-
-                                gtk4::Label {
-                                    add_css_class: "cc-label",
-                                    set_xalign: 0.0,
-                                    set_label: tr("GRAPHICS", "ГРАФИКА"),
-                                },
-
-                                gtk4::Label {
-                                    add_css_class: "cc-foot",
-                                    set_xalign: 0.0,
-                                    #[watch]
-                                    set_label: if model.gpu_mode == "integrated" {
-                                        tr("Integrated graphics only (iGPU)", "Только встроенная графика (iGPU)")
-                                    } else {
-                                        tr("Hybrid graphics (iGPU + dGPU)", "Гибридная графика (iGPU + dGPU)")
-                                    },
-                                },
-                            },
-
-                            gtk4::Box {
-                                add_css_class: "cc-seg",
-                                add_css_class: "cc-seg-wide",
-                                set_orientation: Orientation::Horizontal,
-                                set_spacing: 3,
-                                set_valign: Align::Center,
-
-                                gtk4::Button {
-                                    #[watch]
-                                    set_sensitive: !model.gpu_switching,
-                                    #[watch]
-                                    set_css_classes: if model.gpu_mode == "integrated" {
-                                        &["active"]
-                                    } else {
-                                        &[]
-                                    },
-                                    set_label: "󰢮  iGPU",
-                                    connect_clicked[sender] => move |_| {
-                                        sender.input(ControlCenterMsg::SwitchGpuMode("integrated"));
-                                    },
-                                },
-
-                                gtk4::Button {
-                                    #[watch]
-                                    set_sensitive: !model.gpu_switching,
-                                    #[watch]
-                                    set_css_classes: if model.gpu_mode != "integrated" {
-                                        &["active"]
-                                    } else {
-                                        &[]
-                                    },
-                                    set_label: "󰾲  Hybrid",
-                                    connect_clicked[sender] => move |_| {
-                                        sender.input(ControlCenterMsg::SwitchGpuMode("hybrid"));
-                                    },
-                                },
-                            },
-                        },
-
-                        gtk4::Label {
-                            add_css_class: "cc-status",
-                            set_xalign: 0.0,
-                            set_wrap: true,
-                            #[watch]
-                            set_visible: !model.gpu_status_text.is_empty(),
-                            #[watch]
-                            set_css_classes: if model.gpu_switching {
-                                &["cc-status"]
-                            } else if model.gpu_status_ok {
-                                &["cc-status", "ok"]
-                            } else {
-                                &["cc-status", "err"]
-                            },
-                            #[watch]
-                            set_label: &model.gpu_status_text,
-                        },
-
-                        gtk4::Button {
-                            add_css_class: "cc-chip",
-                            add_css_class: "on",
-                            set_label: tr("󰜉  Reboot now", "󰜉  Перезагрузить сейчас"),
-                            #[watch]
-                            set_visible: model.show_reboot,
-                            connect_clicked => ControlCenterMsg::Reboot,
-                        },
-                    },
                 },
             },
         }
@@ -1229,8 +1093,6 @@ impl SimpleComponent for ControlCenterModel {
         let (
             has_ppd,
             current_profile,
-            has_envycontrol,
-            gpu_mode,
             is_wifi,
             wifi_sub,
             has_bluetooth,
@@ -1246,8 +1108,6 @@ impl SimpleComponent for ControlCenterModel {
                 (
                     snap.has_ppd,
                     snap.current_profile.clone(),
-                    snap.has_envycontrol,
-                    snap.gpu_mode.clone(),
                     snap.is_wifi,
                     snap.wifi_sub.clone(),
                     snap.has_bluetooth,
@@ -1260,8 +1120,6 @@ impl SimpleComponent for ControlCenterModel {
                 )
             } else {
                 (
-                    false,
-                    String::new(),
                     false,
                     String::new(),
                     false,
@@ -1288,8 +1146,6 @@ impl SimpleComponent for ControlCenterModel {
             let _ = sender_cli.input_sender().send(ControlCenterMsg::CliStateLoaded {
                 has_ppd: snap.has_ppd,
                 current_profile: snap.current_profile,
-                has_envycontrol: snap.has_envycontrol,
-                gpu_mode: snap.gpu_mode,
                 initial_wifi: is_wifi,
                 is_wifi: snap.is_wifi,
                 wifi_sub: snap.wifi_sub,
@@ -1331,17 +1187,6 @@ impl SimpleComponent for ControlCenterModel {
 
         let nl_cfg = hw::night_light::load_config();
         let instance_gen = DDC_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
-
-        let gpu_switching = graphics::GPU_SWITCH_IN_FLIGHT.load(std::sync::atomic::Ordering::Acquire);
-        let gpu_status_text = if gpu_switching {
-            tr(
-                "󰑐 Switching GPU mode: rebuilding initramfs...",
-                "󰑐 Переключение режима GPU: пересборка initramfs...",
-            )
-            .to_string()
-        } else {
-            String::new()
-        };
 
         let model = ControlCenterModel {
             hostname,
@@ -1387,13 +1232,6 @@ impl SimpleComponent for ControlCenterModel {
             has_bat_thresh,
             battery_threshold,
 
-            has_envycontrol,
-            gpu_mode,
-            gpu_switching,
-            gpu_status_text,
-            gpu_status_ok: false,
-            show_reboot: false,
-
             nav_cb: init.nav_cb,
             close_cb: init.close_cb,
             instance_gen,
@@ -1435,14 +1273,14 @@ impl SimpleComponent for ControlCenterModel {
         });
         widgets.upd_btn.add_controller(click_gesture);
 
-        // Appearance button RMB gesture for quick theme toggle
+        // Settings button RMB gesture for quick theme toggle
         let s_app = sender.clone();
         let app_gesture = gtk4::GestureClick::new();
         app_gesture.set_button(3);
         app_gesture.connect_pressed(move |_, _, _, _| {
             s_app.input(ControlCenterMsg::ToggleTheme);
         });
-        widgets.appearance_btn.add_controller(app_gesture);
+        widgets.settings_btn.add_controller(app_gesture);
 
         // Fan telemetry 1-second timer while root widget is mapped
         if has_fan_telem {
@@ -1477,8 +1315,6 @@ impl SimpleComponent for ControlCenterModel {
         if let ControlCenterMsg::CliStateLoaded {
             has_ppd,
             current_profile,
-            has_envycontrol,
-            gpu_mode,
             initial_wifi,
             is_wifi,
             wifi_sub,
@@ -1499,8 +1335,6 @@ impl SimpleComponent for ControlCenterModel {
         {
             self.has_ppd = has_ppd;
             self.current_profile = current_profile;
-            self.has_envycontrol = has_envycontrol;
-            self.gpu_mode = gpu_mode;
             self.has_bluetooth = has_bluetooth;
             if self.is_wifi == initial_wifi {
                 self.is_wifi = is_wifi;
@@ -1536,8 +1370,14 @@ impl SimpleComponent for ControlCenterModel {
             }
             return;
         }
-        if let ControlCenterMsg::NightLightStateUpdated(enabled) = msg {
-            self.night_light_enabled = enabled;
+        if let ControlCenterMsg::NightLightStateUpdated(cfg) = msg {
+            self.night_light_enabled = cfg.enabled;
+            self.night_light_temp = cfg.temperature;
+            self.night_light_schedule = cfg.schedule_enabled;
+            self.night_light_schedule_str = format!(
+                "{:02}:{:02}–{:02}:{:02}",
+                cfg.start_hour, cfg.start_minute, cfg.end_hour, cfg.end_minute
+            );
             return;
         }
         if header::handle_header_msg(self, &msg, &sender) {
@@ -1549,10 +1389,7 @@ impl SimpleComponent for ControlCenterModel {
         if sliders::handle_sliders_msg(self, &msg) {
             return;
         }
-        if power_cooling::handle_power_cooling_msg(self, &msg) {
-            return;
-        }
-        graphics::handle_graphics_msg(self, &msg, &sender);
+        power_cooling::handle_power_cooling_msg(self, &msg);
     }
 }
 
@@ -1568,7 +1405,6 @@ impl Drop for ControlCenterModel {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn compute_control_center_height(
     has_backlight: bool,
     has_external_monitor: bool,
@@ -1576,8 +1412,6 @@ fn compute_control_center_height(
     has_fan_telem: bool,
     has_ec: bool,
     has_bat_thresh: bool,
-    has_envycontrol: bool,
-    gpu_switching: bool,
 ) -> i32 {
     let mut h = 304;
     if has_backlight {
@@ -1598,12 +1432,6 @@ fn compute_control_center_height(
     if has_ec || has_bat_thresh {
         h += 38;
     }
-    if has_envycontrol {
-        h += 50;
-        if gpu_switching {
-            h += 28;
-        }
-    }
     h
 }
 
@@ -1615,15 +1443,12 @@ where
     FNav: Fn(&str) + 'static + Clone,
     FClose: Fn() + 'static + Clone,
 {
-    let (has_ppd, has_envycontrol) = {
+    let has_ppd = {
         let g = LAST_CLI_STATE.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(ref snap) = *g {
-            (snap.has_ppd, snap.has_envycontrol)
+            snap.has_ppd
         } else {
-            (
-                std::path::Path::new("/usr/bin/powerprofilesctl").is_file(),
-                std::path::Path::new("/usr/bin/envycontrol").is_file(),
-            )
+            std::path::Path::new("/usr/bin/powerprofilesctl").is_file()
         }
     };
     let req_h = compute_control_center_height(
@@ -1633,8 +1458,6 @@ where
         hw::has_fan_telemetry(),
         hw::has_msi_ec(),
         hw::has_battery_threshold(),
-        has_envycontrol,
-        graphics::GPU_SWITCH_IN_FLIGHT.load(std::sync::atomic::Ordering::Acquire),
     );
 
     let init = ControlCenterInit {
@@ -1654,7 +1477,7 @@ mod tests {
     #[test]
     fn height_bare_desktop() {
         assert_eq!(
-            compute_control_center_height(false, false, false, false, false, false, false, false),
+            compute_control_center_height(false, false, false, false, false, false),
             304
         );
     }
@@ -1662,7 +1485,7 @@ mod tests {
     #[test]
     fn height_standard_laptop() {
         assert_eq!(
-            compute_control_center_height(true, false, true, false, false, false, false, false),
+            compute_control_center_height(true, false, true, false, false, false),
             304 + 34 + 24 + 42
         );
     }
@@ -1670,12 +1493,8 @@ mod tests {
     #[test]
     fn height_full_msi_laptop() {
         assert_eq!(
-            compute_control_center_height(true, true, true, true, true, true, true, false),
-            304 + 34 + 34 + 24 + 42 + 26 + 38 + 50
-        );
-        assert_eq!(
-            compute_control_center_height(true, true, true, true, true, true, true, true),
-            304 + 34 + 34 + 24 + 42 + 26 + 38 + 50 + 28
+            compute_control_center_height(true, true, true, true, true, true),
+            304 + 34 + 34 + 24 + 42 + 26 + 38
         );
     }
 }
