@@ -28,7 +28,7 @@ Universal CachyOS / Arch Linux desktop environment built around **Hyprland (Lua 
 </p>
 
 > [!NOTE]
-> Showcase previews feature the developer's personal theme (**Ineron**). Inerium Desktop ships out-of-the-box with **Inerium Dragon** and provides popular bundled upstream palettes via `inerium-theme list --all`.
+> Showcase previews feature the developer's personal theme (**Ineron**). Inerium Desktop ships out-of-the-box with **Inerium Dragon** and provides popular bundled upstream palettes via `inerium-theme list`.
 
 ---
 
@@ -63,12 +63,31 @@ inerium-shell/
 
 ## Installation & Quick Start
 
-### 1. AUR Packages (Recommended for Arch / CachyOS)
+### 1. One-Line Bootstrap (Recommended for Arch / CachyOS)
 
-Install the prebuilt binary package (or `inerium-shell` to build from source) and initialize user configs:
+Configures the `[inerium]` pacman repository, installs `inerium-shell-bin` (plus optional modules), and runs `inerium init`:
 
 ```bash
-paru -S inerium-shell-bin
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/ineron01/inerium-shell/main/bootstrap.sh)"
+```
+
+- **Non-interactive:** append `-- -y` (installs `inerium-shell-bin`, plus `inerium-msi-cooling-bin` automatically on MSI hardware).
+- **Dry-run:** append `-- --dry-run` to preview actions without modifying the system.
+
+### 2. Manual `pacman` `[inerium]` Repository Setup
+
+Add the `[inerium]` repository to `/etc/pacman.conf`:
+
+```ini
+[inerium]
+SigLevel = Optional TrustAll
+Server = https://ineron01.github.io/inerium-shell/$arch
+```
+
+Then install the base package and initialize user configs:
+
+```bash
+sudo pacman -Syu inerium-shell-bin
 inerium init
 ```
 
@@ -77,41 +96,24 @@ Optional split packages:
 - `inerium-camera-bin`: Virtual webcam bridge (Android ADB/Wi-Fi → `/dev/video0`)
 - `inerium-converter-bin`: Fast Dolphin KIO media/document converter
 - `inerium-novpn`: Network-namespace split-tunneling helper
-- `inerium-msi-cooling-bin`: MSI laptop EC cooling and fan curve regulator
+- `inerium-msi-cooling-bin`: MSI laptop EC cooling and fan curve regulator (pair with `msi-ec-dkms-git` from AUR)
 
 > **3-Zone Configuration Ownership & Management:**
 > - **Zone A (System, `/usr/share/inerium-shell/` & `/usr/lib/systemd/user/`):** Package-owned immutable assets, defaults, and user units updated cleanly by `pacman`.
 > - **Zone B (User-owned, `~/.config/`):** Hyprland, Waybar, Kitty, Rofi, Mako, and themes are seeded once via `inerium init` and never overwritten on package upgrades.
 > - **Zone C (Generated):** `theme-tokens.*` and local hardware overlays compiled automatically from your active theme and hardware.
-> - **CLI helpers:** `inerium init` (seed/initialize configs & enable units), `inerium check [--fix]` (audit health, detect shadowing binaries, and repair user units), `sudo inerium greeter enable` (configure `greetd` + `inerium-greeter`).
 
-### 2. Migration from legacy `install.sh` to AUR
+### 3. Migration from legacy `install.sh`
 
-1. Remove legacy script-installed binaries and user units (preserves `~/.config/`):
+1. Configure `[inerium]` (via `bootstrap.sh` or manually) and install the packages:
    ```bash
-   ./install.sh --uninstall
+   sudo pacman -Syu inerium-shell-bin   # + any optional subpackages you used
    ```
-2. Install the AUR packages:
-   ```bash
-   paru -S inerium-shell-bin   # + any optional subpackages you used
-   ```
-3. Verify and repair user services/configs (and re-enable the greeter if used):
+2. Clean up legacy local shadows, verify/repair user services and configs, and re-enable the greeter if used:
    ```bash
    inerium check --fix
    sudo inerium greeter enable   # optional, if using inerium-greeter-bin
    ```
-
-### 3. Alternative: One-Line TTY Bootstrap
-
-For a fresh Arch/CachyOS TTY or installing from a cloned repository without AUR helpers:
-
-```bash
-bash -c "$(curl -fsSL https://raw.githubusercontent.com/ineron01/inerium-shell/main/bootstrap.sh)"
-```
-
-- **Silent / Automated:** append `-- -y`.
-- **Source Build:** append `-- --from-source` (clones to `~/inerium-shell` and builds via Cargo).
-- **Local Repo:** `./install.sh --bin --with-greeter --with-gdrive` (override path with `INERIUM_SHELL_DIR=/custom/path`).
 
 ---
 
@@ -123,38 +125,24 @@ bash -c "$(curl -fsSL https://raw.githubusercontent.com/ineron01/inerium-shell/m
 
 ---
 
-## Optional System Add-ons & Installer Options
+## Optional System Modules & `inerium` CLI
 
-Inerium Shell provides optional system extensions that can be selected in the installer TUI or passed via CLI flags:
+### Optional `[inerium]` Packages
+- `inerium-greeter-bin`: **Inerium Greeter** — GTK4 Wayland login screen and session picker for `greetd`.
+- `inerium-camera-bin`: **Inerium Camera** — Turns an Android phone (ADB/Wi-Fi) into a 1080p webcam (`/dev/video0`) with GTK4 GUI.
+- `inerium-converter-bin`: **Dolphin Converter** — Context-menu audio, video, document, and PDF converter with optional AI background removal.
+- `inerium-novpn`: **noVPN Split-Tunneling** — Run specific applications directly through physical network interfaces bypassing active VPNs.
+- `inerium-msi-cooling-bin`: **MSI Cooling Regulator** — Thermal management daemon (`msi-fan-regulator`) applying custom fan curves on MSI laptops (requires `msi-ec-dkms-git` from AUR).
 
-### Add-on Flags
-- `--with-gdrive`: **Google Drive Integration** — Background `rclone` user service mount for cloud storage access in Dolphin.
-- `--with-converter`: **Dolphin Converter** — Context menu audio, video, document, and PDF converter with optional AI background removal (`silueta.onnx`).
-- `--with-camera`: **Inerium Camera** — Turns an Android phone into a high-definition webcam (`/dev/video0`) with GTK4 GUI, dynamic switching (back/front/laptop), and portrait/landscape support.
-- `--with-msi-ec`: **MSI Kernel Module** — Patched `msi-ec-dkms-git` kernel driver for battery threshold and hardware platform nodes on MSI laptops.
-- `--with-fan-regulator`: **MSI Fan Regulator** — Thermal management daemon (`msi-fan-regulator`) applying custom acoustic/cooling fan curves (requires MSI hardware).
-- `--with-novpn`: **noVPN Split-Tunneling** — Run specific applications directly through physical network interfaces bypassing any active VPN.
-- `--with-github`: **GitHub CLI Integration** — Install GitHub CLI (`gh`) and register first-login authentication step for git push and commit signing.
-- `--all-addons`: Installs all optional add-ons together (`--with-gdrive`, `--with-converter`, `--with-camera`, `--with-novpn`, `--with-github`, and `--with-msi-ec` if MSI hardware).
-
-### Configuration & Lifecycle Flags
-- `--update`: Update an existing installation (preserves installed add-on modules and configuration without repeating initial setup questions).
-- `--sysupgrade`, `-Syu`: Perform a full rolling OS upgrade (`pacman -Syu`) alongside the Inerium Shell update (default update mode is targeted and fast, updating only Inerium and missing dependencies).
-- `--bin`: Install prebuilt binaries from GitHub Releases (default).
-- `--rolling`: Install bleeding-edge rolling-release binary builds (with automatic fallback to `rolling` if Arch Linux dynamic library ABI changes).
-- `--from-source`: Compile Rust workspace locally via Cargo.
-- `--with-greeter`: Install and configure `greetd` + `inerium-greeter` display manager.
-- `--lang [en|ru]`: Set installer and system language preference.
-- `--workspaces N`: Workspaces per monitor (1-9, default: 3).
-- `--fetch-model`: Download `silueta.onnx` background removal AI model (~43 MB) if missing.
-- `--update-ui`: Update UI & shell components only (Waybar, Rofi, themes, animations; preserves user keybinds & window rules).
-- `--update-configs[=all|ui]`: Update configuration files (`ui`: UI/shell only; `all`: full update while preserving modified user files as `.bak.<timestamp>`).
-- `--restore-assets`, `--restore-defaults`: Restore missing standard wallpapers and themes (on update; by default, user-deleted wallpapers and themes are kept deleted).
-- `--check-abi`: Validate runtime dynamic library dependencies (`ldd`) for all installed binaries.
-- `--prune`: Prune obsolete files against previous install manifest (automatic during updates).
-- `--dry-run`: Print planned actions without modifying the system.
-- `--non-interactive`, `-y`: Run unattended without interactive TUI prompts.
-- `--uninstall`: **Clean Uninstaller** — Disables registered user/system services, removes all deployed symlinks, binaries, and templates based on the installation manifest (`~/.local/state/inerium/install-manifest`), and removes `~/.local/share/inerium/shell` (and legacy `~/.local/share/inerium-shell`, leaving user configurations in `~/.config/` intact to preserve a functional Hyprland session, and keeping custom developer paths untouched).
+### `inerium` CLI Cheat Sheet
+- `inerium init`: Seed initial user configs in `~/.config/` and enable user systemd units.
+- `inerium update`: Update the system (`paru` / `yay` / `sudo pacman -Syu`) and run `inerium check`.
+- `inerium check --fix`: Audit installation health, clean up legacy shadowing binaries, and repair user units.
+- `inerium abi`: Check dynamic library (`ldd`) compatibility for installed Inerium binaries.
+- `inerium status`: Show installation mode, version, Wayland session, active theme, and installed modules.
+- `inerium greeter enable|status`: Configure `greetd` + `inerium-greeter` or inspect greeter status.
+- `inerium distro [list|<name>|auto]`: View or select the distro icon shown in Waybar.
+- `inerium theme`: Manage active themes and regenerate tokens (see `inerium-theme` below).
 
 ---
 
