@@ -1,10 +1,27 @@
-use std::collections::BTreeMap;
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing
+    )
+)]
+
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use inerium_i18n::tr;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MonitorTarget {
+    pub name: String,
+    pub label: String,
+    pub is_laptop: bool,
+}
 
 #[derive(serde::Deserialize)]
 struct MonitorInfo {
@@ -24,6 +41,172 @@ pub fn get_connected_monitors() -> Vec<String> {
         return monitors.into_iter().map(|m| m.name).collect();
     }
     Vec::new()
+}
+
+pub fn list_connected_monitors() -> Vec<MonitorTarget> {
+    let Ok(monitors) = crate::ipc::hyprland::query_json::<Vec<MonitorInfo>>("monitors") else {
+        return Vec::new();
+    };
+    monitors
+        .into_iter()
+        .map(|m| {
+            let is_laptop =
+                m.name.starts_with("eDP") || m.name.starts_with("LVDS") || m.name.starts_with("DSI");
+            let label = if is_laptop {
+                format!("󰌢  {}", m.name)
+            } else {
+                format!("󰍹  {}", m.name)
+            };
+            MonitorTarget {
+                name: m.name,
+                label,
+                is_laptop,
+            }
+        })
+        .collect()
+}
+
+pub fn parse_hyprctl_listactive(output: &str) -> BTreeMap<String, String> {
+    let mut map = BTreeMap::new();
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let parsed = trimmed
+            .split_once(':')
+            .or_else(|| trimmed.split_once('='));
+        if let Some((mon_raw, path_raw)) = parsed {
+            let mon = mon_raw.trim().to_string();
+            let path = path_raw.trim().to_string();
+            if !mon.is_empty() && !path.is_empty() {
+                map.insert(mon, path);
+            }
+        }
+    }
+    map
+}
+
+pub fn get_active_wallpapers() -> BTreeMap<String, String> {
+    let mut map = match Command::new("hyprctl")
+        .args(["hyprpaper", "listactive"])
+        .output()
+    {
+        Ok(output) if output.status.success() => {
+            parse_hyprctl_listactive(&String::from_utf8_lossy(&output.stdout))
+        }
+        _ => BTreeMap::new(),
+    };
+
+    if map.is_empty()
+        && let Ok(content) = fs::read_to_string(get_hyprpaper_conf_path())
+    {
+        let (mut mon_map, fallback) = parse_hyprpaper_conf(&content);
+        if let Some(fb) = fallback {
+            mon_map.entry("fallback".to_string()).or_insert(fb);
+        }
+        map = mon_map;
+    }
+    map
+}
+
+pub fn inerium_wallpapers_dir() -> PathBuf {
+    inerium_hw::sysfs::data_dir().join("inerium/wallpapers")
+}
+
+pub fn inerium_extra_wallpapers_dir() -> PathBuf {
+    inerium_wallpapers_dir().join("extra")
+}
+
+pub fn custom_bg_cache_dir() -> PathBuf {
+    inerium_hw::sysfs::cache_dir().join("inerium-custom-bg")
+}
+
+fn is_wallpaper_ext(path: &Path) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|ext| {
+        matches!(
+            ext.to_ascii_lowercase().as_str(),
+            "jpg" | "jpeg" | "png" | "webp"
+        )
+    })
+}
+
+pub fn scan_wallpapers(dirs: &[PathBuf]) -> Vec<PathBuf> {
+    let mut seen_canon = HashSet::new();
+    let mut seen_names = HashSet::new();
+    let mut results = Vec::new();
+
+    for dir in dirs {
+        let Ok(entries) = fs::read_dir(dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_file() || !is_wallpaper_ext(&path) {
+                continue;
+            }
+            let canon = path.canonicalize().unwrap_or_else(|_| path.clone());
+            if !seen_canon.insert(canon) {
+                continue;
+            }
+            let Some(fname) = path.file_name().map(|n| n.to_os_string()) else {
+                continue;
+            };
+            if !seen_names.insert(fname) {
+                continue;
+            }
+            results.push(path);
+        }
+    }
+
+    results.sort_by(|a, b| a.file_name().cmp(&b.file_name()));
+    results
+}
+
+pub fn ensure_default_wallpapers(dest_dir: &Path) {
+    let sentinel = dest_dir.join(".wallpapers_initialized");
+    if sentinel.exists() {
+        return;
+    }
+    let _ = fs::create_dir_all(dest_dir);
+    let _ = fs::create_dir_all(dest_dir.join("extra"));
+
+    let already_has_files = fs::read_dir(dest_dir)
+        .map(|entries| {
+            entries.flatten().any(|e| {
+                let p = e.path();
+                p.is_file() && is_wallpaper_ext(&p)
+            })
+        })
+        .unwrap_or(false);
+
+    if !already_has_files {
+        for src in inerium_hw::asset_search_dirs("wallpapers") {
+            if src == dest_dir {
+                continue;
+            }
+            if let Ok(entries) = fs::read_dir(&src) {
+                let mut copied = false;
+                for entry in entries.flatten() {
+                    let sp = entry.path();
+                    if sp.is_file()
+                        && is_wallpaper_ext(&sp)
+                        && let Some(name) = sp.file_name()
+                    {
+                        let target = dest_dir.join(name);
+                        if !target.exists() && fs::copy(&sp, &target).is_ok() {
+                            copied = true;
+                        }
+                    }
+                }
+                if copied {
+                    break;
+                }
+            }
+        }
+    }
+
+    let _ = fs::File::create(&sentinel);
 }
 
 pub fn parse_hyprpaper_conf(content: &str) -> (BTreeMap<String, String>, Option<String>) {
@@ -247,5 +430,55 @@ splash = false
         assert!(serialized.contains("monitor = HDMI-A-1"));
         assert!(serialized.contains("path = /home/user/fallback.png"));
         assert!(serialized.contains("splash = false"));
+    }
+
+    #[test]
+    fn test_parse_hyprctl_listactive_formats() {
+        let output = "\
+eDP-2: /home/user/.local/share/inerium/wallpapers/wall:01.png
+HDMI-A-1 = /home/user/Pictures/bg=2.jpg
+";
+        let map = parse_hyprctl_listactive(output);
+        assert_eq!(
+            map.get("eDP-2").map(String::as_str),
+            Some("/home/user/.local/share/inerium/wallpapers/wall:01.png")
+        );
+        assert_eq!(
+            map.get("HDMI-A-1").map(String::as_str),
+            Some("/home/user/Pictures/bg=2.jpg")
+        );
+    }
+
+    #[test]
+    fn test_scan_wallpapers_in_tempdir() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let base = std::env::temp_dir().join(format!(
+            "inerium-wall-scan-{}-{}",
+            std::process::id(),
+            nanos
+        ));
+        let dir_a = base.join("a");
+        let dir_b = base.join("b");
+        fs::create_dir_all(&dir_a).unwrap();
+        fs::create_dir_all(&dir_b).unwrap();
+
+        fs::write(dir_a.join("zeta.PNG"), b"1").unwrap();
+        fs::write(dir_a.join("alpha.jpg"), b"2").unwrap();
+        fs::write(dir_a.join("ignore.txt"), b"3").unwrap();
+        // Duplicate filename in dir_b should be deduplicated
+        fs::write(dir_b.join("alpha.jpg"), b"dup").unwrap();
+        fs::write(dir_b.join("beta.webp"), b"4").unwrap();
+
+        let scanned = scan_wallpapers(&[dir_a.clone(), dir_b, dir_a]);
+        let names: Vec<_> = scanned
+            .iter()
+            .filter_map(|p| p.file_name().and_then(|n| n.to_str()))
+            .collect();
+        assert_eq!(names, vec!["alpha.jpg", "beta.webp", "zeta.PNG"]);
+
+        let _ = fs::remove_dir_all(&base);
     }
 }
