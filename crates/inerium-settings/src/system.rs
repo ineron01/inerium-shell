@@ -237,20 +237,6 @@ pub fn reset_monitors_to_auto(paths: &SetupPaths) -> Result<(), String> {
     hyprctl_reload()
 }
 
-pub fn apply_wallpaper(path: &Path) -> Result<(), String> {
-    let out = Command::new("inerium-wallpaper")
-        .arg(path)
-        .arg("all")
-        .arg("--no-notify")
-        .output()
-        .map_err(|e| e.to_string())?;
-    if out.status.success() {
-        Ok(())
-    } else {
-        Err(String::from_utf8_lossy(&out.stderr).to_string())
-    }
-}
-
 pub fn save_inputs_and_reload(paths: &SetupPaths, cfg: &InputOverrides) -> Result<(), String> {
     let existing_gestures = fs::read_to_string(paths.input_lua_path())
         .ok()

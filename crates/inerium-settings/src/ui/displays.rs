@@ -81,8 +81,8 @@ pub fn clamp_window_to_screen(win: &ApplicationWindow) {
             let geom = mon.geometry();
             let max_w = (geom.width() - 32).max(460);
             let max_h = (geom.height() - 48).max(380);
-            let target_w = 840.min(max_w);
-            let target_h = 560.min(max_h);
+            let target_w = 880.min(max_w);
+            let target_h = 580.min(max_h);
             win.set_default_size(target_w, target_h);
         }
     }

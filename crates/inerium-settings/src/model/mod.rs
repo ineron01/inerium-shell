@@ -2,7 +2,6 @@ pub mod hardware;
 pub mod locale;
 pub mod monitors;
 pub mod steps;
-pub mod wallpapers;
 
 use std::fs;
 use std::io::Write;
@@ -12,10 +11,10 @@ pub use hardware::*;
 pub use locale::*;
 pub use monitors::*;
 pub use steps::*;
-pub use wallpapers::*;
 
 #[derive(Debug, Clone)]
 pub struct SetupPaths {
+    #[allow(dead_code)]
     pub home: PathBuf,
     pub config_home: PathBuf,
     pub state_home: PathBuf,
@@ -69,10 +68,6 @@ impl SetupPaths {
         self.hypr_dir().join("config/keybinds.lua")
     }
 
-    pub fn hyprpaper_conf_path(&self) -> PathBuf {
-        self.hypr_dir().join("hyprpaper.conf")
-    }
-
     pub fn hypridle_local_conf_path(&self) -> PathBuf {
         self.hypr_dir().join("hypridle_local.conf")
     }
@@ -102,14 +97,6 @@ impl SetupPaths {
         self.config_home.join("user-dirs.locale")
     }
 
-    pub fn inerium_wallpapers_dir(&self) -> PathBuf {
-        self.home.join(".local/share/inerium/wallpapers")
-    }
-
-    pub fn inerium_extra_wallpapers_dir(&self) -> PathBuf {
-        self.home.join(".local/share/inerium/wallpapers/extra")
-    }
-
     pub fn first_login_steps_dir(&self) -> PathBuf {
         self.config_home.join("inerium/first-login.d")
     }
@@ -120,13 +107,6 @@ impl SetupPaths {
 
     pub fn setup_done_path(&self) -> PathBuf {
         self.state_home.join("inerium/setup.done")
-    }
-
-    pub fn wallpaper_dirs(&self) -> Vec<PathBuf> {
-        vec![
-            self.inerium_wallpapers_dir(),
-            self.inerium_extra_wallpapers_dir(),
-        ]
     }
 }
 
@@ -448,41 +428,11 @@ listener {
 
     #[test]
     fn wallpaper_parsing_and_step_metadata() {
-        let conf = r#"
-wallpaper {
-    monitor = eDP-2
-    path = /home/user/Pictures/Wallpapers/fuji.jpg
-    fit_mode = cover
-}
-wallpaper {
-    monitor = 
-    path = /home/user/Pictures/Wallpapers/default.jpg
-    fit_mode = cover
-}
-"#;
-        assert_eq!(
-            parse_active_wallpaper(conf),
-            Some(PathBuf::from("/home/user/Pictures/Wallpapers/fuji.jpg"))
-        );
-
         let script = "#!/usr/bin/env bash\n# Title: GitHub — auth\n# Title[ru]: GitHub — вход\n# Mode: gui\necho ok\n";
         let (title, title_ru, mode) = parse_step_metadata(Path::new("10-github"), script);
         assert_eq!(title, "GitHub — auth");
         assert_eq!(title_ru, Some("GitHub — вход".to_string()));
         assert_eq!(mode, StepMode::Gui);
-
-        let test_paths = SetupPaths {
-            home: PathBuf::from("/home/testuser"),
-            config_home: PathBuf::from("/home/testuser/.config"),
-            state_home: PathBuf::from("/home/testuser/.local/state"),
-        };
-        assert_eq!(
-            test_paths.wallpaper_dirs(),
-            vec![
-                PathBuf::from("/home/testuser/.local/share/inerium/wallpapers"),
-                PathBuf::from("/home/testuser/.local/share/inerium/wallpapers/extra"),
-            ]
-        );
     }
 
     #[test]

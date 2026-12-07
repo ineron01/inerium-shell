@@ -6,16 +6,15 @@ use gtk4::prelude::*;
 use gtk4::{ApplicationWindow, Box, Orientation, PolicyType, ScrolledWindow};
 
 use crate::i18n::Lang;
-use crate::model::{SetupPaths, ensure_default_wallpapers};
+use crate::model::SetupPaths;
 use crate::ui::StatusCallback;
 
 pub fn build_appearance_placeholder_tab(
     win: ApplicationWindow,
-    paths: SetupPaths,
+    _paths: SetupPaths,
     status_cb: StatusCallback,
     lang: Lang,
 ) -> ScrolledWindow {
-    ensure_default_wallpapers(&paths);
 
     let scroll = ScrolledWindow::builder()
         .hscrollbar_policy(PolicyType::Never)
@@ -30,7 +29,7 @@ pub fn build_appearance_placeholder_tab(
     let theme_card = theme_card::build_theme_card(&status_cb, lang);
     content.append(&theme_card);
 
-    let wallpaper_card = wallpaper_card::build_wallpaper_card(&win, &paths, &status_cb, lang);
+    let wallpaper_card = wallpaper_card::build_wallpaper_card(&win, &status_cb, lang);
     content.append(&wallpaper_card);
 
     scroll.set_child(Some(&content));

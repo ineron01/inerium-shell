@@ -234,9 +234,15 @@ pub fn build_system_tab(
                     ));
                     return;
                 };
+                let prompt = tr(
+                    lang,
+                    "Press Enter to close...",
+                    "Нажмите Enter для закрытия...",
+                );
                 let shell_cmd = format!(
-                    "{}; echo; read -r -p 'Press Enter to close...' _",
-                    helper.shell_cmd()
+                    "{}; echo; printf '%s' '{}'; read -r _",
+                    helper.shell_cmd(),
+                    prompt
                 );
                 let title = tr(lang, "System Update", "Обновление системы");
                 let args = build_terminal_args(&term, Some(title), &["sh", "-c", &shell_cmd]);

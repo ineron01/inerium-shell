@@ -460,6 +460,26 @@ switch.setup-switch slider {
     font-size: 10.5px;
     color: @cc_fg;
 }
+.wall-delete-btn {
+    min-width: 22px;
+    min-height: 22px;
+    padding: 0;
+    margin: 4px;
+    border-radius: 99px;
+    border: 1px solid @cc_line;
+    background-image: none;
+    background-color: @cc_bg;
+    box-shadow: none;
+    color: @cc_fg_muted;
+    font-size: 11px;
+    font-weight: 700;
+}
+.wall-delete-btn:hover {
+    background-image: none;
+    background-color: @cc_red;
+    border-color: @cc_red_border;
+    color: @cc_fg_on_accent;
+}
 
 /* Monitor Layout Preview */
 .layout-preview {
