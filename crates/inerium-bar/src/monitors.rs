@@ -79,6 +79,7 @@ pub fn compute_monitor_diff(
 #[allow(dead_code)]
 pub struct BarWindowContext {
     pub connector: String,
+    pub monitor: gdk4::Monitor,
     pub window: ApplicationWindow,
     pub left_box: GtkBox,
     pub center_box: GtkBox,
@@ -376,6 +377,7 @@ fn create_bar_window(
 
     let ctx = BarWindowContext {
         connector: spec.connector.clone(),
+        monitor: gdk_monitor.clone(),
         window: window.clone(),
         left_box: left_box.clone(),
         center_box: center_box.clone(),

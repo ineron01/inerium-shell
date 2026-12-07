@@ -229,4 +229,110 @@ tooltip label {
     padding: 8px 12px;
     font-weight: 500;
 }
+
+window.calendar-backdrop,
+window.calendar-backdrop.background,
+window.calendar-backdrop decoration {
+    background: transparent;
+    background-color: transparent;
+    border: none;
+    box-shadow: none;
+}
+
+.calendar-popup {
+    background-color: @cc_bg;
+    border: 1px solid @cc_line;
+    border-radius: 16px;
+    padding: 14px;
+    box-shadow: 0 8px 24px @cc_shadow;
+    color: @cc_fg;
+}
+
+.cal-date-btn {
+    background-color: transparent;
+    background-image: none;
+    border: none;
+    box-shadow: none;
+    border-radius: 8px;
+    padding: 4px 10px;
+    color: @cc_primary;
+    font-size: 13px;
+    font-weight: 700;
+}
+
+.cal-date-btn:hover {
+    background-color: @cc_surface_hover;
+    color: @cc_fg_bright;
+}
+
+.cal-nav-btn {
+    min-width: 28px;
+    min-height: 28px;
+    padding: 0 8px;
+    border-radius: 8px;
+    border: 1px solid @cc_line;
+    background-color: @cc_surface;
+    background-image: none;
+    box-shadow: none;
+    color: @cc_fg;
+    font-size: 15px;
+    font-weight: 700;
+}
+
+.cal-nav-btn:hover {
+    background-color: @cc_surface_hover;
+    border-color: @cc_primary_border;
+    color: @cc_fg_bright;
+}
+
+.cal-month-title {
+    color: @cc_fg_bright;
+    font-size: 13px;
+    font-weight: 700;
+}
+
+.cal-weekday {
+    min-width: 32px;
+    padding: 4px 0;
+    color: @cc_fg_muted;
+    font-size: 11.5px;
+    font-weight: 700;
+}
+
+.cal-weekday.weekend {
+    color: @cc_red;
+}
+
+.cal-day {
+    min-width: 32px;
+    min-height: 28px;
+    border-radius: 8px;
+    border: 1px solid transparent;
+    color: @cc_fg;
+    font-size: 12.5px;
+    font-weight: 500;
+}
+
+.cal-day.weekend {
+    color: @cc_red;
+}
+
+.cal-day.other-month {
+    color: @cc_fg_subtle;
+    opacity: 0.55;
+}
+
+.cal-day.today {
+    background-color: @cc_primary_bg;
+    border: 1px solid @cc_primary_border;
+    color: @cc_fg_bright;
+    font-weight: 700;
+}
+
+.cal-hint {
+    margin-top: 2px;
+    color: @cc_fg_muted;
+    font-size: 11px;
+    font-weight: 500;
+}
 "#;

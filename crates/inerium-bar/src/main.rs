@@ -15,6 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use gio::prelude::*;
 use gtk4::{Application, CssProvider};
 
+mod clock;
 mod monitors;
 mod theme;
 mod workspaces;
@@ -25,6 +26,7 @@ struct BarState {
     css_provider: Option<CssProvider>,
     theme_watcher: Option<theme::ThemeWatcher>,
     workspaces: Option<Rc<workspaces::WorkspacesController>>,
+    clock: Option<Rc<clock::ClockController>>,
     monitor_manager: Option<monitors::MonitorManager>,
 }
 
@@ -73,13 +75,17 @@ fn main() -> glib::ExitCode {
         let hold_guard = app.hold();
         let ws_controller = Rc::new(workspaces::WorkspacesController::new());
         let ws_attach = Rc::clone(&ws_controller);
+        let clock_controller = clock::ClockController::new(app.clone());
+        let clock_attach = Rc::clone(&clock_controller);
         let manager = monitors::MonitorManager::new(app.clone(), move |ctx| {
             ws_attach.attach(&ctx.connector, &ctx.left_box);
+            clock_attach.attach(&ctx.monitor, &ctx.center_box);
         });
 
         let mut st = state_activate.borrow_mut();
         st.hold_guard = Some(hold_guard);
         st.workspaces = Some(ws_controller);
+        st.clock = Some(clock_controller);
         st.monitor_manager = manager;
     });
 
@@ -87,6 +93,7 @@ fn main() -> glib::ExitCode {
     app.connect_shutdown(move |_| {
         let mut st = state_shutdown.borrow_mut();
         st.monitor_manager = None;
+        st.clock = None;
         st.workspaces = None;
         st.theme_watcher = None;
         st.css_provider = None;
