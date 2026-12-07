@@ -2,14 +2,15 @@ pub mod displays;
 pub mod integrations;
 pub mod interface;
 pub mod power;
+pub mod system_tab;
 
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
 
 use gtk4::prelude::*;
 use gtk4::{
-    Align, Application, ApplicationWindow, Box, Button, Label, Orientation, Stack,
-    StackTransitionType, glib,
+    Align, Application, ApplicationWindow, Box, Button, Label, Orientation, PolicyType,
+    ScrolledWindow, Stack, StackTransitionType, glib,
 };
 
 use crate::i18n::{Lang, tr};
@@ -51,6 +52,18 @@ impl StatusCallback {
 pub type TabSelectCb = Rc<dyn Fn(&str)>;
 pub type TabSelectSlot = Rc<RefCell<Option<TabSelectCb>>>;
 
+pub fn normalize_tab_name(raw: &str) -> &'static str {
+    match raw {
+        "displays" => "displays",
+        "appearance" | "interface" => "appearance",
+        "input" | "keybinds" => "input",
+        "power" | "hardware" => "power",
+        "modules" | "integrations" => "modules",
+        "system" => "system",
+        _ => "displays",
+    }
+}
+
 pub fn build_main_window(
     app: &Application,
     paths: SetupPaths,
@@ -60,19 +73,18 @@ pub fn build_main_window(
     let lang = Lang::get();
     let win = ApplicationWindow::builder()
         .application(app)
-        .title(tr(lang, "Inerium Setup", "Настройка Inerium"))
-        .default_width(840)
-        .default_height(560)
+        .title(tr(lang, "Inerium Settings", "Настройки Inerium"))
+        .default_width(880)
+        .default_height(580)
         .resizable(true)
         .build();
     win.add_css_class("setup-window");
     displays::clamp_window_to_screen(&win);
 
-    let tab_name = match initial_tab.as_deref() {
-        Some("interface") => "interface",
-        Some("integrations") => "integrations",
-        _ => "displays",
-    };
+    let tab_name = initial_tab
+        .as_deref()
+        .map(normalize_tab_name)
+        .unwrap_or("displays");
     let initial_tab = Rc::new(RefCell::new(tab_name.to_string()));
 
     let current_select_tab: TabSelectSlot = Rc::new(RefCell::new(None));
@@ -88,7 +100,7 @@ pub fn build_main_window(
             let Some(win) = win_weak.upgrade() else {
                 return;
             };
-            win.set_title(Some(tr(new_lang, "Inerium Setup", "Настройка Inerium")));
+            win.set_title(Some(tr(new_lang, "Inerium Settings", "Настройки Inerium")));
             let (shell, status_cb, select_tab) = build_shell(
                 &win,
                 &paths,
@@ -119,11 +131,7 @@ pub fn build_main_window(
     });
 
     let select_tab_outer: TabSelectCb = Rc::new(move |raw_tab: &str| {
-        let normalized = match raw_tab {
-            "appearance" | "interface" => "interface",
-            "modules" | "integrations" => "integrations",
-            _ => "displays",
-        };
+        let normalized = normalize_tab_name(raw_tab);
         if let Some(cb) = current_select_tab.borrow().as_ref() {
             cb(normalized);
         }
@@ -135,7 +143,17 @@ pub fn build_main_window(
 type InitialStatus = Option<Result<Option<String>, String>>;
 type RebuildFn = Rc<dyn Fn(Lang, InitialStatus)>;
 type RebuildCb = Rc<RefCell<Option<RebuildFn>>>;
-type RebuildWeakCb = Weak<RefCell<Option<RebuildFn>>>;
+pub(crate) type RebuildWeakCb = Weak<RefCell<Option<RebuildFn>>>;
+
+fn make_sidebar_btn(text: &str) -> Button {
+    let btn = Button::new();
+    btn.add_css_class("sidebar-btn");
+    let lbl = Label::new(Some(text));
+    lbl.set_xalign(0.0);
+    lbl.set_hexpand(true);
+    btn.set_child(Some(&lbl));
+    btn
+}
 
 fn build_shell(
     win: &ApplicationWindow,
@@ -161,7 +179,7 @@ fn build_shell(
     let title_box = Box::new(Orientation::Vertical, 2);
     title_box.set_hexpand(true);
     title_box.set_valign(Align::Center);
-    let title = Label::new(Some(tr(lang, "Inerium Setup", "Настройка Inerium")));
+    let title = Label::new(Some(tr(lang, "Inerium Settings", "Настройки Inerium")));
     title.add_css_class("setup-title");
     title.set_xalign(0.0);
     title_box.append(&title);
@@ -175,8 +193,8 @@ fn build_shell(
     } else {
         tr(
             lang,
-            "Displays, workspaces, interface, wallpapers & integrations",
-            "Мониторы, рабочие столы, профиль, обои и интеграции",
+            "Displays, appearance, input, power, modules & system",
+            "Мониторы, оформление, ввод, питание, модули и система",
         )
     };
     let subtitle = Label::new(Some(subtitle_text));
@@ -184,73 +202,6 @@ fn build_shell(
     subtitle.set_xalign(0.0);
     title_box.append(&subtitle);
     header.append(&title_box);
-
-    // Language toggle (EN / RU)
-    let lang_seg = Box::new(Orientation::Horizontal, 2);
-    lang_seg.add_css_class("seg-group");
-    lang_seg.set_valign(Align::Center);
-    let btn_en = Button::with_label("EN");
-    let btn_ru = Button::with_label("RU");
-    btn_en.add_css_class("seg-btn");
-    btn_ru.add_css_class("seg-btn");
-    match lang {
-        Lang::En => btn_en.add_css_class("active"),
-        Lang::Ru => btn_ru.add_css_class("active"),
-    }
-    lang_seg.append(&btn_en);
-    lang_seg.append(&btn_ru);
-    header.append(&lang_seg);
-
-    // Navigation Tabs
-    let tabs_bar = Box::new(Orientation::Horizontal, 4);
-    tabs_bar.add_css_class("setup-tabs");
-    tabs_bar.set_valign(Align::Center);
-
-    let tab_displays_btn = Button::with_label(tr(
-        lang,
-        "󰍹 Displays & Workspaces",
-        "󰍹 Рабочие столы и мониторы",
-    ));
-    let tab_interface_btn = Button::with_label(tr(
-        lang,
-        "󰸉 Interface & Profile",
-        "󰸉 Интерфейс и профиль",
-    ));
-    let tab_int_btn = Button::new();
-
-    for b in [&tab_displays_btn, &tab_interface_btn, &tab_int_btn] {
-        b.add_css_class("setup-tab-btn");
-    }
-
-    let initial_steps = list_executable_steps(&paths.first_login_steps_dir());
-    let initial_pending = initial_steps
-        .iter()
-        .filter(|s| {
-            let is_optional =
-                s.id.contains("gdrive") || s.id.contains("rclone") || s.id.contains("novpn");
-            s.status == StepStatus::Pending && !is_optional
-        })
-        .count();
-    let has_steps = !initial_steps.is_empty();
-
-    let int_btn_inner = Box::new(Orientation::Horizontal, 6);
-    let int_btn_lbl = Label::new(Some(tr(
-        lang,
-        "󰌆 Accounts & Integrations",
-        "󰌆 Аккаунты и интеграции",
-    )));
-    let int_badge = Label::new(Some(&initial_pending.to_string()));
-    int_badge.add_css_class("setup-badge");
-    int_badge.set_visible(initial_pending > 0);
-    int_btn_inner.append(&int_btn_lbl);
-    int_btn_inner.append(&int_badge);
-    tab_int_btn.set_child(Some(&int_btn_inner));
-    tab_int_btn.set_visible(has_steps);
-
-    tabs_bar.append(&tab_displays_btn);
-    tabs_bar.append(&tab_interface_btn);
-    tabs_bar.append(&tab_int_btn);
-    header.append(&tabs_bar);
     shell.append(&header);
 
     // Footer status + action buttons
@@ -266,6 +217,59 @@ fn build_shell(
 
     let status_cb = StatusCallback::new(status_lbl);
 
+    // Body: Left Sidebar + Right Content Stack
+    let body = Box::new(Orientation::Horizontal, 14);
+    body.set_vexpand(true);
+    body.set_hexpand(true);
+
+    let sidebar = Box::new(Orientation::Vertical, 4);
+    sidebar.add_css_class("setup-sidebar");
+    sidebar.set_width_request(200);
+    sidebar.set_vexpand(true);
+
+    let tab_displays_btn = make_sidebar_btn(tr(lang, "󰍹  Displays", "󰍹  Мониторы"));
+    let tab_appearance_btn = make_sidebar_btn(tr(lang, "󰸉  Appearance", "󰸉  Оформление"));
+    let tab_input_btn = make_sidebar_btn(tr(lang, "󰌌  Input & Keybinds", "󰌌  Ввод и хоткеи"));
+    let tab_power_btn = make_sidebar_btn(tr(lang, "󰁹  Power & Hardware", "󰁹  Питание и железо"));
+
+    let initial_steps = list_executable_steps(&paths.first_login_steps_dir());
+    let initial_pending = initial_steps
+        .iter()
+        .filter(|s| {
+            let is_optional =
+                s.id.contains("gdrive") || s.id.contains("rclone") || s.id.contains("novpn");
+            s.status == StepStatus::Pending && !is_optional
+        })
+        .count();
+    let has_steps = !initial_steps.is_empty();
+
+    let tab_modules_btn = Button::new();
+    tab_modules_btn.add_css_class("sidebar-btn");
+    let mod_btn_inner = Box::new(Orientation::Horizontal, 6);
+    let mod_btn_lbl = Label::new(Some(tr(lang, "󰌆  Modules", "󰌆  Модули")));
+    mod_btn_lbl.set_xalign(0.0);
+    mod_btn_lbl.set_hexpand(true);
+    let int_badge = Label::new(Some(&initial_pending.to_string()));
+    int_badge.add_css_class("setup-badge");
+    int_badge.set_visible(initial_pending > 0);
+    mod_btn_inner.append(&mod_btn_lbl);
+    mod_btn_inner.append(&int_badge);
+    tab_modules_btn.set_child(Some(&mod_btn_inner));
+
+    let tab_system_btn = make_sidebar_btn(tr(lang, "󰒓  System", "󰒓  Система"));
+
+    for b in [
+        &tab_displays_btn,
+        &tab_appearance_btn,
+        &tab_input_btn,
+        &tab_power_btn,
+        &tab_modules_btn,
+        &tab_system_btn,
+    ] {
+        sidebar.append(b);
+    }
+    body.append(&sidebar);
+
     // Content Stack
     let stack = Stack::builder()
         .transition_type(StackTransitionType::Crossfade)
@@ -274,37 +278,29 @@ fn build_shell(
         .hexpand(true)
         .build();
 
-    let (displays_page, save_displays) = displays::build_displays_tab(win.clone(), paths.clone(), status_cb.clone(), lang);
-    let (interface_page, save_interface) = interface::build_interface_tab(win.clone(), paths.clone(), status_cb.clone(), lang);
+    let (displays_page, save_displays) =
+        displays::build_displays_tab(win.clone(), paths.clone(), status_cb.clone(), lang);
+    let appearance_page =
+        interface::build_appearance_placeholder_tab(win.clone(), paths.clone(), status_cb.clone(), lang);
+
+    let input_scroll = ScrolledWindow::builder()
+        .hscrollbar_policy(PolicyType::Never)
+        .vscrollbar_policy(PolicyType::Automatic)
+        .vexpand(true)
+        .hexpand(true)
+        .build();
+    let input_root = Box::new(Orientation::Vertical, 12);
+    input_root.set_margin_end(4);
+    let (input_card, save_input) =
+        interface::input_overrides::build_input_overrides_card(paths, &status_cb, lang);
+    input_root.append(&input_card);
+    input_scroll.set_child(Some(&input_root));
+
+    let (power_page, save_power) =
+        power::build_power_tab(paths.clone(), status_cb.clone(), lang);
 
     let active_vte_step: Rc<RefCell<Option<FirstLoginStep>>> = Rc::new(RefCell::new(None));
-
-    for (btn, target_lang) in [(btn_en, Lang::En), (btn_ru, Lang::Ru)] {
-        let rebuild_ref = rebuild_ref.clone();
-        let paths_l = paths.clone();
-        let active_vte_c = active_vte_step.clone();
-        let status_cb_l = status_cb.clone();
-        btn.connect_clicked(move |_| {
-            if target_lang == lang {
-                return;
-            }
-            if active_vte_c.borrow().is_some() {
-                status_cb_l.warn(tr(
-                    lang,
-                    "Stop or finish the running terminal step before switching language",
-                    "Остановите или завершите шаг в терминале перед сменой языка",
-                ));
-                return;
-            }
-            if let Some(rc_cb) = rebuild_ref.upgrade()
-                && let Some(ref f) = *rc_cb.borrow()
-            {
-                let res = apply_system_language(&paths_l, target_lang);
-                f(target_lang, Some(res));
-            }
-        });
-    }
-    let (integrations_page, update_steps_cb) = integrations::build_integrations_tab(
+    let (modules_page, update_steps_cb) = integrations::build_integrations_tab(
         paths.clone(),
         initial_steps,
         active_vte_step.clone(),
@@ -322,26 +318,39 @@ fn build_shell(
     // Evaluate first-login step statuses asynchronously without blocking UI startup
     if has_steps {
         let paths_bg = paths.clone();
-        let tab_int_btn_c = tab_int_btn.clone();
         let update_steps_c = update_steps_cb.clone();
         glib::MainContext::default().spawn_local(async move {
             let evaluated = gio::spawn_blocking(move || evaluate_steps(&paths_bg))
                 .await
                 .unwrap_or_default();
-            tab_int_btn_c.set_visible(!evaluated.is_empty());
             update_steps_c(evaluated);
         });
     }
 
+    let system_page = system_tab::build_system_tab(
+        paths.clone(),
+        status_cb.clone(),
+        lang,
+        active_vte_step,
+        rebuild_ref,
+    );
+
     stack.add_named(&displays_page, Some("displays"));
-    stack.add_named(&interface_page, Some("interface"));
-    stack.add_named(&integrations_page, Some("integrations"));
-    shell.append(&stack);
+    stack.add_named(&appearance_page, Some("appearance"));
+    stack.add_named(&input_scroll, Some("input"));
+    stack.add_named(&power_page, Some("power"));
+    stack.add_named(&modules_page, Some("modules"));
+    stack.add_named(&system_page, Some("system"));
+    body.append(&stack);
+    shell.append(&body);
 
     let tab_buttons: Rc<RefCell<Vec<(&'static str, Button)>>> = Rc::new(RefCell::new(vec![
-        ("displays", tab_displays_btn.clone()),
-        ("interface", tab_interface_btn.clone()),
-        ("integrations", tab_int_btn.clone()),
+        ("displays", tab_displays_btn),
+        ("appearance", tab_appearance_btn),
+        ("input", tab_input_btn),
+        ("power", tab_power_btn),
+        ("modules", tab_modules_btn),
+        ("system", tab_system_btn),
     ]));
 
     let select_tab = {
@@ -349,10 +358,11 @@ fn build_shell(
         let tab_buttons = tab_buttons.clone();
         let active_tab = active_tab.clone();
         Rc::new(move |name: &str| {
-            *active_tab.borrow_mut() = name.to_string();
-            stack.set_visible_child_name(name);
+            let normalized = normalize_tab_name(name);
+            *active_tab.borrow_mut() = normalized.to_string();
+            stack.set_visible_child_name(normalized);
             for (n, b) in tab_buttons.borrow().iter() {
-                if *n == name {
+                if *n == normalized {
                     b.add_css_class("active");
                 } else {
                     b.remove_css_class("active");
@@ -368,37 +378,7 @@ fn build_shell(
     }
 
     let current_tab = active_tab.borrow().clone();
-    if current_tab == "integrations" && has_steps {
-        select_tab("integrations");
-    } else if current_tab == "interface" {
-        select_tab("interface");
-    } else {
-        select_tab("displays");
-    }
-
-    // Unified Save & Apply Action Button
-    let save_all_btn = Button::with_label(tr(lang, "󰄬 Save & Apply", "󰄬 Сохранить и применить"));
-    save_all_btn.add_css_class("btn-primary");
-    {
-        let save_displays = save_displays.clone();
-        let save_interface = save_interface.clone();
-        let status_cb = status_cb.clone();
-        save_all_btn.connect_clicked(move |_| {
-            if let Err(e) = save_displays() {
-                status_cb.error(&e);
-                return;
-            }
-            if let Err(e) = save_interface() {
-                status_cb.error(&e);
-                return;
-            }
-            status_cb.ok(tr(
-                lang,
-                "All settings saved and applied",
-                "Все настройки успешно сохранены и применены",
-            ));
-        });
-    }
+    select_tab(&current_tab);
 
     // Footer buttons
     if autostart_mode {
@@ -409,21 +389,22 @@ fn build_shell(
             win_c.close();
         });
         footer.append(&later_btn);
-        footer.append(&save_all_btn);
 
         let finish_btn = Button::with_label(tr(lang, "Finish Setup", "Завершить настройку"));
-        finish_btn.add_css_class("btn-secondary");
+        finish_btn.add_css_class("btn-primary");
         let win_c = win.clone();
         let paths_c = paths.clone();
-        let save_displays = save_displays.clone();
-        let save_interface = save_interface.clone();
         let status_cb = status_cb.clone();
         finish_btn.connect_clicked(move |_| {
             if let Err(e) = save_displays() {
                 status_cb.error(&e);
                 return;
             }
-            if let Err(e) = save_interface() {
+            if let Err(e) = save_input() {
+                status_cb.error(&e);
+                return;
+            }
+            if let Err(e) = save_power() {
                 status_cb.error(&e);
                 return;
             }
@@ -445,7 +426,6 @@ fn build_shell(
             win_c.close();
         });
         footer.append(&close_btn);
-        footer.append(&save_all_btn);
     }
 
     shell.append(&footer);

@@ -174,37 +174,38 @@ window.setup-window {
     color: @cc_fg_muted;
 }
 
-/* Navigation Tabs */
-.setup-tabs {
+/* Left Sidebar Navigation */
+.setup-sidebar {
     background-color: @cc_surface;
     border: 1px solid @cc_line;
-    border-radius: 12px;
-    padding: 4px;
+    border-radius: 14px;
+    padding: 8px;
 }
 
-.setup-tab-btn {
-    min-height: 34px;
-    padding: 6px 14px;
+.sidebar-btn {
+    min-height: 36px;
+    padding: 8px 12px;
     border-radius: 9px;
-    border: none;
+    border: 1px solid transparent;
     background-image: none;
     background-color: transparent;
     box-shadow: none;
     color: @cc_fg_subtle;
     font-size: 12px;
     font-weight: 600;
-    transition: background-color 140ms ease, color 140ms ease;
+    transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
 }
 
-.setup-tab-btn:hover {
+.sidebar-btn:hover {
     background-image: none;
     background-color: @cc_surface_hover;
     color: @cc_fg_bright;
 }
 
-.setup-tab-btn.active {
+.sidebar-btn.active {
     background-image: none;
     background-color: @cc_green_bg;
+    border-color: @cc_green_border;
     color: @cc_fg_bright;
 }
 
@@ -373,21 +374,6 @@ window.setup-window {
     color: @cc_fg_bright;
 }
 
-.update-btn {
-    min-height: 28px;
-    padding: 4px 12px;
-    border-radius: 8px;
-    border: 1px solid @cc_green_border;
-    background-color: @cc_green_bg;
-    color: @cc_green;
-    font-size: 12px;
-    font-weight: 600;
-}
-.update-btn:hover {
-    background-color: @cc_green;
-    color: @cc_fg_on_accent;
-}
-
 /* Inputs & Dropdowns */
 entry.setup-entry {
     min-height: 34px;
@@ -522,6 +508,16 @@ switch.setup-switch slider {
     border: 1px solid @cc_green_border;
     border-radius: 12px;
     padding: 10px;
+}
+
+.check-output {
+    background-color: @cc_bg;
+    border: 1px solid @cc_line;
+    border-radius: 10px;
+    padding: 10px 12px;
+    font-family: "JetBrainsMono Nerd Font", monospace;
+    font-size: 11px;
+    color: @cc_fg;
 }
 
 /* Footer & Toast */

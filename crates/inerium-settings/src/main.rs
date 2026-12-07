@@ -13,14 +13,6 @@ use gtk4::{Application, CssProvider, gio, glib};
 use crate::model::{SetupPaths, reset_all_markers};
 use crate::system::should_open_autostart;
 
-fn normalize_tab_arg(raw: &str) -> &str {
-    match raw {
-        "appearance" | "interface" => "interface",
-        "modules" | "integrations" => "integrations",
-        other => other,
-    }
-}
-
 fn parse_tab_from_args<I, S>(args: I) -> Result<Option<String>, String>
 where
     I: IntoIterator<Item = S>,
@@ -33,7 +25,7 @@ where
             "--autostart" | "--reset" => {}
             "--tab" => {
                 if let Some(val) = iter.next() {
-                    tab = Some(normalize_tab_arg(val.as_ref()).to_string());
+                    tab = Some(ui::normalize_tab_name(val.as_ref()).to_string());
                 } else {
                     return Err("--tab requires an argument".to_string());
                 }
@@ -153,7 +145,7 @@ fn main() -> glib::ExitCode {
 
         let initial_tab = requested_tab.or_else(|| {
             if autostart_only_integrations {
-                Some("integrations".to_string())
+                Some("modules".to_string())
             } else {
                 None
             }
@@ -170,15 +162,20 @@ fn main() -> glib::ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use super::normalize_tab_arg;
+    use crate::ui::normalize_tab_name;
 
     #[test]
-    fn normalize_tab_arg_maps_aliases_and_keeps_unknown() {
-        assert_eq!(normalize_tab_arg("appearance"), "interface");
-        assert_eq!(normalize_tab_arg("interface"), "interface");
-        assert_eq!(normalize_tab_arg("modules"), "integrations");
-        assert_eq!(normalize_tab_arg("integrations"), "integrations");
-        assert_eq!(normalize_tab_arg("displays"), "displays");
-        assert_eq!(normalize_tab_arg("power"), "power");
+    fn normalize_tab_name_maps_all_six_tabs_and_aliases() {
+        assert_eq!(normalize_tab_name("displays"), "displays");
+        assert_eq!(normalize_tab_name("appearance"), "appearance");
+        assert_eq!(normalize_tab_name("interface"), "appearance");
+        assert_eq!(normalize_tab_name("input"), "input");
+        assert_eq!(normalize_tab_name("keybinds"), "input");
+        assert_eq!(normalize_tab_name("power"), "power");
+        assert_eq!(normalize_tab_name("hardware"), "power");
+        assert_eq!(normalize_tab_name("modules"), "modules");
+        assert_eq!(normalize_tab_name("integrations"), "modules");
+        assert_eq!(normalize_tab_name("system"), "system");
+        assert_eq!(normalize_tab_name("unknown"), "displays");
     }
 }
