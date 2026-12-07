@@ -2,6 +2,7 @@ pub mod custom_bg;
 pub mod input_overrides;
 pub mod night_light_card;
 pub mod theme_card;
+pub mod tuning_card;
 pub mod wallpaper_card;
 
 use gtk4::prelude::*;
@@ -27,6 +28,9 @@ pub fn build_appearance_tab(
 
     let theme_card = theme_card::build_theme_card(&status_cb, lang);
     content.append(&theme_card);
+
+    let tuning_card = tuning_card::build_tuning_card(&status_cb, lang);
+    content.append(&tuning_card);
 
     let wallpaper_handle = wallpaper_card::build_wallpaper_card(&win, &status_cb, lang);
     content.append(&wallpaper_handle.widget);
