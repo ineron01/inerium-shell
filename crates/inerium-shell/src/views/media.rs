@@ -1,18 +1,29 @@
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing
+    )
+)]
+
+use std::cell::RefCell;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, SystemTime};
 
-static POLL_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
-static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
-
 use gtk4::prelude::*;
 use gtk4::{Align, GestureClick, Orientation};
 use inerium_i18n::tr;
-use relm4::prelude::*;
+
+static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MediaInfo {
@@ -38,38 +49,35 @@ pub(crate) fn parse_playerctl_metadata(text: &str) -> Option<MediaInfo> {
         return None;
     }
 
-    let parts: Vec<&str> = trimmed.split("@|@").collect();
-    if parts.len() < 7 {
-        return None;
-    }
-
-    let player_name = if parts.len() > 7 {
-        sanitize_meta(parts[7])
-    } else {
-        String::new()
-    };
-    let position_us = if parts.len() > 8 {
-        parts[8].trim().parse::<u64>().unwrap_or(0)
-    } else {
-        0
-    };
-    let length_us = if parts.len() > 9 {
-        parts[9].trim().parse::<u64>().unwrap_or(0)
-    } else {
-        0
-    };
+    let mut parts = trimmed.split("@|@");
+    let title = sanitize_meta(parts.next()?);
+    let artist = sanitize_meta(parts.next()?);
+    let album = sanitize_meta(parts.next()?);
+    let art_url = parts.next()?.trim().to_string();
+    let position_str = parts.next()?.trim().to_string();
+    let length_str = parts.next()?.trim().to_string();
+    let is_playing = parts.next()?.trim().eq_ignore_ascii_case("playing");
+    let player_name = parts.next().map(sanitize_meta).unwrap_or_default();
+    let position_us = parts
+        .next()
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .unwrap_or(0);
+    let length_us = parts
+        .next()
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .unwrap_or(0);
 
     Some(MediaInfo {
-        title: sanitize_meta(parts[0]),
-        artist: sanitize_meta(parts[1]),
-        album: sanitize_meta(parts[2]),
-        art_url: parts[3].trim().to_string(),
-        position_str: parts[4].trim().to_string(),
-        length_str: parts[5].trim().to_string(),
-        is_playing: parts[6].trim().eq_ignore_ascii_case("playing"),
+        title,
+        artist,
+        album,
         player_name,
+        art_url,
+        position_str,
+        length_str,
         position_us,
         length_us,
+        is_playing,
     })
 }
 
@@ -96,20 +104,20 @@ pub fn query_media_info() -> Option<MediaInfo> {
 }
 
 pub(crate) fn url_decode(s: &str) -> String {
-    let mut result = Vec::new();
+    let mut result = Vec::with_capacity(s.len());
     let bytes = s.as_bytes();
     let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%'
-            && i + 2 < bytes.len()
-            && let Ok(val) =
-                u8::from_str_radix(std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or(""), 16)
+    while let Some(&b) = bytes.get(i) {
+        if b == b'%'
+            && let Some(hex_bytes) = bytes.get(i + 1..i + 3)
+            && let Ok(hex_str) = std::str::from_utf8(hex_bytes)
+            && let Ok(val) = u8::from_str_radix(hex_str, 16)
         {
             result.push(val);
             i += 3;
             continue;
         }
-        result.push(bytes[i]);
+        result.push(b);
         i += 1;
     }
     String::from_utf8_lossy(&result).into_owned()
@@ -124,7 +132,12 @@ fn get_art_cache_path(url: &str) -> (PathBuf, PathBuf, PathBuf) {
         .unwrap_or_else(|_| PathBuf::from("/tmp"));
     let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
     let target = runtime_dir.join(format!("inerium-art-{:x}.png", hash));
-    let tmp = runtime_dir.join(format!("inerium-art-{:x}-{}-{}.tmp", hash, std::process::id(), seq));
+    let tmp = runtime_dir.join(format!(
+        "inerium-art-{:x}-{}-{}.tmp",
+        hash,
+        std::process::id(),
+        seq
+    ));
     (runtime_dir, target, tmp)
 }
 
@@ -175,7 +188,7 @@ fn get_player_badge(name: &str) -> (&'static str, String) {
     }
 }
 
-fn resolve_art(url: &str, sender: &ComponentSender<MediaModel>) -> (Option<PathBuf>, String) {
+fn resolve_art(url: &str, tx: &async_channel::Sender<MediaMsg>) -> (Option<PathBuf>, String) {
     if url.is_empty() {
         return (None, String::new());
     }
@@ -194,7 +207,7 @@ fn resolve_art(url: &str, sender: &ComponentSender<MediaModel>) -> (Option<PathB
         } else {
             let target_url = url.to_string();
             let target_path = cache_p.clone();
-            let s = sender.clone();
+            let tx = tx.clone();
             thread::spawn(move || {
                 let status = Command::new("curl")
                     .args([
@@ -220,29 +233,18 @@ fn resolve_art(url: &str, sender: &ComponentSender<MediaModel>) -> (Option<PathB
                     let _ = std::fs::rename(&tmp_p, &target_path);
                     if target_path.exists() {
                         cleanup_old_art_cache(&runtime_dir, 16);
-                        let _ = s.input_sender().send(MediaMsg::UpdateArt(target_url, Some(target_path)));
+                        let _ = tx.send_blocking(MediaMsg::UpdateArt(target_url, Some(target_path)));
                         return;
                     }
                 }
                 let _ = std::fs::remove_file(&tmp_p);
-                let _ = s.input_sender().send(MediaMsg::UpdateArt(target_url, None));
+                let _ = tx.send_blocking(MediaMsg::UpdateArt(target_url, None));
             });
             (None, url.to_string())
         }
     } else {
         (None, url.to_string())
     }
-}
-
-pub struct MediaModel {
-    info: MediaInfo,
-    art_path: Option<PathBuf>,
-    art_dirty: std::cell::Cell<bool>,
-    last_art_url: String,
-    control_busy: bool,
-    nav_cb: std::boxed::Box<dyn Fn(&str) + 'static>,
-    #[allow(dead_code)]
-    close_cb: std::boxed::Box<dyn Fn() + 'static>,
 }
 
 #[derive(Debug)]
@@ -258,426 +260,322 @@ pub enum MediaMsg {
     Back,
 }
 
-pub struct MediaInit {
-    pub nav_cb: std::boxed::Box<dyn Fn(&str) + 'static>,
-    pub close_cb: std::boxed::Box<dyn Fn() + 'static>,
+struct MediaState {
+    info: MediaInfo,
+    art_path: Option<PathBuf>,
+    last_art_url: String,
+    control_busy: bool,
+    poll_in_flight: Arc<AtomicBool>,
+    nav_cb: Box<dyn Fn(&str) + 'static>,
+    #[allow(dead_code)]
+    close_cb: Box<dyn Fn() + 'static>,
 }
 
-#[relm4::component(pub)]
-impl SimpleComponent for MediaModel {
-    type Input = MediaMsg;
-    type Output = ();
-    type Init = MediaInit;
+struct ViewWidgets {
+    player_badge: gtk4::Label,
+    status_pill: gtk4::Label,
+    art_pic: gtk4::Picture,
+    art_fallback: gtk4::Label,
+    title_lbl: gtk4::Label,
+    artist_lbl: gtk4::Label,
+    progress_bar: gtk4::ProgressBar,
+    pos_lbl: gtk4::Label,
+    len_lbl: gtk4::Label,
+    play_btn: gtk4::Button,
+}
 
-    view! {
-        #[root]
-        gtk4::Box {
-            add_css_class: "popup-container",
-            set_orientation: Orientation::Vertical,
-            set_spacing: 10,
-            set_size_request: (390, -1),
+fn sync_art(widgets: &ViewWidgets, art_path: &Option<PathBuf>) {
+    widgets.art_pic.set_filename(art_path.as_deref());
+    let has_art = art_path.is_some();
+    widgets.art_pic.set_visible(has_art);
+    widgets.art_fallback.set_visible(!has_art);
+}
 
-            // 1. Header (Back, Player Badge, Spacer, Status Pill)
-            gtk4::Box {
-                set_orientation: Orientation::Horizontal,
-                set_spacing: 8,
-                set_valign: Align::Center,
+fn sync_info(widgets: &ViewWidgets, info: &MediaInfo) {
+    let (ico, badge_text) = get_player_badge(&info.player_name);
+    widgets
+        .player_badge
+        .set_label(&format!("{}  {}", ico, badge_text));
 
-                gtk4::Button {
-                    add_css_class: "back-btn",
-                    set_label: tr("‹ Back", "‹ Назад"),
-                    set_valign: Align::Center,
-                    connect_clicked => MediaMsg::Back,
-                },
+    if info.is_playing {
+        widgets.status_pill.set_css_classes(&["media-status-pill"]);
+        widgets
+            .status_pill
+            .set_label(tr("󰐊  Playing", "󰐊  Играет"));
+    } else {
+        widgets
+            .status_pill
+            .set_css_classes(&["media-status-pill", "paused"]);
+        widgets
+            .status_pill
+            .set_label(tr("󰏤  Paused", "󰏤  Пауза"));
+    }
 
-                #[name = "player_badge"]
-                gtk4::Label {
-                    add_css_class: "media-badge",
-                    set_halign: Align::Start,
-                    set_valign: Align::Center,
-                    #[watch]
-                    set_label: &{
-                        let (ico, badge_text) = get_player_badge(&model.info.player_name);
-                        format!("{}  {}", ico, badge_text)
-                    },
-                },
-
-                gtk4::Box {
-                    set_orientation: Orientation::Horizontal,
-                    set_hexpand: true,
-                },
-
-                #[name = "status_pill"]
-                gtk4::Label {
-                    set_valign: Align::Center,
-                    #[watch]
-                    set_css_classes: if model.info.is_playing {
-                        &["media-status-pill"]
-                    } else {
-                        &["media-status-pill", "paused"]
-                    },
-                    #[watch]
-                    set_label: if model.info.is_playing {
-                        tr("󰐊  Playing", "󰐊  Играет")
-                    } else {
-                        tr("󰏤  Paused", "󰏤  Пауза")
-                    },
-                },
-            },
-
-            // 2. Track Info Card (Art, Title, Artist/Album)
-            gtk4::Box {
-                add_css_class: "media-card",
-                set_orientation: Orientation::Horizontal,
-                set_spacing: 12,
-
-                gtk4::Box {
-                    add_css_class: "media-art-box",
-                    set_orientation: Orientation::Vertical,
-                    set_size_request: (64, 64),
-                    set_valign: Align::Center,
-
-                    #[name = "art_pic"]
-                    gtk4::Picture {
-                        add_css_class: "media-art",
-                        set_size_request: (64, 64),
-                        set_content_fit: gtk4::ContentFit::Contain,
-                        set_can_shrink: true,
-                        #[watch]
-                        set_visible: model.art_path.is_some(),
-                    },
-
-                    #[name = "art_fallback"]
-                    gtk4::Label {
-                        add_css_class: "media-art-fallback",
-                        set_valign: Align::Center,
-                        set_halign: Align::Center,
-                        set_hexpand: true,
-                        set_vexpand: true,
-                        set_label: "󰎆",
-                        #[watch]
-                        set_visible: model.art_path.is_none(),
-                    },
-                },
-
-                gtk4::Box {
-                    set_orientation: Orientation::Vertical,
-                    set_spacing: 3,
-                    set_valign: Align::Center,
-                    set_hexpand: true,
-
-                    gtk4::Label {
-                        add_css_class: "media-title",
-                        set_xalign: 0.0,
-                        set_ellipsize: gtk4::pango::EllipsizeMode::End,
-                        set_max_width_chars: 25,
-                        #[watch]
-                        set_label: if model.info.title.is_empty() {
-                            tr("Nothing playing", "Ничего не воспроизводится")
-                        } else {
-                            &model.info.title
-                        },
-                    },
-
-                    gtk4::Label {
-                        add_css_class: "media-artist",
-                        set_xalign: 0.0,
-                        set_ellipsize: gtk4::pango::EllipsizeMode::End,
-                        set_max_width_chars: 27,
-                        #[watch]
-                        set_label: &{
-                            if model.info.title.is_empty() {
-                                tr("Waiting for media stream...", "Ожидание медиапотока...").to_string()
-                            } else if !model.info.album.is_empty()
-                                && model.info.album != model.info.title
-                                && model.info.album != model.info.artist
-                            {
-                                format!("{} · {}", model.info.artist, model.info.album)
-                            } else if !model.info.artist.is_empty() {
-                                model.info.artist.clone()
-                            } else {
-                                tr("Unknown artist", "Неизвестный исполнитель").to_string()
-                            }
-                        },
-                    },
-                },
-            },
-
-            // 3. Progress Bar & Time Timestamps
-            gtk4::Box {
-                set_orientation: Orientation::Vertical,
-                set_spacing: 4,
-                set_margin_start: 4,
-                set_margin_end: 4,
-
-                #[name = "progress_bar"]
-                gtk4::ProgressBar {
-                    add_css_class: "media-progress",
-                    #[watch]
-                    set_fraction: if model.info.length_us > 0 {
-                        (model.info.position_us as f64 / model.info.length_us as f64).clamp(0.0, 1.0)
-                    } else {
-                        0.0
-                    },
-                },
-
-                gtk4::Box {
-                    set_orientation: Orientation::Horizontal,
-
-                    gtk4::Label {
-                        add_css_class: "media-time",
-                        set_halign: Align::Start,
-                        #[watch]
-                        set_label: if !model.info.position_str.is_empty() {
-                            &model.info.position_str
-                        } else {
-                            "0:00"
-                        },
-                    },
-
-                    gtk4::Box {
-                        set_orientation: Orientation::Horizontal,
-                        set_hexpand: true,
-                    },
-
-                    gtk4::Label {
-                        add_css_class: "media-time",
-                        set_halign: Align::End,
-                        #[watch]
-                        set_label: if !model.info.length_str.is_empty() {
-                            &model.info.length_str
-                        } else {
-                            "0:00"
-                        },
-                    },
-                },
-            },
-
-            // 4. Playback Controls (Prev, Play/Pause, Next)
-            gtk4::Box {
-                set_orientation: Orientation::Horizontal,
-                set_spacing: 14,
-                set_halign: Align::Center,
-                set_margin_top: 2,
-                set_margin_bottom: 2,
-
-                gtk4::Button {
-                    add_css_class: "media-btn",
-                    set_label: "󰒮",
-                    connect_clicked => MediaMsg::Previous,
-                },
-
-                #[name = "play_btn"]
-                gtk4::Button {
-                    add_css_class: "play-btn",
-                    #[watch]
-                    set_label: if model.info.is_playing { "󰏤" } else { "󰐊" },
-                    connect_clicked => MediaMsg::PlayPause,
-                },
-
-                gtk4::Button {
-                    add_css_class: "media-btn",
-                    set_label: "󰒭",
-                    connect_clicked => MediaMsg::Next,
-                },
-            },
+    if info.title.is_empty() {
+        widgets
+            .title_lbl
+            .set_label(tr("Nothing playing", "Ничего не воспроизводится"));
+        widgets
+            .artist_lbl
+            .set_label(tr("Waiting for media stream...", "Ожидание медиапотока..."));
+    } else {
+        widgets.title_lbl.set_label(&info.title);
+        if !info.album.is_empty() && info.album != info.title && info.album != info.artist {
+            widgets
+                .artist_lbl
+                .set_label(&format!("{} · {}", info.artist, info.album));
+        } else if !info.artist.is_empty() {
+            widgets.artist_lbl.set_label(&info.artist);
+        } else {
+            widgets
+                .artist_lbl
+                .set_label(tr("Unknown artist", "Неизвестный исполнитель"));
         }
     }
 
-    fn init(
-        init: Self::Init,
-        root: Self::Root,
-        sender: ComponentSender<Self>,
-    ) -> ComponentParts<Self> {
-        let model = MediaModel {
-            info: MediaInfo::default(),
-            art_path: None,
-            art_dirty: std::cell::Cell::new(false),
-            last_art_url: String::new(),
-            control_busy: false,
-            nav_cb: init.nav_cb,
-            close_cb: init.close_cb,
-        };
+    let fraction = if info.length_us > 0 {
+        (info.position_us as f64 / info.length_us as f64).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    widgets.progress_bar.set_fraction(fraction);
 
-        let s_init = sender.clone();
-        thread::spawn(move || {
-            let info = query_media_info();
-            let _ = s_init.input_sender().send(MediaMsg::UpdateInfo(info));
+    widgets.pos_lbl.set_label(if !info.position_str.is_empty() {
+        &info.position_str
+    } else {
+        "0:00"
+    });
+    widgets.len_lbl.set_label(if !info.length_str.is_empty() {
+        &info.length_str
+    } else {
+        "0:00"
+    });
+
+    widgets
+        .play_btn
+        .set_label(if info.is_playing { "󰏤" } else { "󰐊" });
+}
+
+fn apply_info(
+    state: &mut MediaState,
+    widgets: &ViewWidgets,
+    opt_info: Option<MediaInfo>,
+    tx: &async_channel::Sender<MediaMsg>,
+) {
+    let info = opt_info.unwrap_or_default();
+    if info.art_url != state.last_art_url {
+        let (path, url) = resolve_art(&info.art_url, tx);
+        if state.art_path != path {
+            state.art_path = path;
+            sync_art(widgets, &state.art_path);
+        }
+        state.last_art_url = url;
+    }
+    state.info = info;
+    sync_info(widgets, &state.info);
+}
+
+fn spawn_playerctl_control(arg: &'static str, tx: async_channel::Sender<MediaMsg>) {
+    thread::spawn(move || {
+        let _ = Command::new("timeout")
+            .args(["2", "playerctl", arg])
+            .env("LC_ALL", "C.UTF-8")
+            .stdin(Stdio::null())
+            .output();
+        thread::sleep(Duration::from_millis(120));
+        let fresh = query_media_info();
+        let _ = tx.send_blocking(MediaMsg::ControlFinished(fresh));
+    });
+}
+
+fn build_widgets(tx: &async_channel::Sender<MediaMsg>) -> (gtk4::Box, ViewWidgets) {
+    let root = gtk4::Box::new(Orientation::Vertical, 10);
+    root.add_css_class("popup-container");
+    root.set_size_request(390, -1);
+
+    // 1. Header (Back, Player Badge, Spacer, Status Pill)
+    let header = gtk4::Box::new(Orientation::Horizontal, 8);
+    header.set_valign(Align::Center);
+
+    let back_btn = gtk4::Button::with_label(tr("‹ Back", "‹ Назад"));
+    back_btn.add_css_class("back-btn");
+    back_btn.set_valign(Align::Center);
+    {
+        let tx = tx.clone();
+        back_btn.connect_clicked(move |_| {
+            let _ = tx.try_send(MediaMsg::Back);
         });
+    }
 
-        let widgets = view_output!();
+    let (ico, badge_text) = get_player_badge("");
+    let player_badge = gtk4::Label::new(Some(&format!("{}  {}", ico, badge_text)));
+    player_badge.add_css_class("media-badge");
+    player_badge.set_halign(Align::Start);
+    player_badge.set_valign(Align::Center);
 
-        // Attach gesture click for seeking on progress bar
-        let s_seek = sender.clone();
+    let header_spacer = gtk4::Box::new(Orientation::Horizontal, 0);
+    header_spacer.set_hexpand(true);
+
+    let status_pill = gtk4::Label::new(Some(tr("󰏤  Paused", "󰏤  Пауза")));
+    status_pill.set_valign(Align::Center);
+    status_pill.set_css_classes(&["media-status-pill", "paused"]);
+
+    header.append(&back_btn);
+    header.append(&player_badge);
+    header.append(&header_spacer);
+    header.append(&status_pill);
+    root.append(&header);
+
+    // 2. Track Info Card (Art, Title, Artist/Album)
+    let card = gtk4::Box::new(Orientation::Horizontal, 12);
+    card.add_css_class("media-card");
+
+    let art_box = gtk4::Box::new(Orientation::Vertical, 0);
+    art_box.add_css_class("media-art-box");
+    art_box.set_size_request(64, 64);
+    art_box.set_valign(Align::Center);
+
+    let art_pic = gtk4::Picture::new();
+    art_pic.add_css_class("media-art");
+    art_pic.set_size_request(64, 64);
+    art_pic.set_content_fit(gtk4::ContentFit::Contain);
+    art_pic.set_can_shrink(true);
+    art_pic.set_visible(false);
+
+    let art_fallback = gtk4::Label::new(Some("󰎆"));
+    art_fallback.add_css_class("media-art-fallback");
+    art_fallback.set_valign(Align::Center);
+    art_fallback.set_halign(Align::Center);
+    art_fallback.set_hexpand(true);
+    art_fallback.set_vexpand(true);
+    art_fallback.set_visible(true);
+
+    art_box.append(&art_pic);
+    art_box.append(&art_fallback);
+
+    let info_box = gtk4::Box::new(Orientation::Vertical, 3);
+    info_box.set_valign(Align::Center);
+    info_box.set_hexpand(true);
+
+    let title_lbl = gtk4::Label::new(Some(tr("Nothing playing", "Ничего не воспроизводится")));
+    title_lbl.add_css_class("media-title");
+    title_lbl.set_xalign(0.0);
+    title_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+    title_lbl.set_max_width_chars(25);
+
+    let artist_lbl = gtk4::Label::new(Some(tr(
+        "Waiting for media stream...",
+        "Ожидание медиапотока...",
+    )));
+    artist_lbl.add_css_class("media-artist");
+    artist_lbl.set_xalign(0.0);
+    artist_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+    artist_lbl.set_max_width_chars(27);
+
+    info_box.append(&title_lbl);
+    info_box.append(&artist_lbl);
+
+    card.append(&art_box);
+    card.append(&info_box);
+    root.append(&card);
+
+    // 3. Progress Bar & Time Timestamps
+    let progress_box = gtk4::Box::new(Orientation::Vertical, 4);
+    progress_box.set_margin_start(4);
+    progress_box.set_margin_end(4);
+
+    let progress_bar = gtk4::ProgressBar::new();
+    progress_bar.add_css_class("media-progress");
+    progress_bar.set_fraction(0.0);
+
+    {
+        let tx = tx.clone();
         let gesture = GestureClick::new();
         gesture.connect_pressed(move |g, _, x, _| {
             if let Some(w) = g.widget() {
                 let width = w.width() as f64;
                 if width > 0.0 {
                     let frac = (x / width).clamp(0.0, 1.0);
-                    s_seek.input(MediaMsg::Seek(frac));
+                    let _ = tx.try_send(MediaMsg::Seek(frac));
                 }
             }
         });
-        widgets.progress_bar.add_controller(gesture);
+        progress_bar.add_controller(gesture);
+    }
 
-        // Periodic 1-second refresh timer while root widget is mapped
-        let root_weak = root.downgrade();
-        let s_timer = sender.clone();
-        glib::timeout_add_local(Duration::from_millis(1000), move || {
-            let Some(r) = root_weak.upgrade() else {
-                return glib::ControlFlow::Break;
-            };
-            if r.is_mapped()
-                && s_timer.input_sender().send(MediaMsg::PollTick).is_err()
-            {
-                return glib::ControlFlow::Break;
-            }
-            glib::ControlFlow::Continue
+    let time_box = gtk4::Box::new(Orientation::Horizontal, 0);
+
+    let pos_lbl = gtk4::Label::new(Some("0:00"));
+    pos_lbl.add_css_class("media-time");
+    pos_lbl.set_halign(Align::Start);
+
+    let time_spacer = gtk4::Box::new(Orientation::Horizontal, 0);
+    time_spacer.set_hexpand(true);
+
+    let len_lbl = gtk4::Label::new(Some("0:00"));
+    len_lbl.add_css_class("media-time");
+    len_lbl.set_halign(Align::End);
+
+    time_box.append(&pos_lbl);
+    time_box.append(&time_spacer);
+    time_box.append(&len_lbl);
+
+    progress_box.append(&progress_bar);
+    progress_box.append(&time_box);
+    root.append(&progress_box);
+
+    // 4. Playback Controls (Prev, Play/Pause, Next)
+    let controls = gtk4::Box::new(Orientation::Horizontal, 14);
+    controls.set_halign(Align::Center);
+    controls.set_margin_top(2);
+    controls.set_margin_bottom(2);
+
+    let prev_btn = gtk4::Button::with_label("󰒮");
+    prev_btn.add_css_class("media-btn");
+    {
+        let tx = tx.clone();
+        prev_btn.connect_clicked(move |_| {
+            let _ = tx.try_send(MediaMsg::Previous);
         });
-
-        ComponentParts { model, widgets }
     }
 
-    fn post_view() {
-        if self.art_dirty.replace(false) {
-            art_pic.set_filename(self.art_path.as_deref());
-        }
+    let play_btn = gtk4::Button::with_label("󰐊");
+    play_btn.add_css_class("play-btn");
+    {
+        let tx = tx.clone();
+        play_btn.connect_clicked(move |_| {
+            let _ = tx.try_send(MediaMsg::PlayPause);
+        });
     }
 
-    fn update(&mut self, msg: Self::Input, sender: ComponentSender<Self>) {
-        match msg {
-            MediaMsg::PollTick => {
-                if POLL_IN_FLIGHT
-                    .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-                    .is_ok()
-                {
-                    let s = sender.clone();
-                    thread::spawn(move || {
-                        struct PollGuard;
-                        impl Drop for PollGuard {
-                            fn drop(&mut self) {
-                                POLL_IN_FLIGHT.store(false, Ordering::Release);
-                            }
-                        }
-                        let _guard = PollGuard;
-                        let info = query_media_info();
-                        let _ = s.input_sender().send(MediaMsg::UpdateInfo(info));
-                    });
-                }
-            }
-            MediaMsg::UpdateInfo(opt_info) => {
-                let info = opt_info.unwrap_or_default();
-                if info.art_url != self.last_art_url {
-                    let (path, url) = resolve_art(&info.art_url, &sender);
-                    if self.art_path != path {
-                        self.art_path = path;
-                        self.art_dirty.set(true);
-                    }
-                    self.last_art_url = url;
-                }
-                self.info = info;
-            }
-            MediaMsg::ControlFinished(opt_info) => {
-                self.control_busy = false;
-                let info = opt_info.unwrap_or_default();
-                if info.art_url != self.last_art_url {
-                    let (path, url) = resolve_art(&info.art_url, &sender);
-                    if self.art_path != path {
-                        self.art_path = path;
-                        self.art_dirty.set(true);
-                    }
-                    self.last_art_url = url;
-                }
-                self.info = info;
-            }
-            MediaMsg::UpdateArt(url, path) => {
-                if url == self.last_art_url && self.art_path != path {
-                    self.art_path = path;
-                    self.art_dirty.set(true);
-                }
-            }
-            MediaMsg::PlayPause => {
-                if self.control_busy {
-                    return;
-                }
-                self.control_busy = true;
-                if !self.info.title.is_empty() {
-                    self.info.is_playing = !self.info.is_playing;
-                }
-                let s = sender.clone();
-                thread::spawn(move || {
-                    let _ = Command::new("timeout")
-                        .args(["2", "playerctl", "play-pause"])
-                        .env("LC_ALL", "C.UTF-8")
-                        .stdin(Stdio::null())
-                        .output();
-                    thread::sleep(Duration::from_millis(120));
-                    let fresh = query_media_info();
-                    let _ = s.input_sender().send(MediaMsg::ControlFinished(fresh));
-                });
-            }
-            MediaMsg::Previous => {
-                if self.control_busy {
-                    return;
-                }
-                self.control_busy = true;
-                let s = sender.clone();
-                thread::spawn(move || {
-                    let _ = Command::new("timeout")
-                        .args(["2", "playerctl", "previous"])
-                        .env("LC_ALL", "C.UTF-8")
-                        .stdin(Stdio::null())
-                        .output();
-                    thread::sleep(Duration::from_millis(120));
-                    let fresh = query_media_info();
-                    let _ = s.input_sender().send(MediaMsg::ControlFinished(fresh));
-                });
-            }
-            MediaMsg::Next => {
-                if self.control_busy {
-                    return;
-                }
-                self.control_busy = true;
-                let s = sender.clone();
-                thread::spawn(move || {
-                    let _ = Command::new("timeout")
-                        .args(["2", "playerctl", "next"])
-                        .env("LC_ALL", "C.UTF-8")
-                        .stdin(Stdio::null())
-                        .output();
-                    thread::sleep(Duration::from_millis(120));
-                    let fresh = query_media_info();
-                    let _ = s.input_sender().send(MediaMsg::ControlFinished(fresh));
-                });
-            }
-            MediaMsg::Seek(frac) => {
-                if self.control_busy {
-                    return;
-                }
-                let total_us = self.info.length_us;
-                if total_us > 0 {
-                    self.control_busy = true;
-                    let target_us = ((total_us as f64) * frac).round() as u64;
-                    self.info.position_us = target_us;
-                    let target_sec = (total_us as f64 / 1_000_000.0) * frac;
-                    let s = sender.clone();
-                    thread::spawn(move || {
-                        let _ = Command::new("timeout")
-                            .args(["2", "playerctl", "position", &format!("{:.1}", target_sec)])
-                            .env("LC_ALL", "C.UTF-8")
-                            .stdin(Stdio::null())
-                            .output();
-                        let fresh = query_media_info();
-                        let _ = s.input_sender().send(MediaMsg::ControlFinished(fresh));
-                    });
-                }
-            }
-            MediaMsg::Back => {
-                (self.nav_cb)("control");
-            }
-        }
+    let next_btn = gtk4::Button::with_label("󰒭");
+    next_btn.add_css_class("media-btn");
+    {
+        let tx = tx.clone();
+        next_btn.connect_clicked(move |_| {
+            let _ = tx.try_send(MediaMsg::Next);
+        });
     }
+
+    controls.append(&prev_btn);
+    controls.append(&play_btn);
+    controls.append(&next_btn);
+    root.append(&controls);
+
+    let widgets = ViewWidgets {
+        player_badge,
+        status_pill,
+        art_pic,
+        art_fallback,
+        title_lbl,
+        artist_lbl,
+        progress_bar,
+        pos_lbl,
+        len_lbl,
+        play_btn,
+    };
+
+    (root, widgets)
 }
 
 pub fn build_media_view<FNav, FClose>(
@@ -688,14 +586,159 @@ where
     FNav: Fn(&str) + 'static + Clone,
     FClose: Fn() + 'static + Clone,
 {
-    let init = MediaInit {
-        nav_cb: std::boxed::Box::new(nav_cb),
-        close_cb: std::boxed::Box::new(close_cb),
+    let (tx, rx) = async_channel::unbounded::<MediaMsg>();
+    let (root, widgets) = build_widgets(&tx);
+
+    let mut state = MediaState {
+        info: MediaInfo::default(),
+        art_path: None,
+        last_art_url: String::new(),
+        control_busy: false,
+        poll_in_flight: Arc::new(AtomicBool::new(false)),
+        nav_cb: Box::new(nav_cb),
+        close_cb: Box::new(close_cb),
     };
 
-    let controller = MediaModel::builder().launch(init).detach();
-    let root = controller.widget().clone();
-    (root, 390, 210, Box::new(controller))
+    // Initial metadata fetch
+    {
+        let tx = tx.clone();
+        thread::spawn(move || {
+            let info = query_media_info();
+            let _ = tx.send_blocking(MediaMsg::UpdateInfo(info));
+        });
+    }
+
+    // Message loop on GTK main thread
+    {
+        let tx = tx.clone();
+        glib::spawn_future_local(async move {
+            while let Ok(msg) = rx.recv().await {
+                match msg {
+                    MediaMsg::PollTick => {
+                        if state
+                            .poll_in_flight
+                            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                            .is_ok()
+                        {
+                            let tx = tx.clone();
+                            let in_flight = Arc::clone(&state.poll_in_flight);
+                            thread::spawn(move || {
+                                struct PollGuard(Arc<AtomicBool>);
+                                impl Drop for PollGuard {
+                                    fn drop(&mut self) {
+                                        self.0.store(false, Ordering::Release);
+                                    }
+                                }
+                                let _guard = PollGuard(in_flight);
+                                let info = query_media_info();
+                                let _ = tx.send_blocking(MediaMsg::UpdateInfo(info));
+                            });
+                        }
+                    }
+                    MediaMsg::UpdateInfo(opt_info) => {
+                        apply_info(&mut state, &widgets, opt_info, &tx);
+                    }
+                    MediaMsg::ControlFinished(opt_info) => {
+                        state.control_busy = false;
+                        apply_info(&mut state, &widgets, opt_info, &tx);
+                    }
+                    MediaMsg::UpdateArt(url, path) => {
+                        if url == state.last_art_url && state.art_path != path {
+                            state.art_path = path;
+                            sync_art(&widgets, &state.art_path);
+                        }
+                    }
+                    MediaMsg::PlayPause => {
+                        if state.control_busy {
+                            continue;
+                        }
+                        state.control_busy = true;
+                        if !state.info.title.is_empty() {
+                            state.info.is_playing = !state.info.is_playing;
+                            sync_info(&widgets, &state.info);
+                        }
+                        spawn_playerctl_control("play-pause", tx.clone());
+                    }
+                    MediaMsg::Previous => {
+                        if state.control_busy {
+                            continue;
+                        }
+                        state.control_busy = true;
+                        spawn_playerctl_control("previous", tx.clone());
+                    }
+                    MediaMsg::Next => {
+                        if state.control_busy {
+                            continue;
+                        }
+                        state.control_busy = true;
+                        spawn_playerctl_control("next", tx.clone());
+                    }
+                    MediaMsg::Seek(frac) => {
+                        if state.control_busy {
+                            continue;
+                        }
+                        let total_us = state.info.length_us;
+                        if total_us > 0 {
+                            state.control_busy = true;
+                            let target_us = ((total_us as f64) * frac).round() as u64;
+                            state.info.position_us = target_us;
+                            sync_info(&widgets, &state.info);
+                            let target_sec = (total_us as f64 / 1_000_000.0) * frac;
+                            let tx = tx.clone();
+                            thread::spawn(move || {
+                                let _ = Command::new("timeout")
+                                    .args([
+                                        "2",
+                                        "playerctl",
+                                        "position",
+                                        &format!("{:.1}", target_sec),
+                                    ])
+                                    .env("LC_ALL", "C.UTF-8")
+                                    .stdin(Stdio::null())
+                                    .output();
+                                let fresh = query_media_info();
+                                let _ = tx.send_blocking(MediaMsg::ControlFinished(fresh));
+                            });
+                        }
+                    }
+                    MediaMsg::Back => {
+                        (state.nav_cb)("control");
+                    }
+                }
+            }
+        });
+    }
+
+    // Periodic 1-second refresh timer while root widget is mapped
+    let root_weak = root.downgrade();
+    let tx_timer = tx.clone();
+    let timer_id: Rc<RefCell<Option<glib::SourceId>>> = Rc::new(RefCell::new(None));
+    let timer_id_cb = Rc::clone(&timer_id);
+    let source_id = glib::timeout_add_local(Duration::from_millis(1000), move || {
+        let Some(r) = root_weak.upgrade() else {
+            timer_id_cb.borrow_mut().take();
+            return glib::ControlFlow::Break;
+        };
+        if r.is_mapped()
+            && let Err(async_channel::TrySendError::Closed(_)) =
+                tx_timer.try_send(MediaMsg::PollTick)
+        {
+            timer_id_cb.borrow_mut().take();
+            return glib::ControlFlow::Break;
+        }
+        glib::ControlFlow::Continue
+    });
+    *timer_id.borrow_mut() = Some(source_id);
+
+    // Clean up timer and close channel on widget destroy
+    root.connect_destroy(move |_| {
+        if let Some(id) = timer_id.borrow_mut().take() {
+            id.remove();
+        }
+        tx.close();
+    });
+
+    (root, 390, 210, Box::new(()))
 }
 
 #[cfg(test)]
