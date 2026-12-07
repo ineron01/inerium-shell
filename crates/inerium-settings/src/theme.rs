@@ -585,6 +585,45 @@ switch.setup-switch slider {
 .status-msg.err {
     color: @cc_red;
 }
+
+/* Active Keybindings Card */
+.kbd-search {
+    min-height: 32px;
+    padding: 4px 10px;
+    border-radius: 9px;
+    border: 1px solid @cc_line;
+    background-color: @cc_bg;
+    color: @cc_fg_bright;
+    font-size: 11.5px;
+}
+.kbd-row {
+    padding: 5px 8px;
+    border-radius: 8px;
+    background-color: @cc_surface_active;
+    border: 1px solid @cc_line;
+}
+.kbd-row:hover {
+    background-color: @cc_surface_hover;
+}
+.kbd-pill {
+    padding: 2px 8px;
+    border-radius: 6px;
+    background-color: @cc_bg;
+    border: 1px solid @cc_line;
+    color: @cc_fg_bright;
+    font-family: "JetBrainsMono Nerd Font", monospace;
+    font-size: 10.5px;
+    font-weight: 700;
+}
+.kbd-badge {
+    padding: 1px 6px;
+    border-radius: 99px;
+    background-color: @cc_bg;
+    border: 1px solid @cc_line;
+    color: @cc_fg_muted;
+    font-size: 10px;
+    font-weight: 600;
+}
 "#;
 
 #[allow(dead_code)]

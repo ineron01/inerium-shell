@@ -1,6 +1,7 @@
 pub mod displays;
 pub mod integrations;
 pub mod interface;
+pub mod keybinds_card;
 pub mod power;
 pub mod system_tab;
 
@@ -294,6 +295,8 @@ fn build_shell(
     let (input_card, save_input) =
         interface::input_overrides::build_input_overrides_card(paths, &status_cb, lang);
     input_root.append(&input_card);
+    let keybinds_card = keybinds_card::build_keybinds_card(paths, &status_cb, lang);
+    input_root.append(&keybinds_card);
     input_scroll.set_child(Some(&input_root));
 
     let (power_page, save_power) =
