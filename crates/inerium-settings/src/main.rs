@@ -1,3 +1,4 @@
+mod bg_generator;
 mod i18n;
 mod model;
 mod system;

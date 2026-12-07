@@ -481,6 +481,36 @@ switch.setup-switch slider {
     color: @cc_fg_on_accent;
 }
 
+/* Background Studio & Night Light */
+.bg-preview-frame {
+    background-color: @cc_bg;
+    border: 1px solid @cc_line;
+    border-radius: 10px;
+}
+.bg-preset-chip {
+    min-height: 26px;
+    padding: 2px 10px;
+    border-radius: 99px;
+    border: 1px solid @cc_line;
+    background-image: none;
+    background-color: @cc_bg;
+    box-shadow: none;
+    color: @cc_fg_subtle;
+    font-size: 11px;
+    font-weight: 600;
+}
+.bg-preset-chip:hover {
+    background-image: none;
+    background-color: @cc_surface_hover;
+    border-color: @cc_green_border;
+    color: @cc_fg_bright;
+}
+.nl-temp-badge {
+    font-size: 11.5px;
+    font-weight: 700;
+    color: @cc_amber;
+}
+
 /* Monitor Layout Preview */
 .layout-preview {
     background-color: @cc_bg;

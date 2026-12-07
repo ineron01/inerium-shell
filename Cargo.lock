@@ -1032,6 +1032,7 @@ dependencies = [
  "gio",
  "glib",
  "gtk4",
+ "image",
  "inerium-hw",
  "inerium-i18n",
  "inerium-theme",

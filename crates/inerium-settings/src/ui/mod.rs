@@ -281,7 +281,7 @@ fn build_shell(
     let (displays_page, save_displays) =
         displays::build_displays_tab(win.clone(), paths.clone(), status_cb.clone(), lang);
     let appearance_page =
-        interface::build_appearance_placeholder_tab(win.clone(), paths.clone(), status_cb.clone(), lang);
+        interface::build_appearance_tab(win.clone(), status_cb.clone(), lang);
 
     let input_scroll = ScrolledWindow::builder()
         .hscrollbar_policy(PolicyType::Never)

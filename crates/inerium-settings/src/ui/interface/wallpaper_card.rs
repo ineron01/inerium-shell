@@ -57,11 +57,17 @@ struct StripLoadData {
     monitors: Option<Vec<MonitorTarget>>,
 }
 
+pub struct WallpaperCardHandle {
+    pub widget: Box,
+    pub refresh: Rc<dyn Fn()>,
+    pub current_monitor: Rc<dyn Fn() -> Option<String>>,
+}
+
 pub fn build_wallpaper_card(
     win: &ApplicationWindow,
     status_cb: &StatusCallback,
     lang: Lang,
-) -> Box {
+) -> WallpaperCardHandle {
     let wall_card = Box::new(Orientation::Vertical, 8);
     wall_card.add_css_class("setup-card");
 
@@ -277,7 +283,37 @@ pub fn build_wallpaper_card(
 
     wall_scroll.set_child(Some(&wall_strip));
     wall_card.append(&wall_scroll);
-    wall_card
+
+    let refresh: Rc<dyn Fn()> = {
+        let win_weak = win.downgrade();
+        let strip_weak = wall_strip.downgrade();
+        let status_cb_c = status_cb.clone();
+        let state_weak = Rc::downgrade(&state);
+        Rc::new(move || {
+            if let (Some(win_up), Some(strip_up), Some(state_up)) = (
+                win_weak.upgrade(),
+                strip_weak.upgrade(),
+                state_weak.upgrade(),
+            ) {
+                populate_wallpaper_strip(&win_up, &strip_up, &status_cb_c, lang, &state_up);
+            }
+        })
+    };
+
+    let current_monitor: Rc<dyn Fn() -> Option<String>> = {
+        let state_weak = Rc::downgrade(&state);
+        Rc::new(move || {
+            state_weak
+                .upgrade()
+                .and_then(|state_up| current_target_monitor(&state_up))
+        })
+    };
+
+    WallpaperCardHandle {
+        widget: wall_card,
+        refresh,
+        current_monitor,
+    }
 }
 
 fn current_target_monitor(state: &WallpaperState) -> Option<String> {

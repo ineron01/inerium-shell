@@ -1,4 +1,6 @@
+pub mod custom_bg;
 pub mod input_overrides;
+pub mod night_light_card;
 pub mod theme_card;
 pub mod wallpaper_card;
 
@@ -6,16 +8,13 @@ use gtk4::prelude::*;
 use gtk4::{ApplicationWindow, Box, Orientation, PolicyType, ScrolledWindow};
 
 use crate::i18n::Lang;
-use crate::model::SetupPaths;
 use crate::ui::StatusCallback;
 
-pub fn build_appearance_placeholder_tab(
+pub fn build_appearance_tab(
     win: ApplicationWindow,
-    _paths: SetupPaths,
     status_cb: StatusCallback,
     lang: Lang,
 ) -> ScrolledWindow {
-
     let scroll = ScrolledWindow::builder()
         .hscrollbar_policy(PolicyType::Never)
         .vscrollbar_policy(PolicyType::Automatic)
@@ -29,8 +28,14 @@ pub fn build_appearance_placeholder_tab(
     let theme_card = theme_card::build_theme_card(&status_cb, lang);
     content.append(&theme_card);
 
-    let wallpaper_card = wallpaper_card::build_wallpaper_card(&win, &status_cb, lang);
-    content.append(&wallpaper_card);
+    let wallpaper_handle = wallpaper_card::build_wallpaper_card(&win, &status_cb, lang);
+    content.append(&wallpaper_handle.widget);
+
+    let custom_bg_card = custom_bg::build_custom_bg_card(&wallpaper_handle, &status_cb, lang);
+    content.append(&custom_bg_card);
+
+    let night_light_card = night_light_card::build_night_light_card(&status_cb, lang);
+    content.append(&night_light_card);
 
     scroll.set_child(Some(&content));
     scroll
