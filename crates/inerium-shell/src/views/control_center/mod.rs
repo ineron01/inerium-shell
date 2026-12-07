@@ -1,3 +1,13 @@
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing
+    )
+)]
+
 pub mod header;
 pub mod power_cooling;
 pub mod sliders;
@@ -7,20 +17,23 @@ pub use header::get_theme_info;
 pub use power_cooling::compute_fan_string;
 pub use tiles::get_wifi_sub;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use gtk4::prelude::*;
-use gtk4::{Align, Orientation, PolicyType};
-use inerium_i18n::{tr, tr_fmt, tr_plural};
-use relm4::prelude::*;
+use gtk4::{Orientation, PolicyType};
+use inerium_i18n::tr;
+use inerium_tools::desktop::control_center::{ControlCenterConfig, load_control_center_config};
 
 use crate::hw;
 
 thread_local! {
-    static DDC_SENDER: RefCell<Option<(u64, ComponentSender<ControlCenterModel>)>> = const { RefCell::new(None) };
+    static DDC_SENDER: RefCell<Option<(u64, async_channel::Sender<ControlCenterMsg>)>> = const { RefCell::new(None) };
 }
-static DDC_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static DDC_GEN: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Default)]
 struct CliStateSnapshot {
@@ -37,8 +50,8 @@ struct CliStateSnapshot {
     volume_muted: bool,
 }
 
-static LAST_CLI_STATE: std::sync::Mutex<Option<CliStateSnapshot>> = std::sync::Mutex::new(None);
-static WARMUP_IN_FLIGHT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static LAST_CLI_STATE: Mutex<Option<CliStateSnapshot>> = Mutex::new(None);
+static WARMUP_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 
 fn query_cli_state_snapshot() -> CliStateSnapshot {
     let has_ppd = hw::has_power_profiles();
@@ -77,12 +90,7 @@ fn query_cli_state_snapshot() -> CliStateSnapshot {
 
 pub fn warmup_cli_state() {
     if WARMUP_IN_FLIGHT
-        .compare_exchange(
-            false,
-            true,
-            std::sync::atomic::Ordering::AcqRel,
-            std::sync::atomic::Ordering::Acquire,
-        )
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
         .is_err()
     {
         return;
@@ -93,7 +101,7 @@ pub fn warmup_cli_state() {
             let mut g = LAST_CLI_STATE.lock().unwrap_or_else(|e| e.into_inner());
             *g = Some(snap);
         }
-        WARMUP_IN_FLIGHT.store(false, std::sync::atomic::Ordering::Release);
+        WARMUP_IN_FLIGHT.store(false, Ordering::Release);
     });
 }
 
@@ -147,16 +155,6 @@ pub(super) fn update_cached_volume_muted(volume_muted: bool) {
     }
 }
 
-pub fn on_night_light_updated(cfg: hw::night_light::NightLightConfig) {
-    DDC_SENDER.with(|s| {
-        if let Some((_, ref sender)) = *s.borrow() {
-            let _ = sender
-                .input_sender()
-                .send(ControlCenterMsg::NightLightStateUpdated(cfg));
-        }
-    });
-}
-
 pub(super) fn update_cached_profile(profile: &str) {
     let mut g = LAST_CLI_STATE.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(ref mut snap) = *g {
@@ -164,15 +162,24 @@ pub(super) fn update_cached_profile(profile: &str) {
     }
 }
 
-pub fn on_ddc_updated(val: u32) {
+pub fn on_night_light_updated(cfg: hw::night_light::NightLightConfig) {
     DDC_SENDER.with(|s| {
         if let Some((_, ref sender)) = *s.borrow() {
-            let _ = sender.input_sender().send(ControlCenterMsg::DdcUpdated(val));
+            let _ = sender.try_send(ControlCenterMsg::NightLightStateUpdated(cfg));
         }
     });
 }
 
-pub struct ControlCenterModel {
+pub fn on_ddc_updated(val: u32) {
+    DDC_SENDER.with(|s| {
+        if let Some((_, ref sender)) = *s.borrow() {
+            let _ = sender.try_send(ControlCenterMsg::DdcUpdated(val));
+        }
+    });
+}
+
+pub struct ControlCenterState {
+    pub cfg: ControlCenterConfig,
     pub hostname: String,
     pub battery_line: String,
     pub uptime_line: String,
@@ -217,9 +224,22 @@ pub struct ControlCenterModel {
     pub has_bat_thresh: bool,
     pub battery_threshold: u32,
 
-    pub nav_cb: std::boxed::Box<dyn Fn(&str) + 'static>,
-    pub close_cb: std::boxed::Box<dyn Fn() + 'static>,
+    pub syncing_ui: Rc<Cell<bool>>,
+    pub nav_cb: Box<dyn Fn(&str) + 'static>,
+    pub close_cb: Box<dyn Fn() + 'static>,
     pub instance_gen: u64,
+}
+
+impl Drop for ControlCenterState {
+    fn drop(&mut self) {
+        let instance_gen = self.instance_gen;
+        DDC_SENDER.with(|s| {
+            let should_clear = s.borrow().as_ref().is_some_and(|(g, _)| *g == instance_gen);
+            if should_clear {
+                *s.borrow_mut() = None;
+            }
+        });
+    }
 }
 
 #[derive(Debug)]
@@ -286,856 +306,272 @@ pub enum ControlCenterMsg {
     ToggleBatteryThreshold,
 }
 
-pub struct ControlCenterInit {
-    pub nav_cb: std::boxed::Box<dyn Fn(&str) + 'static>,
-    pub close_cb: std::boxed::Box<dyn Fn() + 'static>,
-}
-
-#[relm4::component(pub)]
-impl SimpleComponent for ControlCenterModel {
-    type Input = ControlCenterMsg;
-    type Output = ();
-    type Init = ControlCenterInit;
-
-    view! {
-        #[root]
-        gtk4::Box {
-            add_css_class: "cc",
-            set_orientation: Orientation::Vertical,
-            set_spacing: 10,
-            set_size_request: (384, -1),
-
-            // 1. Header (Hostname, battery/uptime/updates, icon buttons)
-            gtk4::Box {
-                add_css_class: "cc-head",
-                set_orientation: Orientation::Horizontal,
-                set_spacing: 8,
-                set_valign: Align::Center,
-
-                gtk4::Box {
-                    set_orientation: Orientation::Vertical,
-                    set_spacing: 2,
-                    set_hexpand: true,
-                    set_valign: Align::Center,
-
-                    gtk4::Label {
-                        add_css_class: "cc-host",
-                        set_xalign: 0.0,
-                        set_label: &model.hostname,
-                    },
-
-                    gtk4::Box {
-                        set_orientation: Orientation::Horizontal,
-                        set_spacing: 8,
-                        set_valign: Align::Center,
-
-                        gtk4::Label {
-                            add_css_class: "cc-meta-accent",
-                            set_xalign: 0.0,
-                            #[watch]
-                            set_label: &model.battery_line,
-                        },
-
-                        gtk4::Label {
-                            add_css_class: "cc-meta",
-                            set_xalign: 0.0,
-                            #[watch]
-                            set_label: &model.uptime_line,
-                        },
-
-                        #[name = "upd_btn"]
-                        gtk4::Button {
-                            add_css_class: "cc-meta-btn",
-                            set_valign: Align::Center,
-                            set_visible: model.has_updates_tool,
-                            #[watch]
-                            set_css_classes: if model.updates.total > 0 {
-                                &["cc-meta-btn", "has-updates"]
-                            } else {
-                                &["cc-meta-btn"]
-                            },
-                            #[watch]
-                            set_tooltip_text: Some(&{
-                                if model.updates.total > 0 {
-                                    let pkg_word = tr_plural(
-                                        model.updates.total,
-                                        "package",
-                                        "packages",
-                                        "пакет",
-                                        "пакета",
-                                        "пакетов",
-                                    );
-                                    let mut tt = tr_fmt!(
-                                        "Ready to update: {total} {pkg_word}\n• Repositories: {repo}\n• AUR: {aur}",
-                                        "Готово к обновлению: {total} {pkg_word}\n• Репозитории: {repo}\n• AUR: {aur}",
-                                        total = model.updates.total,
-                                        pkg_word = pkg_word,
-                                        repo = model.updates.repo,
-                                        aur = model.updates.aur,
-                                    );
-                                    if !model.updates.sample_packages.is_empty() {
-                                        tt.push_str(tr("\n\nPackages:\n  ", "\n\nПакеты:\n  "));
-                                        tt.push_str(&model.updates.sample_packages.join(", "));
-                                    }
-                                    tt.push_str(&tr_fmt!(
-                                        "\n\nLMB: Update system ({helper})\nRMB: Recheck",
-                                        "\n\nЛКМ: Обновить систему ({helper})\nПКМ: Перепроверить",
-                                        helper = model.upgrade_helper_name,
-                                    ));
-                                    tt
-                                } else {
-                                    tr_fmt!(
-                                        "All packages up to date\nLMB: Update ({helper})\nRMB: Recheck",
-                                        "Все пакеты обновлены\nЛКМ: Обновить ({helper})\nПКМ: Перепроверить",
-                                        helper = model.upgrade_helper_name,
-                                    )
-                                }
-                            }),
-
-                            gtk4::Label {
-                                add_css_class: "cc-meta-btn-lbl",
-                                set_xalign: 0.0,
-                                #[watch]
-                                set_label: &if model.is_updating_check {
-                                    "󰑐 ...".to_string()
-                                } else {
-                                    format!("󰚰  {}", model.updates.total)
-                                },
-                            },
-                        },
-                    },
-                },
-
-                // Right icon buttons
-                gtk4::Box {
-                    set_orientation: Orientation::Horizontal,
-                    set_spacing: 6,
-                    set_valign: Align::Center,
-
-                    #[name = "settings_btn"]
-                    gtk4::Button {
-                        add_css_class: "cc-icon-btn",
-                        set_valign: Align::Center,
-                        set_label: "󰒓",
-                        #[watch]
-                        set_tooltip_text: Some(&format!(
-                            "{}: {} — {}",
-                            tr("Settings", "Настройки"),
-                            model.theme_name,
-                            tr("LMB: open Inerium Settings, RMB: toggle theme", "ЛКМ: открыть Inerium Settings, ПКМ: переключить тему")
-                        )),
-                        connect_clicked => ControlCenterMsg::OpenSettings,
-                    },
-
-                    #[name = "idle_btn"]
-                    gtk4::Button {
-                        add_css_class: "cc-icon-btn",
-                        set_valign: Align::Center,
-                        #[watch]
-                        set_css_classes: if model.is_idle_active {
-                            &["cc-icon-btn"]
-                        } else {
-                            &["cc-icon-btn", "amber", "on"]
-                        },
-                        #[watch]
-                        set_label: if model.is_idle_active { "󰒳" } else { "󰈈" },
-                        #[watch]
-                        set_tooltip_text: Some(if model.is_idle_active {
-                            tr("Autolock: On", "Автоблокировка: вкл")
-                        } else {
-                            tr("Autolock: Off", "Автоблокировка: выкл")
-                        }),
-                        connect_clicked => ControlCenterMsg::ToggleHypridle,
-                    },
-
-                    gtk4::Button {
-                        add_css_class: "cc-icon-btn",
-                        set_valign: Align::Center,
-                        set_label: "󰌾",
-                        set_tooltip_text: Some(tr("Lock", "Заблокировать")),
-                        connect_clicked => ControlCenterMsg::LockScreen,
-                    },
-
-                    gtk4::Button {
-                        add_css_class: "cc-icon-btn",
-                        add_css_class: "danger",
-                        set_valign: Align::Center,
-                        set_label: "⏻",
-                        set_tooltip_text: Some(tr("Power menu", "Меню питания")),
-                        connect_clicked => ControlCenterMsg::PowerMenu,
-                    },
-                },
-            },
-
-            // Scrolled Body
-            gtk4::ScrolledWindow {
-                set_hscrollbar_policy: PolicyType::Never,
-                set_vscrollbar_policy: PolicyType::External,
-                set_overlay_scrolling: false,
-                set_propagate_natural_width: true,
-                set_vexpand: true,
-                set_hexpand: true,
-
-                gtk4::Box {
-                    set_orientation: Orientation::Vertical,
-                    set_spacing: 8,
-                    set_vexpand: true,
-                    set_hexpand: true,
-
-                    // 2. 2x2 Quick Tiles (Two homogeneous rows)
-                    gtk4::Box {
-                        set_orientation: Orientation::Vertical,
-                        set_spacing: 8,
-
-                        // Row 1: Wi-Fi & Bluetooth
-                        gtk4::Box {
-                            set_orientation: Orientation::Horizontal,
-                            set_spacing: 8,
-                            set_homogeneous: true,
-
-                            // Tile 1: Wi-Fi
-                            #[name = "wifi_tile"]
-                            gtk4::Box {
-                                add_css_class: "cc-tile",
-                                set_orientation: Orientation::Horizontal,
-                                #[watch]
-                                set_css_classes: if model.is_wifi {
-                                    &["cc-tile", "on"]
-                                } else {
-                                    &["cc-tile"]
-                                },
-
-                                gtk4::Button {
-                                    add_css_class: "cc-tile-main",
-                                    set_hexpand: true,
-                                    connect_clicked => ControlCenterMsg::ToggleWifi,
-
-                                    gtk4::Box {
-                                        set_orientation: Orientation::Horizontal,
-                                        set_spacing: 9,
-
-                                        gtk4::Label {
-                                            add_css_class: "cc-tile-ico",
-                                            set_xalign: 0.5,
-                                            set_label: "󰤨",
-                                        },
-
-                                        gtk4::Box {
-                                            set_orientation: Orientation::Vertical,
-                                            set_spacing: 1,
-                                            set_valign: Align::Center,
-
-                                            gtk4::Label {
-                                                add_css_class: "cc-tile-title",
-                                                set_xalign: 0.0,
-                                                set_label: "Wi-Fi",
-                                            },
-
-                                            gtk4::Label {
-                                                add_css_class: "cc-tile-sub",
-                                                set_xalign: 0.0,
-                                                set_ellipsize: gtk4::pango::EllipsizeMode::End,
-                                                set_max_width_chars: 14,
-                                                #[watch]
-                                                set_label: &model.wifi_sub,
-                                            },
-                                        },
-                                    },
-                                },
-
-                                gtk4::Button {
-                                    add_css_class: "cc-tile-more",
-                                    set_label: "›",
-                                    set_tooltip_text: Some(tr("Details", "Подробнее")),
-                                    connect_clicked => ControlCenterMsg::NavNetwork,
-                                },
-                            },
-
-                            // Tile 2: Bluetooth
-                            #[name = "bt_tile"]
-                            gtk4::Box {
-                                add_css_class: "cc-tile",
-                                add_css_class: "blue",
-                                set_orientation: Orientation::Horizontal,
-                                #[watch]
-                                set_visible: model.has_bluetooth,
-                                #[watch]
-                                set_css_classes: if model.is_bt {
-                                    &["cc-tile", "blue", "on"]
-                                } else {
-                                    &["cc-tile", "blue"]
-                                },
-
-                                gtk4::Button {
-                                    add_css_class: "cc-tile-main",
-                                    set_hexpand: true,
-                                    connect_clicked => ControlCenterMsg::ToggleBt,
-
-                                    gtk4::Box {
-                                        set_orientation: Orientation::Horizontal,
-                                        set_spacing: 9,
-
-                                        gtk4::Label {
-                                            add_css_class: "cc-tile-ico",
-                                            set_xalign: 0.5,
-                                            set_label: "󰂯",
-                                        },
-
-                                        gtk4::Box {
-                                            set_orientation: Orientation::Vertical,
-                                            set_spacing: 1,
-                                            set_valign: Align::Center,
-
-                                            gtk4::Label {
-                                                add_css_class: "cc-tile-title",
-                                                set_xalign: 0.0,
-                                                set_label: "Bluetooth",
-                                            },
-
-                                            gtk4::Label {
-                                                add_css_class: "cc-tile-sub",
-                                                set_xalign: 0.0,
-                                                set_ellipsize: gtk4::pango::EllipsizeMode::End,
-                                                set_max_width_chars: 14,
-                                                #[watch]
-                                                set_label: if model.is_bt {
-                                                    tr("Active", "Активен")
-                                                } else {
-                                                    tr("Disabled", "Выключен")
-                                                },
-                                            },
-                                        },
-                                    },
-                                },
-
-                                gtk4::Button {
-                                    add_css_class: "cc-tile-more",
-                                    set_label: "›",
-                                    set_tooltip_text: Some(tr("Details", "Подробнее")),
-                                    connect_clicked => ControlCenterMsg::NavBluetooth,
-                                },
-                            },
-                        },
-
-                        // Row 2: DND & Mic
-                        gtk4::Box {
-                            set_orientation: Orientation::Horizontal,
-                            set_spacing: 8,
-                            set_homogeneous: true,
-
-                            // Tile 3: DND
-                            #[name = "dnd_tile"]
-                            gtk4::Box {
-                                add_css_class: "cc-tile",
-                                add_css_class: "amber",
-                                set_orientation: Orientation::Horizontal,
-                                #[watch]
-                                set_css_classes: if model.is_dnd {
-                                    &["cc-tile", "amber", "on"]
-                                } else {
-                                    &["cc-tile", "amber"]
-                                },
-
-                                gtk4::Button {
-                                    add_css_class: "cc-tile-main",
-                                    set_hexpand: true,
-                                    connect_clicked => ControlCenterMsg::ToggleDnd,
-
-                                    gtk4::Box {
-                                        set_orientation: Orientation::Horizontal,
-                                        set_spacing: 9,
-
-                                        gtk4::Label {
-                                            add_css_class: "cc-tile-ico",
-                                            set_xalign: 0.5,
-                                            set_label: "󰂛",
-                                        },
-
-                                        gtk4::Box {
-                                            set_orientation: Orientation::Vertical,
-                                            set_spacing: 1,
-                                            set_valign: Align::Center,
-
-                                            gtk4::Label {
-                                                add_css_class: "cc-tile-title",
-                                                set_xalign: 0.0,
-                                                set_label: tr("Do Not Disturb", "Не беспокоить"),
-                                            },
-
-                                            gtk4::Label {
-                                                add_css_class: "cc-tile-sub",
-                                                set_xalign: 0.0,
-                                                set_ellipsize: gtk4::pango::EllipsizeMode::End,
-                                                set_max_width_chars: 14,
-                                                #[watch]
-                                                set_label: if model.is_dnd {
-                                                    tr("Notifications hidden", "Уведомления скрыты")
-                                                } else {
-                                                    tr("Off", "Выключено")
-                                                },
-                                            },
-                                        },
-                                    },
-                                },
-                            },
-
-                            // Tile 4: Mic
-                            #[name = "mic_tile"]
-                            gtk4::Box {
-                                add_css_class: "cc-tile",
-                                add_css_class: "red",
-                                set_orientation: Orientation::Horizontal,
-                                #[watch]
-                                set_css_classes: if model.is_mic_muted {
-                                    &["cc-tile", "red", "on"]
-                                } else {
-                                    &["cc-tile", "red"]
-                                },
-
-                                gtk4::Button {
-                                    add_css_class: "cc-tile-main",
-                                    set_hexpand: true,
-                                    connect_clicked => ControlCenterMsg::ToggleMic,
-
-                                    gtk4::Box {
-                                        set_orientation: Orientation::Horizontal,
-                                        set_spacing: 9,
-
-                                        gtk4::Label {
-                                            add_css_class: "cc-tile-ico",
-                                            set_xalign: 0.5,
-                                            #[watch]
-                                            set_label: if model.is_mic_muted { "󰍭" } else { "󰍬" },
-                                        },
-
-                                        gtk4::Box {
-                                            set_orientation: Orientation::Vertical,
-                                            set_spacing: 1,
-                                            set_valign: Align::Center,
-
-                                            gtk4::Label {
-                                                add_css_class: "cc-tile-title",
-                                                set_xalign: 0.0,
-                                                set_label: tr("Microphone", "Микрофон"),
-                                            },
-
-                                            gtk4::Label {
-                                                add_css_class: "cc-tile-sub",
-                                                set_xalign: 0.0,
-                                                set_ellipsize: gtk4::pango::EllipsizeMode::End,
-                                                set_max_width_chars: 14,
-                                                #[watch]
-                                                set_label: if model.is_mic_muted {
-                                                    tr("Muted", "Выключен")
-                                                } else {
-                                                    tr("Active", "Включен")
-                                                },
-                                            },
-                                        },
-                                    },
-                                },
-                            },
-                        },
-                    },
-
-                    // 3. Sliders Card
-                    gtk4::Box {
-                        add_css_class: "cc-card",
-                        set_orientation: Orientation::Vertical,
-                        set_spacing: 4,
-
-                        // Volume Slider
-                        gtk4::Box {
-                            set_orientation: Orientation::Horizontal,
-                            set_spacing: 6,
-
-                            gtk4::Button {
-                                add_css_class: "cc-slider-ico",
-                                set_tooltip_text: Some("Mute"),
-                                #[watch]
-                                set_label: if model.volume_muted { "󰝟" } else { "󰕾" },
-                                connect_clicked => ControlCenterMsg::ToggleVolumeMute,
-                            },
-
-                            #[name = "vol_sc"]
-                            gtk4::Scale {
-                                add_css_class: "cc-scale",
-                                set_orientation: Orientation::Horizontal,
-                                set_range: (0.0, 150.0),
-                                set_hexpand: true,
-                                set_value: model.volume as f64,
-                                connect_value_changed[sender] => move |sc| {
-                                    sender.input(ControlCenterMsg::SetVolume(sc.value() as u32));
-                                },
-                            },
-
-                            gtk4::Label {
-                                add_css_class: "cc-pct",
-                                set_xalign: 1.0,
-                                #[watch]
-                                set_label: &format!("{}%", model.volume),
-                            },
-
-                            gtk4::Button {
-                                add_css_class: "cc-slider-ico",
-                                set_label: "›",
-                                set_tooltip_text: Some(tr("Audio Devices", "Аудиоустройства")),
-                                connect_clicked => ControlCenterMsg::NavAudio,
-                            },
-                        },
-
-                        // Laptop Brightness Slider
-                        #[name = "laptop_br_box"]
-                        gtk4::Box {
-                            set_orientation: Orientation::Horizontal,
-                            set_spacing: 6,
-                            #[watch]
-                            set_visible: model.has_backlight,
-
-                            gtk4::Button {
-                                add_css_class: "cc-slider-ico",
-                                set_label: "󰖨",
-                                set_tooltip_text: Some(tr(
-                                    "Laptop display brightness",
-                                    "Яркость экрана ноутбука",
-                                )),
-                            },
-
-                            #[name = "br_sc"]
-                            gtk4::Scale {
-                                add_css_class: "cc-scale",
-                                set_orientation: Orientation::Horizontal,
-                                set_range: (5.0, 100.0),
-                                set_hexpand: true,
-                                set_value: model.laptop_brightness as f64,
-                                connect_value_changed[sender] => move |sc| {
-                                    sender.input(ControlCenterMsg::SetLaptopBrightness(sc.value() as u32));
-                                },
-                            },
-
-                            gtk4::Label {
-                                add_css_class: "cc-pct",
-                                set_xalign: 1.0,
-                                #[watch]
-                                set_label: &format!("{}%", model.laptop_brightness),
-                            },
-
-                            gtk4::Box {
-                                set_size_request: (28, 28),
-                            },
-                        },
-
-                        // External DDC Brightness Slider
-                        #[name = "ext_br_box"]
-                        gtk4::Box {
-                            set_orientation: Orientation::Horizontal,
-                            set_spacing: 6,
-                            #[watch]
-                            set_visible: model.has_external_monitor,
-
-                            gtk4::Button {
-                                add_css_class: "cc-slider-ico",
-                                set_label: "󰍹",
-                                set_tooltip_text: Some(tr(
-                                    "External monitor brightness (DDC)",
-                                    "Яркость внешнего монитора (DDC)",
-                                )),
-                            },
-
-                            #[name = "ext_sc"]
-                            gtk4::Scale {
-                                add_css_class: "cc-scale",
-                                add_css_class: "amber",
-                                set_orientation: Orientation::Horizontal,
-                                set_range: (0.0, 100.0),
-                                set_hexpand: true,
-                                set_value: model.ddc_brightness as f64,
-                                connect_value_changed[sender] => move |sc| {
-                                    sender.input(ControlCenterMsg::SetDdcBrightness(sc.value() as u32));
-                                },
-                            },
-
-                            #[name = "ext_pct_lbl"]
-                            gtk4::Label {
-                                add_css_class: "cc-pct",
-                                set_xalign: 1.0,
-                                #[watch]
-                                set_label: &format!("{}%", model.ddc_brightness),
-                            },
-
-                            gtk4::Box {
-                                set_size_request: (28, 28),
-                            },
-                        },
-
-                        // Night Light Compact Row
-                        gtk4::Box {
-                            set_orientation: Orientation::Horizontal,
-                            set_spacing: 6,
-                            set_margin_top: 2,
-
-                            gtk4::Button {
-                                add_css_class: "cc-slider-ico",
-                                #[watch]
-                                set_label: if model.night_light_enabled { "󰖔" } else { "󰌵" },
-                                set_tooltip_text: Some(tr("Night Light", "Ночной свет")),
-                                connect_clicked => ControlCenterMsg::NavNightLight,
-                            },
-
-                            gtk4::Label {
-                                add_css_class: "cc-tile-title",
-                                set_xalign: 0.0,
-                                set_label: tr("Night Light", "Ночной свет"),
-                            },
-
-                            gtk4::Label {
-                                add_css_class: "cc-meta",
-                                set_xalign: 0.0,
-                                set_hexpand: true,
-                                #[watch]
-                                set_label: &if model.night_light_enabled {
-                                    format!("{}K", model.night_light_temp)
-                                } else if model.night_light_schedule {
-                                    model.night_light_schedule_str.clone()
-                                } else {
-                                    tr("Off", "Выкл").to_string()
-                                },
-                            },
-
-                            gtk4::Switch {
-                                set_valign: Align::Center,
-                                #[watch]
-                                set_active: model.night_light_enabled,
-                                connect_state_set[sender] => move |_, state| {
-                                    sender.input(ControlCenterMsg::SetNightLightEnabled(state));
-                                    glib::Propagation::Proceed
-                                },
-                            },
-
-                            gtk4::Button {
-                                add_css_class: "cc-slider-ico",
-                                set_label: "›",
-                                set_tooltip_text: Some(tr("Night Light & Color Temperature", "Теплота экрана и расписание")),
-                                connect_clicked => ControlCenterMsg::NavNightLight,
-                            },
-                        },
-                    },
-
-                    // 4. Power & Cooling
-                    gtk4::Label {
-                        add_css_class: "cc-label",
-                        set_xalign: 0.0,
-                        #[watch]
-                        set_visible: model.has_ppd || model.has_fan_telem || model.has_bat_thresh,
-                        #[watch]
-                        set_label: if model.has_fan_telem {
-                            tr("POWER & COOLING", "ПИТАНИЕ И ОХЛАЖДЕНИЕ")
-                        } else {
-                            tr("POWER", "ПИТАНИЕ")
-                        },
-                    },
-
-                    // Power Profiles Segment Bar
-                    #[name = "ppd_seg"]
-                    gtk4::Box {
-                        add_css_class: "cc-seg",
-                        set_orientation: Orientation::Horizontal,
-                        set_spacing: 2,
-                        set_homogeneous: true,
-                        #[watch]
-                        set_visible: model.has_ppd,
-
-                        #[name = "eco_btn"]
-                        gtk4::Button {
-                            add_css_class: "eco",
-                            #[watch]
-                            set_css_classes: if model.current_profile == "power-saver" {
-                                &["eco", "active"]
-                            } else {
-                                &["eco"]
-                            },
-                            set_label: &format!("󰌪  {}", tr("Eco", "Эконом")),
-                            connect_clicked[sender] => move |_| {
-                                sender.input(ControlCenterMsg::SetProfile("power-saver".to_string()));
-                            },
-                        },
-
-                        #[name = "bal_btn"]
-                        gtk4::Button {
-                            #[watch]
-                            set_css_classes: if model.current_profile == "balanced" {
-                                &["active"]
-                            } else {
-                                &[]
-                            },
-                            set_label: &format!("󰾅  {}", tr("Balance", "Баланс")),
-                            connect_clicked[sender] => move |_| {
-                                sender.input(ControlCenterMsg::SetProfile("balanced".to_string()));
-                            },
-                        },
-
-                        #[name = "turbo_btn"]
-                        gtk4::Button {
-                            add_css_class: "turbo",
-                            #[watch]
-                            set_css_classes: if model.current_profile == "performance" {
-                                &["turbo", "active"]
-                            } else {
-                                &["turbo"]
-                            },
-                            set_label: &format!("󰓅  {}", tr("Turbo", "Турбо")),
-                            connect_clicked[sender] => move |_| {
-                                sender.input(ControlCenterMsg::SetProfile("performance".to_string()));
-                            },
-                        },
-                    },
-
-                    // Fan Telemetry Label
-                    #[name = "fan_lbl"]
-                    gtk4::Label {
-                        add_css_class: "cc-meta",
-                        set_xalign: 0.5,
-                        set_margin_top: 2,
-                        set_margin_bottom: 2,
-                        #[watch]
-                        set_visible: model.has_fan_telem,
-                        #[watch]
-                        set_label: &model.fan_str,
-                    },
-
-                    // Cooler Boost & Battery Threshold Chips
-                    gtk4::Box {
-                        set_orientation: Orientation::Horizontal,
-                        set_spacing: 8,
-                        set_homogeneous: true,
-                        #[watch]
-                        set_visible: model.has_ec || model.has_bat_thresh,
-
-                        #[name = "cb_chip"]
-                        gtk4::Button {
-                            add_css_class: "cc-chip",
-                            add_css_class: "red",
-                            #[watch]
-                            set_visible: model.has_ec,
-                            #[watch]
-                            set_css_classes: if model.cooler_boost {
-                                &["cc-chip", "red", "on"]
-                            } else {
-                                &["cc-chip", "red"]
-                            },
-                            #[watch]
-                            set_label: &format!(
-                                "󰈐  {}: {}",
-                                tr("Cooler Boost", "Cooler Boost"),
-                                if model.cooler_boost { tr("on", "вкл") } else { tr("off", "выкл") }
-                            ),
-                            connect_clicked => ControlCenterMsg::ToggleCoolerBoost,
-                        },
-
-                        #[name = "bat_chip"]
-                        gtk4::Button {
-                            add_css_class: "cc-chip",
-                            #[watch]
-                            set_visible: model.has_bat_thresh,
-                            #[watch]
-                            set_css_classes: if model.battery_threshold < 100 {
-                                &["cc-chip", "on"]
-                            } else {
-                                &["cc-chip"]
-                            },
-                            #[watch]
-                            set_label: &if model.battery_threshold < 100 {
-                                format!("󱈑  {}: {}%", tr("Battery Limit", "Лимит заряда"), model.battery_threshold)
-                            } else {
-                                format!("󱈑  {}", tr("Charge to 100%", "Заряд до 100%"))
-                            },
-                            connect_clicked => ControlCenterMsg::ToggleBatteryThreshold,
-                        },
-                    },
-                },
-            },
-        }
+#[allow(clippy::too_many_arguments)]
+fn compute_control_center_height(
+    cfg: &ControlCenterConfig,
+    has_bluetooth: bool,
+    has_backlight: bool,
+    has_external_monitor: bool,
+    has_ppd: bool,
+    has_fan_telem: bool,
+    has_ec: bool,
+    has_bat_thresh: bool,
+) -> i32 {
+    let mut h = 96;
+
+    let row1_vis = cfg.show_wifi || (cfg.show_bluetooth && has_bluetooth);
+    if row1_vis {
+        h += 62;
     }
 
-    fn init(
-        init: Self::Init,
-        root: Self::Root,
-        sender: ComponentSender<Self>,
-    ) -> ComponentParts<Self> {
-        let hostname = hw::get_hostname();
-        let battery_line = hw::get_battery_line();
-        let uptime_line = hw::get_uptime_line();
-        let has_updates_tool = inerium_tools::tools::updates::has_arch_update_tools();
-        let upgrade_helper_name = inerium_tools::tools::updates::detect_upgrade_helper()
-            .map(|h| h.label())
-            .unwrap_or("pacman");
-        let updates = if has_updates_tool {
-            hw::get_updates_info()
+    let row2_vis = cfg.show_dnd || cfg.show_mic;
+    if row2_vis {
+        h += 62;
+    }
+
+    let slider_count = [
+        cfg.show_volume,
+        cfg.show_brightness && has_backlight,
+        cfg.show_ddc && has_external_monitor,
+        cfg.show_night_light,
+    ]
+    .into_iter()
+    .filter(|&v| v)
+    .count() as i32;
+    if slider_count > 0 {
+        h += 16 + 34 * slider_count;
+    }
+
+    let ppd_vis = cfg.show_power_profiles && has_ppd;
+    let fan_vis = cfg.show_fan_telemetry && has_fan_telem;
+    let chips_vis = (cfg.show_cooler_boost && has_ec) || (cfg.show_battery_limit && has_bat_thresh);
+
+    if ppd_vis || fan_vis || chips_vis {
+        h += 24;
+    }
+    if ppd_vis {
+        h += 42;
+    }
+    if fan_vis {
+        h += 26;
+    }
+    if chips_vis {
+        h += 38;
+    }
+
+    h
+}
+
+pub fn build_control_center<FNav, FClose>(
+    nav_cb: FNav,
+    close_cb: FClose,
+) -> (gtk4::Box, i32, i32, Box<dyn std::any::Any>)
+where
+    FNav: Fn(&str) + 'static + Clone,
+    FClose: Fn() + 'static + Clone,
+{
+    let cfg = load_control_center_config();
+
+    let hostname = hw::get_hostname();
+    let battery_line = hw::get_battery_line();
+    let uptime_line = hw::get_uptime_line();
+    let has_updates_tool = inerium_tools::tools::updates::has_arch_update_tools();
+    let upgrade_helper_name = inerium_tools::tools::updates::detect_upgrade_helper()
+        .map(|h| h.label())
+        .unwrap_or("pacman");
+    let updates = if has_updates_tool {
+        hw::get_updates_info()
+    } else {
+        hw::SystemUpdates::default()
+    };
+
+    let (is_dark_theme, theme_name, theme_author) = get_theme_info();
+
+    let has_bluetooth = hw::has_bluetooth();
+    let has_backlight = hw::has_backlight();
+    let laptop_brightness = if has_backlight {
+        hw::get_laptop_brightness()
+    } else {
+        100
+    };
+    let has_external_monitor = hw::has_external_monitor();
+    let ddc_brightness = if has_external_monitor {
+        hw::get_cached_ddc_brightness()
+    } else {
+        0
+    };
+
+    let (
+        cached_has_ppd,
+        current_profile,
+        is_wifi,
+        wifi_sub,
+        is_bt,
+        is_dnd,
+        is_mic_muted,
+        is_idle_active,
+        volume,
+        volume_muted,
+    ) = {
+        let guard = LAST_CLI_STATE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(ref snap) = *guard {
+            (
+                Some(snap.has_ppd),
+                snap.current_profile.clone(),
+                snap.is_wifi,
+                snap.wifi_sub.clone(),
+                snap.is_bt,
+                snap.is_dnd,
+                snap.is_mic_muted,
+                snap.is_idle_active,
+                snap.volume,
+                snap.volume_muted,
+            )
         } else {
-            hw::SystemUpdates::default()
-        };
+            (
+                None,
+                String::new(),
+                false,
+                tr("Disabled", "Выключен").to_string(),
+                false,
+                false,
+                false,
+                true,
+                75,
+                false,
+            )
+        }
+    };
 
-        let (is_dark_theme, theme_name, theme_author) = get_theme_info();
+    let has_ppd = cached_has_ppd
+        .unwrap_or_else(|| std::path::Path::new("/usr/bin/powerprofilesctl").is_file());
+    let has_fan_telem = hw::has_fan_telemetry();
+    let has_ec = hw::has_msi_ec();
+    let cooler_boost = if has_ec { hw::get_cooler_boost() } else { false };
+    let fan_str = if has_fan_telem {
+        compute_fan_string(cooler_boost)
+    } else {
+        String::new()
+    };
 
-        let has_backlight = hw::has_backlight();
-        let laptop_brightness = if has_backlight {
-            hw::get_laptop_brightness()
-        } else {
-            100
-        };
-        let has_external_monitor = hw::has_external_monitor();
-        let ddc_brightness = if has_external_monitor {
-            hw::get_cached_ddc_brightness()
-        } else {
-            0
-        };
+    let has_bat_thresh = hw::has_battery_threshold();
+    let battery_threshold = if has_bat_thresh {
+        hw::get_battery_threshold()
+    } else {
+        100
+    };
 
-        let (
-            has_ppd,
-            current_profile,
-            is_wifi,
-            wifi_sub,
-            has_bluetooth,
-            is_bt,
-            is_dnd,
-            is_mic_muted,
-            is_idle_active,
-            volume,
-            volume_muted,
-        ) = {
-            let guard = LAST_CLI_STATE.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(ref snap) = *guard {
-                (
-                    snap.has_ppd,
-                    snap.current_profile.clone(),
-                    snap.is_wifi,
-                    snap.wifi_sub.clone(),
-                    snap.has_bluetooth,
-                    snap.is_bt,
-                    snap.is_dnd,
-                    snap.is_mic_muted,
-                    snap.is_idle_active,
-                    snap.volume,
-                    snap.volume_muted,
-                )
-            } else {
-                (
-                    false,
-                    String::new(),
-                    false,
-                    tr("Disabled", "Выключен").to_string(),
-                    false,
-                    false,
-                    false,
-                    false,
-                    true,
-                    75,
-                    false,
-                )
-            }
-        };
+    let req_h = compute_control_center_height(
+        &cfg,
+        has_bluetooth,
+        has_backlight,
+        has_external_monitor,
+        has_ppd,
+        has_fan_telem,
+        has_ec,
+        has_bat_thresh,
+    );
 
-        let sender_cli = sender.clone();
+    let nl_cfg = hw::night_light::load_config();
+    let instance_gen = DDC_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    let (tx, rx) = async_channel::unbounded::<ControlCenterMsg>();
+
+    let mut state = ControlCenterState {
+        cfg,
+        hostname,
+        battery_line,
+        uptime_line,
+        updates,
+        has_updates_tool,
+        upgrade_helper_name,
+        is_updating_check: false,
+
+        is_wifi,
+        wifi_sub,
+        has_bluetooth,
+        is_bt,
+        is_dnd,
+        is_mic_muted,
+        is_idle_active,
+        is_dark_theme,
+        theme_name,
+        theme_author,
+
+        volume,
+        volume_muted,
+        has_backlight,
+        laptop_brightness,
+        has_external_monitor,
+        ddc_brightness,
+
+        night_light_enabled: nl_cfg.enabled,
+        night_light_temp: nl_cfg.temperature,
+        night_light_schedule: nl_cfg.schedule_enabled,
+        night_light_schedule_str: format!(
+            "{:02}:{:02}–{:02}:{:02}",
+            nl_cfg.start_hour, nl_cfg.start_minute, nl_cfg.end_hour, nl_cfg.end_minute
+        ),
+
+        has_ppd,
+        current_profile,
+        has_fan_telem,
+        fan_str,
+        has_ec,
+        cooler_boost,
+        has_bat_thresh,
+        battery_threshold,
+
+        syncing_ui: Rc::new(Cell::new(false)),
+        nav_cb: Box::new(nav_cb),
+        close_cb: Box::new(close_cb),
+        instance_gen,
+    };
+
+    // Build UI hierarchy
+    let root = gtk4::Box::new(Orientation::Vertical, 10);
+    root.add_css_class("cc");
+    root.set_size_request(384, -1);
+
+    let header_widgets = header::build_header(&state, &tx);
+    root.append(&header_widgets.root);
+
+    let scrolled = gtk4::ScrolledWindow::new();
+    scrolled.set_hscrollbar_policy(PolicyType::Never);
+    scrolled.set_vscrollbar_policy(PolicyType::External);
+    scrolled.set_overlay_scrolling(false);
+    scrolled.set_propagate_natural_width(true);
+    scrolled.set_vexpand(true);
+    scrolled.set_hexpand(true);
+
+    let body_box = gtk4::Box::new(Orientation::Vertical, 8);
+    body_box.set_vexpand(true);
+    body_box.set_hexpand(true);
+
+    let tiles_widgets = tiles::build_tiles(&state, &tx);
+    body_box.append(&tiles_widgets.root);
+
+    let sliders_widgets = sliders::build_sliders(&state, &tx);
+    body_box.append(&sliders_widgets.root);
+
+    let power_widgets = power_cooling::build_power_cooling(&state, &tx);
+    body_box.append(&power_widgets.root);
+
+    scrolled.set_child(Some(&body_box));
+    root.append(&scrolled);
+
+    // Register DDC sender with generation in thread-local for hw/backlight.rs:on_ddc_updated
+    DDC_SENDER.with(|s| {
+        *s.borrow_mut() = Some((instance_gen, tx.clone()));
+    });
+
+    // Trigger asynchronous DDC hardware refresh if external monitor exists and DDC slider is enabled
+    if state.cfg.show_ddc && state.has_external_monitor {
+        hw::refresh_ddc_brightness_async();
+    }
+
+    // Background CLI state refresh
+    {
+        let tx_cli = tx.clone();
         std::thread::spawn(move || {
             let snap = query_cli_state_snapshot();
             {
@@ -1143,7 +579,7 @@ impl SimpleComponent for ControlCenterModel {
                 *g = Some(snap.clone());
             }
 
-            let _ = sender_cli.input_sender().send(ControlCenterMsg::CliStateLoaded {
+            let _ = tx_cli.send_blocking(ControlCenterMsg::CliStateLoaded {
                 has_ppd: snap.has_ppd,
                 current_profile: snap.current_profile,
                 initial_wifi: is_wifi,
@@ -1164,337 +600,287 @@ impl SimpleComponent for ControlCenterModel {
                 volume_muted: snap.volume_muted,
             });
         });
+    }
 
-        let has_fan_telem = hw::has_fan_telemetry();
-        let has_ec = hw::has_msi_ec();
-        let cooler_boost = if has_ec {
-            hw::get_cooler_boost()
-        } else {
-            false
-        };
-        let fan_str = if has_fan_telem {
-            compute_fan_string(cooler_boost)
-        } else {
-            String::new()
-        };
-
-        let has_bat_thresh = hw::has_battery_threshold();
-        let battery_threshold = if has_bat_thresh {
-            hw::get_battery_threshold()
-        } else {
-            100
-        };
-
-        let nl_cfg = hw::night_light::load_config();
-        let instance_gen = DDC_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
-
-        let model = ControlCenterModel {
-            hostname,
-            battery_line,
-            uptime_line,
-            updates,
-            has_updates_tool,
-            upgrade_helper_name,
-            is_updating_check: false,
-
-            is_wifi,
-            wifi_sub,
-            has_bluetooth,
-            is_bt,
-            is_dnd,
-            is_mic_muted,
-            is_idle_active,
-            is_dark_theme,
-            theme_name,
-            theme_author,
-
-            volume,
-            volume_muted,
-            has_backlight,
-            laptop_brightness,
-            has_external_monitor,
-            ddc_brightness,
-
-            night_light_enabled: nl_cfg.enabled,
-            night_light_temp: nl_cfg.temperature,
-            night_light_schedule: nl_cfg.schedule_enabled,
-            night_light_schedule_str: format!(
-                "{:02}:{:02}–{:02}:{:02}",
-                nl_cfg.start_hour, nl_cfg.start_minute, nl_cfg.end_hour, nl_cfg.end_minute
-            ),
-
-            has_ppd,
-            current_profile,
-            has_fan_telem,
-            fan_str,
-            has_ec,
-            cooler_boost,
-            has_bat_thresh,
-            battery_threshold,
-
-            nav_cb: init.nav_cb,
-            close_cb: init.close_cb,
-            instance_gen,
-        };
-
-        // Register DDC sender with generation in thread-local for hw/backlight.rs:on_ddc_updated
-        DDC_SENDER.with(|s| {
-            *s.borrow_mut() = Some((instance_gen, sender.clone()));
+    // Fan telemetry 1-second timer while root widget is alive
+    let timer_id: Rc<RefCell<Option<glib::SourceId>>> = Rc::new(RefCell::new(None));
+    let need_fan_timer = (state.has_fan_telem && state.cfg.show_fan_telemetry)
+        || (state.has_ec && state.cfg.show_cooler_boost);
+    if need_fan_timer {
+        let root_weak = root.downgrade();
+        let tx_timer = tx.clone();
+        let timer_id_cb = Rc::clone(&timer_id);
+        let source_id = glib::timeout_add_local(Duration::from_millis(1000), move || {
+            let Some(r) = root_weak.upgrade() else {
+                timer_id_cb.borrow_mut().take();
+                return glib::ControlFlow::Break;
+            };
+            if r.is_mapped()
+                && let Err(async_channel::TrySendError::Closed(_)) =
+                    tx_timer.try_send(ControlCenterMsg::RefreshFanTelemetry)
+            {
+                timer_id_cb.borrow_mut().take();
+                return glib::ControlFlow::Break;
+            }
+            glib::ControlFlow::Continue
         });
+        *timer_id.borrow_mut() = Some(source_id);
+    }
 
-        // Trigger asynchronous DDC hardware refresh if external monitor exists
-        if has_external_monitor {
-            hw::refresh_ddc_brightness_async();
-        }
-
-        let widgets = view_output!();
-
-        let gen_dest = instance_gen;
-        root.connect_destroy(move |_| {
-            DDC_SENDER.with(|s| {
-                let should_clear = s.borrow().as_ref().is_some_and(|(g, _)| *g == gen_dest);
-                if should_clear {
-                    *s.borrow_mut() = None;
+    // Event loop on GTK main thread
+    {
+        let tx_loop = tx.clone();
+        glib::spawn_future_local(async move {
+            while let Ok(msg) = rx.recv().await {
+                match msg {
+                    ControlCenterMsg::CliStateLoaded {
+                        has_ppd,
+                        current_profile,
+                        initial_wifi,
+                        is_wifi,
+                        wifi_sub,
+                        has_bluetooth,
+                        initial_bt,
+                        is_bt,
+                        initial_dnd,
+                        is_dnd,
+                        initial_mic_muted,
+                        is_mic_muted,
+                        initial_idle_active,
+                        is_idle_active,
+                        initial_volume,
+                        initial_volume_muted,
+                        volume,
+                        volume_muted,
+                    } => {
+                        state.has_ppd = has_ppd;
+                        state.current_profile = current_profile;
+                        state.has_bluetooth = has_bluetooth;
+                        if state.is_wifi == initial_wifi {
+                            state.is_wifi = is_wifi;
+                            state.wifi_sub = wifi_sub;
+                        }
+                        if state.is_bt == initial_bt {
+                            state.is_bt = is_bt;
+                        }
+                        if state.is_dnd == initial_dnd {
+                            state.is_dnd = is_dnd;
+                        }
+                        if state.is_mic_muted == initial_mic_muted {
+                            state.is_mic_muted = is_mic_muted;
+                        }
+                        if state.is_idle_active == initial_idle_active {
+                            state.is_idle_active = is_idle_active;
+                        }
+                        if state.volume == initial_volume {
+                            state.volume = volume;
+                        }
+                        if state.volume_muted == initial_volume_muted {
+                            state.volume_muted = volume_muted;
+                        }
+                    }
+                    ControlCenterMsg::WifiToggled(actual_wifi, sub) => {
+                        state.is_wifi = actual_wifi;
+                        state.wifi_sub = sub.clone();
+                        let mut g = LAST_CLI_STATE.lock().unwrap_or_else(|e| e.into_inner());
+                        if let Some(ref mut snap) = *g {
+                            snap.is_wifi = actual_wifi;
+                            snap.wifi_sub = sub;
+                        }
+                    }
+                    ControlCenterMsg::NightLightStateUpdated(cfg) => {
+                        state.night_light_enabled = cfg.enabled;
+                        state.night_light_temp = cfg.temperature;
+                        state.night_light_schedule = cfg.schedule_enabled;
+                        state.night_light_schedule_str = format!(
+                            "{:02}:{:02}–{:02}:{:02}",
+                            cfg.start_hour, cfg.start_minute, cfg.end_hour, cfg.end_minute
+                        );
+                    }
+                    other => {
+                        let _ = header::handle_header_msg(&mut state, &other, &tx_loop)
+                            || tiles::handle_tiles_msg(&mut state, &other, &tx_loop)
+                            || sliders::handle_sliders_msg(&mut state, &other)
+                            || power_cooling::handle_power_cooling_msg(&mut state, &other);
+                    }
                 }
-            });
-        });
 
-        // Updates button LMB / RMB gesture
-        let s_upd = sender.clone();
-        let click_gesture = gtk4::GestureClick::new();
-        click_gesture.set_button(0);
-        click_gesture.connect_pressed(move |gesture, _, _, _| {
-            let btn = gesture.current_button();
-            if btn == 1 {
-                s_upd.input(ControlCenterMsg::LaunchUpdateTerminal);
-            } else if btn == 3 {
-                s_upd.input(ControlCenterMsg::CheckUpdates);
+                header::sync_header(&header_widgets, &state);
+                tiles::sync_tiles(&tiles_widgets, &state);
+                sliders::sync_sliders(&sliders_widgets, &state);
+                power_cooling::sync_power_cooling(&power_widgets, &state);
             }
         });
-        widgets.upd_btn.add_controller(click_gesture);
-
-        // Settings button RMB gesture for quick theme toggle
-        let s_app = sender.clone();
-        let app_gesture = gtk4::GestureClick::new();
-        app_gesture.set_button(3);
-        app_gesture.connect_pressed(move |_, _, _, _| {
-            s_app.input(ControlCenterMsg::ToggleTheme);
-        });
-        widgets.settings_btn.add_controller(app_gesture);
-
-        // Fan telemetry 1-second timer while root widget is mapped
-        if has_fan_telem {
-            let root_ref = root.clone();
-            let s_fan = sender.clone();
-            glib::timeout_add_local(Duration::from_millis(1000), move || {
-                if !root_ref.is_mapped()
-                    || s_fan.input_sender().send(ControlCenterMsg::RefreshFanTelemetry).is_err()
-                {
-                    return glib::ControlFlow::Break;
-                }
-                glib::ControlFlow::Continue
-            });
-        }
-
-        ComponentParts { model, widgets }
     }
 
-    fn post_view() {
-        if (vol_sc.value() as u32) != self.volume {
-            vol_sc.set_value(self.volume as f64);
+    // Clean up timer, DDC sender, and channel on widget destroy
+    root.connect_destroy(move |_| {
+        if let Some(id) = timer_id.borrow_mut().take() {
+            id.remove();
         }
-        if self.has_external_monitor {
-            let cur = ext_sc.value() as u32;
-            if cur != self.ddc_brightness {
-                ext_sc.set_value(self.ddc_brightness as f64);
-            }
-        }
-    }
-
-    fn update(&mut self, msg: Self::Input, sender: ComponentSender<Self>) {
-        if let ControlCenterMsg::CliStateLoaded {
-            has_ppd,
-            current_profile,
-            initial_wifi,
-            is_wifi,
-            wifi_sub,
-            has_bluetooth,
-            initial_bt,
-            is_bt,
-            initial_dnd,
-            is_dnd,
-            initial_mic_muted,
-            is_mic_muted,
-            initial_idle_active,
-            is_idle_active,
-            initial_volume,
-            initial_volume_muted,
-            volume,
-            volume_muted,
-        } = msg
-        {
-            self.has_ppd = has_ppd;
-            self.current_profile = current_profile;
-            self.has_bluetooth = has_bluetooth;
-            if self.is_wifi == initial_wifi {
-                self.is_wifi = is_wifi;
-                self.wifi_sub = wifi_sub;
-            }
-            if self.is_bt == initial_bt {
-                self.is_bt = is_bt;
-            }
-            if self.is_dnd == initial_dnd {
-                self.is_dnd = is_dnd;
-            }
-            if self.is_mic_muted == initial_mic_muted {
-                self.is_mic_muted = is_mic_muted;
-            }
-            if self.is_idle_active == initial_idle_active {
-                self.is_idle_active = is_idle_active;
-            }
-            if self.volume == initial_volume {
-                self.volume = volume;
-            }
-            if self.volume_muted == initial_volume_muted {
-                self.volume_muted = volume_muted;
-            }
-            return;
-        }
-        if let ControlCenterMsg::WifiToggled(actual_wifi, sub) = msg {
-            self.is_wifi = actual_wifi;
-            self.wifi_sub = sub.clone();
-            let mut g = LAST_CLI_STATE.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(ref mut snap) = *g {
-                snap.is_wifi = actual_wifi;
-                snap.wifi_sub = sub;
-            }
-            return;
-        }
-        if let ControlCenterMsg::NightLightStateUpdated(cfg) = msg {
-            self.night_light_enabled = cfg.enabled;
-            self.night_light_temp = cfg.temperature;
-            self.night_light_schedule = cfg.schedule_enabled;
-            self.night_light_schedule_str = format!(
-                "{:02}:{:02}–{:02}:{:02}",
-                cfg.start_hour, cfg.start_minute, cfg.end_hour, cfg.end_minute
-            );
-            return;
-        }
-        if header::handle_header_msg(self, &msg, &sender) {
-            return;
-        }
-        if tiles::handle_tiles_msg(self, &msg, &sender) {
-            return;
-        }
-        if sliders::handle_sliders_msg(self, &msg) {
-            return;
-        }
-        power_cooling::handle_power_cooling_msg(self, &msg);
-    }
-}
-
-impl Drop for ControlCenterModel {
-    fn drop(&mut self) {
-        let instance_gen = self.instance_gen;
         DDC_SENDER.with(|s| {
             let should_clear = s.borrow().as_ref().is_some_and(|(g, _)| *g == instance_gen);
             if should_clear {
                 *s.borrow_mut() = None;
             }
         });
-    }
-}
+        tx.close();
+    });
 
-fn compute_control_center_height(
-    has_backlight: bool,
-    has_external_monitor: bool,
-    has_ppd: bool,
-    has_fan_telem: bool,
-    has_ec: bool,
-    has_bat_thresh: bool,
-) -> i32 {
-    let mut h = 304;
-    if has_backlight {
-        h += 34;
-    }
-    if has_external_monitor {
-        h += 34;
-    }
-    if has_ppd || has_fan_telem || has_bat_thresh {
-        h += 24;
-    }
-    if has_ppd {
-        h += 42;
-    }
-    if has_fan_telem {
-        h += 26;
-    }
-    if has_ec || has_bat_thresh {
-        h += 38;
-    }
-    h
-}
-
-pub fn build_control_center<FNav, FClose>(
-    nav_cb: FNav,
-    close_cb: FClose,
-) -> (gtk4::Box, i32, i32, Box<dyn std::any::Any>)
-where
-    FNav: Fn(&str) + 'static + Clone,
-    FClose: Fn() + 'static + Clone,
-{
-    let has_ppd = {
-        let g = LAST_CLI_STATE.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(ref snap) = *g {
-            snap.has_ppd
-        } else {
-            std::path::Path::new("/usr/bin/powerprofilesctl").is_file()
-        }
-    };
-    let req_h = compute_control_center_height(
-        hw::has_backlight(),
-        hw::has_external_monitor(),
-        has_ppd,
-        hw::has_fan_telemetry(),
-        hw::has_msi_ec(),
-        hw::has_battery_threshold(),
-    );
-
-    let init = ControlCenterInit {
-        nav_cb: std::boxed::Box::new(nav_cb),
-        close_cb: std::boxed::Box::new(close_cb),
-    };
-
-    let controller = ControlCenterModel::builder().launch(init).detach();
-    let root = controller.widget().clone();
-    (root, 384, req_h, Box::new(controller))
+    (root, 384, req_h, Box::new(()))
 }
 
 #[cfg(test)]
 mod tests {
+    use inerium_tools::desktop::control_center::ControlCenterConfig;
+
     use super::compute_control_center_height;
 
     #[test]
     fn height_bare_desktop() {
+        let cfg = ControlCenterConfig::default();
         assert_eq!(
-            compute_control_center_height(false, false, false, false, false, false),
+            compute_control_center_height(&cfg, false, false, false, false, false, false, false),
             304
         );
     }
 
     #[test]
     fn height_standard_laptop() {
+        let cfg = ControlCenterConfig::default();
         assert_eq!(
-            compute_control_center_height(true, false, true, false, false, false),
-            304 + 34 + 24 + 42
+            compute_control_center_height(&cfg, true, true, false, true, false, false, false),
+            404
         );
     }
 
     #[test]
     fn height_full_msi_laptop() {
+        let cfg = ControlCenterConfig::default();
         assert_eq!(
-            compute_control_center_height(true, true, true, true, true, true),
-            304 + 34 + 34 + 24 + 42 + 26 + 38
+            compute_control_center_height(&cfg, true, true, true, true, true, true, true),
+            502
+        );
+    }
+
+    #[test]
+    fn height_hide_one_tile_row() {
+        let cfg_no_row1 = ControlCenterConfig {
+            show_wifi: false,
+            show_bluetooth: false,
+            ..ControlCenterConfig::default()
+        };
+        assert_eq!(
+            compute_control_center_height(
+                &cfg_no_row1,
+                true,
+                false,
+                false,
+                false,
+                false,
+                false,
+                false
+            ),
+            304 - 62
+        );
+
+        let cfg_no_row2 = ControlCenterConfig {
+            show_dnd: false,
+            show_mic: false,
+            ..ControlCenterConfig::default()
+        };
+        assert_eq!(
+            compute_control_center_height(
+                &cfg_no_row2,
+                true,
+                false,
+                false,
+                false,
+                false,
+                false,
+                false
+            ),
+            304 - 62
+        );
+    }
+
+    #[test]
+    fn height_hide_wifi_with_and_without_bt() {
+        let cfg = ControlCenterConfig {
+            show_wifi: false,
+            ..ControlCenterConfig::default()
+        };
+        // BT present -> row1 stays visible
+        assert_eq!(
+            compute_control_center_height(&cfg, true, false, false, false, false, false, false),
+            304
+        );
+        // BT absent -> row1 collapses
+        assert_eq!(
+            compute_control_center_height(&cfg, false, false, false, false, false, false, false),
+            304 - 62
+        );
+    }
+
+    #[test]
+    fn height_hide_all_sliders() {
+        let cfg = ControlCenterConfig {
+            show_volume: false,
+            show_brightness: false,
+            show_ddc: false,
+            show_night_light: false,
+            ..ControlCenterConfig::default()
+        };
+        // bare desktop (304) minus sliders card (16 + 34*2 = 84)
+        assert_eq!(
+            compute_control_center_height(&cfg, false, true, true, false, false, false, false),
+            220
+        );
+    }
+
+    #[test]
+    fn height_hide_partial_sliders() {
+        let cfg = ControlCenterConfig {
+            show_volume: false,
+            ..ControlCenterConfig::default()
+        };
+        // bare desktop with 1 visible slider (night light): 96 + 62 + 62 + (16 + 34) = 270
+        assert_eq!(
+            compute_control_center_height(&cfg, false, false, false, false, false, false, false),
+            270
+        );
+    }
+
+    #[test]
+    fn height_power_header_visible_when_only_ec() {
+        let cfg = ControlCenterConfig::default();
+        // bare desktop (304) + power header (24) + chips row (38)
+        assert_eq!(
+            compute_control_center_height(&cfg, false, false, false, false, false, true, false),
+            304 + 24 + 38
+        );
+    }
+
+    #[test]
+    fn height_all_body_disabled() {
+        let cfg = ControlCenterConfig {
+            show_wifi: false,
+            show_bluetooth: false,
+            show_dnd: false,
+            show_mic: false,
+            show_volume: false,
+            show_brightness: false,
+            show_ddc: false,
+            show_night_light: false,
+            show_power_profiles: false,
+            show_fan_telemetry: false,
+            show_cooler_boost: false,
+            show_battery_limit: false,
+            ..ControlCenterConfig::default()
+        };
+        assert_eq!(
+            compute_control_center_height(&cfg, true, true, true, true, true, true, true),
+            96
         );
     }
 }
