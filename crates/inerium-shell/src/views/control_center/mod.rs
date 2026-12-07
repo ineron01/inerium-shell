@@ -283,16 +283,16 @@ fn compute_control_center_height(
     has_ec: bool,
     has_bat_thresh: bool,
 ) -> i32 {
-    let mut h = 96;
+    let mut h = 98;
 
     let row1_vis = cfg.show_wifi || (cfg.show_bluetooth && has_bluetooth);
     if row1_vis {
-        h += 62;
+        h += 64;
     }
 
     let row2_vis = cfg.show_dnd || cfg.show_mic;
     if row2_vis {
-        h += 62;
+        h += 64;
     }
 
     let slider_count = [
@@ -305,7 +305,7 @@ fn compute_control_center_height(
     .filter(|&v| v)
     .count() as i32;
     if slider_count > 0 {
-        h += 16 + 34 * slider_count;
+        h += 24 + 38 * slider_count;
     }
 
     let ppd_vis = cfg.show_power_profiles && has_ppd;
@@ -313,16 +313,16 @@ fn compute_control_center_height(
     let chips_vis = (cfg.show_cooler_boost && has_ec) || (cfg.show_battery_limit && has_bat_thresh);
 
     if ppd_vis || fan_vis || chips_vis {
-        h += 24;
+        h += 30;
     }
     if ppd_vis {
-        h += 42;
+        h += 46;
     }
     if fan_vis {
-        h += 26;
+        h += 28;
     }
     if chips_vis {
-        h += 38;
+        h += 40;
     }
 
     h
@@ -695,7 +695,7 @@ mod tests {
         let cfg = ControlCenterConfig::default();
         assert_eq!(
             compute_control_center_height(&cfg, false, false, false, false, false, false, false),
-            304
+            326
         );
     }
 
@@ -704,7 +704,7 @@ mod tests {
         let cfg = ControlCenterConfig::default();
         assert_eq!(
             compute_control_center_height(&cfg, true, true, false, true, false, false, false),
-            404
+            440
         );
     }
 
@@ -713,7 +713,7 @@ mod tests {
         let cfg = ControlCenterConfig::default();
         assert_eq!(
             compute_control_center_height(&cfg, true, true, true, true, true, true, true),
-            502
+            546
         );
     }
 
@@ -735,7 +735,7 @@ mod tests {
                 false,
                 false
             ),
-            304 - 62
+            326 - 64
         );
 
         let cfg_no_row2 = ControlCenterConfig {
@@ -754,7 +754,7 @@ mod tests {
                 false,
                 false
             ),
-            304 - 62
+            326 - 64
         );
     }
 
@@ -767,12 +767,12 @@ mod tests {
         // BT present -> row1 stays visible
         assert_eq!(
             compute_control_center_height(&cfg, true, false, false, false, false, false, false),
-            304
+            326
         );
         // BT absent -> row1 collapses
         assert_eq!(
             compute_control_center_height(&cfg, false, false, false, false, false, false, false),
-            304 - 62
+            326 - 64
         );
     }
 
@@ -785,10 +785,10 @@ mod tests {
             show_night_light: false,
             ..ControlCenterConfig::default()
         };
-        // bare desktop (304) minus sliders card (16 + 34*2 = 84)
+        // bare desktop (326) minus sliders card (24 + 38*2 = 100)
         assert_eq!(
             compute_control_center_height(&cfg, false, true, true, false, false, false, false),
-            220
+            226
         );
     }
 
@@ -798,20 +798,20 @@ mod tests {
             show_volume: false,
             ..ControlCenterConfig::default()
         };
-        // bare desktop with 1 visible slider (night light): 96 + 62 + 62 + (16 + 34) = 270
+        // bare desktop with 1 visible slider (night light): 98 + 64 + 64 + (24 + 38) = 288
         assert_eq!(
             compute_control_center_height(&cfg, false, false, false, false, false, false, false),
-            270
+            288
         );
     }
 
     #[test]
     fn height_power_header_visible_when_only_ec() {
         let cfg = ControlCenterConfig::default();
-        // bare desktop (304) + power header (24) + chips row (38)
+        // bare desktop (326) + power header (30) + chips row (40)
         assert_eq!(
             compute_control_center_height(&cfg, false, false, false, false, false, true, false),
-            304 + 24 + 38
+            326 + 30 + 40
         );
     }
 
@@ -834,7 +834,7 @@ mod tests {
         };
         assert_eq!(
             compute_control_center_height(&cfg, true, true, true, true, true, true, true),
-            96
+            98
         );
     }
 }
