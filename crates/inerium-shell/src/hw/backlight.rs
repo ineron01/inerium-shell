@@ -139,7 +139,9 @@ fn perform_ddc_refresh() {
         if let Some(v) = parse_ddc_getvcp_brief(&s) {
             *DDC_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = v;
             glib::MainContext::default().invoke(move || {
-                crate::views::control_center::on_ddc_updated(v);
+                crate::notify_control_center(
+                    crate::views::control_center::ControlCenterMsg::DdcUpdated(v),
+                );
             });
         }
     }

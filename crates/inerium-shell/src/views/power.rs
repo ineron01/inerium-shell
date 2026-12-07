@@ -115,7 +115,7 @@ fn build_power_card<FClose: Fn() + 'static>(
     btn
 }
 
-pub fn build_power_menu<FClose>(close_cb: FClose) -> (gtk4::Box, i32, i32, Box<dyn std::any::Any>)
+pub fn build_power_menu<FClose>(close_cb: FClose) -> (gtk4::Box, i32, i32)
 where
     FClose: Fn() + 'static + Clone,
 {
@@ -251,5 +251,5 @@ where
     });
     root.add_controller(click_gesture);
 
-    (root, 840, 320, Box::new(()))
+    (root, 840, 320)
 }

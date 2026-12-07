@@ -1032,7 +1032,7 @@ fn update_auth_state_on_failure(
 pub fn build_network_view<FNav, FClose>(
     nav_cb: FNav,
     close_cb: FClose,
-) -> (gtk4::Box, i32, i32, Box<dyn std::any::Any>)
+) -> (gtk4::Box, i32, i32)
 where
     FNav: Fn(&str) + 'static + Clone,
     FClose: Fn() + 'static + Clone,
@@ -1277,7 +1277,7 @@ where
         });
     }
 
-    (root, 390, 420, Box::new(()))
+    (root, 390, 420)
 }
 
 #[cfg(test)]

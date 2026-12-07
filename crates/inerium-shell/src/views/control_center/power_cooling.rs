@@ -266,7 +266,7 @@ pub fn handle_power_cooling_msg(state: &mut ControlCenterState, msg: &ControlCen
             true
         }
         ControlCenterMsg::RefreshFanTelemetry => {
-            if state.has_ec && state.cfg.show_cooler_boost {
+            if state.has_ec && (state.cfg.show_cooler_boost || state.cfg.show_fan_telemetry) {
                 state.cooler_boost = hw::get_cooler_boost();
             }
             if state.has_fan_telem && state.cfg.show_fan_telemetry {

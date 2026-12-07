@@ -1077,7 +1077,6 @@ dependencies = [
  "inerium-i18n",
  "inerium-theme",
  "inerium-tools",
- "relm4",
  "serde",
  "serde_json",
 ]

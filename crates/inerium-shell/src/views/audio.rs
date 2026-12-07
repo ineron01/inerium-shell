@@ -439,7 +439,7 @@ fn build_widgets(
 pub fn build_audio_view<FNav, FClose>(
     nav_cb: FNav,
     close_cb: FClose,
-) -> (gtk4::Box, i32, i32, Box<dyn std::any::Any>)
+) -> (gtk4::Box, i32, i32)
 where
     FNav: Fn(&str) + 'static + Clone,
     FClose: Fn() + 'static + Clone,
@@ -690,5 +690,5 @@ where
         tx.close();
     });
 
-    (root, 380, 420, Box::new(()))
+    (root, 380, 420)
 }

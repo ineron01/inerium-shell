@@ -18,6 +18,5 @@ gio = { workspace = true }
 glib = { workspace = true }
 async-channel = { workspace = true }
 gtk4-layer-shell = "0.8"
-relm4 = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

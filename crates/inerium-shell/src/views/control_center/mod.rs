@@ -19,7 +19,7 @@ pub use tiles::get_wifi_sub;
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -29,11 +29,6 @@ use inerium_i18n::tr;
 use inerium_tools::desktop::control_center::{ControlCenterConfig, load_control_center_config};
 
 use crate::hw;
-
-thread_local! {
-    static DDC_SENDER: RefCell<Option<(u64, async_channel::Sender<ControlCenterMsg>)>> = const { RefCell::new(None) };
-}
-static DDC_GEN: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Default)]
 struct CliStateSnapshot {
@@ -162,22 +157,6 @@ pub(super) fn update_cached_profile(profile: &str) {
     }
 }
 
-pub fn on_night_light_updated(cfg: hw::night_light::NightLightConfig) {
-    DDC_SENDER.with(|s| {
-        if let Some((_, ref sender)) = *s.borrow() {
-            let _ = sender.try_send(ControlCenterMsg::NightLightStateUpdated(cfg));
-        }
-    });
-}
-
-pub fn on_ddc_updated(val: u32) {
-    DDC_SENDER.with(|s| {
-        if let Some((_, ref sender)) = *s.borrow() {
-            let _ = sender.try_send(ControlCenterMsg::DdcUpdated(val));
-        }
-    });
-}
-
 pub struct ControlCenterState {
     pub cfg: ControlCenterConfig,
     pub hostname: String,
@@ -227,19 +206,6 @@ pub struct ControlCenterState {
     pub syncing_ui: Rc<Cell<bool>>,
     pub nav_cb: Box<dyn Fn(&str) + 'static>,
     pub close_cb: Box<dyn Fn() + 'static>,
-    pub instance_gen: u64,
-}
-
-impl Drop for ControlCenterState {
-    fn drop(&mut self) {
-        let instance_gen = self.instance_gen;
-        DDC_SENDER.with(|s| {
-            let should_clear = s.borrow().as_ref().is_some_and(|(g, _)| *g == instance_gen);
-            if should_clear {
-                *s.borrow_mut() = None;
-            }
-        });
-    }
 }
 
 #[derive(Debug)]
@@ -365,7 +331,7 @@ fn compute_control_center_height(
 pub fn build_control_center<FNav, FClose>(
     nav_cb: FNav,
     close_cb: FClose,
-) -> (gtk4::Box, i32, i32, Box<dyn std::any::Any>)
+) -> (gtk4::Box, i32, i32, async_channel::Sender<ControlCenterMsg>)
 where
     FNav: Fn(&str) + 'static + Clone,
     FClose: Fn() + 'static + Clone,
@@ -473,7 +439,6 @@ where
     );
 
     let nl_cfg = hw::night_light::load_config();
-    let instance_gen = DDC_GEN.fetch_add(1, Ordering::SeqCst) + 1;
     let (tx, rx) = async_channel::unbounded::<ControlCenterMsg>();
 
     let mut state = ControlCenterState {
@@ -524,7 +489,6 @@ where
         syncing_ui: Rc::new(Cell::new(false)),
         nav_cb: Box::new(nav_cb),
         close_cb: Box::new(close_cb),
-        instance_gen,
     };
 
     // Build UI hierarchy
@@ -558,11 +522,6 @@ where
 
     scrolled.set_child(Some(&body_box));
     root.append(&scrolled);
-
-    // Register DDC sender with generation in thread-local for hw/backlight.rs:on_ddc_updated
-    DDC_SENDER.with(|s| {
-        *s.borrow_mut() = Some((instance_gen, tx.clone()));
-    });
 
     // Trigger asynchronous DDC hardware refresh if external monitor exists and DDC slider is enabled
     if state.cfg.show_ddc && state.has_external_monitor {
@@ -713,21 +672,16 @@ where
         });
     }
 
-    // Clean up timer, DDC sender, and channel on widget destroy
+    // Clean up timer and close channel on widget destroy
+    let tx_ret = tx.clone();
     root.connect_destroy(move |_| {
         if let Some(id) = timer_id.borrow_mut().take() {
             id.remove();
         }
-        DDC_SENDER.with(|s| {
-            let should_clear = s.borrow().as_ref().is_some_and(|(g, _)| *g == instance_gen);
-            if should_clear {
-                *s.borrow_mut() = None;
-            }
-        });
         tx.close();
     });
 
-    (root, 384, req_h, Box::new(()))
+    (root, 384, req_h, tx_ret)
 }
 
 #[cfg(test)]
