@@ -326,9 +326,20 @@ pub fn dispatch_custom(icon: String, message: String) {
     dispatch_command(OsdCommand::Custom { icon, message });
 }
 
+pub fn should_reuse_osd_window(
+    current_has_progress: bool,
+    current_monitor: Option<&str>,
+    payload: &OsdPayload,
+) -> bool {
+    current_has_progress
+        && payload.progress.is_some()
+        && current_monitor == payload.monitor_name.as_deref()
+}
+
 pub struct OsdSlot {
     window: ApplicationWindow,
     monitor_name: Option<String>,
+    has_progress: bool,
     container: gtk4::Box,
     icon_glyph: Label,
     icon_image: Image,
@@ -421,6 +432,7 @@ impl OsdSlot {
         let slot = Self {
             window: win,
             monitor_name: payload.monitor_name.clone(),
+            has_progress: payload.progress.is_some(),
             container,
             icon_glyph,
             icon_image,
@@ -462,10 +474,12 @@ impl OsdSlot {
 
         match payload.progress {
             Some(frac) => {
+                self.container.add_css_class("osd-bar");
                 self.progress.set_fraction(frac.clamp(0.0, 1.0));
                 self.progress.set_visible(true);
             }
             None => {
+                self.container.remove_css_class("osd-bar");
                 self.progress.set_visible(false);
             }
         }
@@ -493,8 +507,8 @@ impl OsdSlot {
         }
     }
 
-    pub fn matches_monitor(&self, monitor_name: &Option<String>) -> bool {
-        &self.monitor_name == monitor_name
+    pub fn can_update_in_place(&self, payload: &OsdPayload) -> bool {
+        should_reuse_osd_window(self.has_progress, self.monitor_name.as_deref(), payload)
     }
 
     pub fn into_window(self) -> ApplicationWindow {
@@ -505,6 +519,29 @@ impl OsdSlot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_should_reuse_osd_window() {
+        let mut bar_payload = OsdPayload {
+            icon: OsdIcon::Glyph("󰕾".to_string()),
+            label: None,
+            progress: Some(0.5),
+            value_text: Some("50%".to_string()),
+            overdrive: false,
+            muted: false,
+            monitor_name: Some("DP-1".to_string()),
+            monitor_height: 1080,
+        };
+        assert!(should_reuse_osd_window(true, Some("DP-1"), &bar_payload));
+        assert!(!should_reuse_osd_window(true, Some("HDMI-1"), &bar_payload));
+        assert!(!should_reuse_osd_window(false, Some("DP-1"), &bar_payload));
+
+        bar_payload.progress = None;
+        bar_payload.value_text = None;
+        bar_payload.label = Some("Muted".to_string());
+        assert!(!should_reuse_osd_window(true, Some("DP-1"), &bar_payload));
+        assert!(!should_reuse_osd_window(false, Some("DP-1"), &bar_payload));
+    }
 
     #[test]
     fn test_coalesce_volume_series_and_mixed_directions() {

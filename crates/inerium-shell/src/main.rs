@@ -385,7 +385,7 @@ fn show_or_update_osd(payload: views::osd::OsdPayload) {
         let current_gen = st.osd_gen;
 
         if let Some(ref slot) = st.osd
-            && slot.matches_monitor(&payload.monitor_name)
+            && slot.can_update_in_place(&payload)
         {
             slot.update(&payload);
             return (current_gen, None);

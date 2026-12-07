@@ -937,9 +937,13 @@ window.osd-window decoration {
     background-color: @cc_bg;
     border: 1px solid @cc_line;
     border-radius: 16px;
-    padding: 12px 18px;
-    min-width: 240px;
+    padding: 10px 16px;
     font-family: "Inter", "JetBrainsMono Nerd Font", sans-serif, monospace;
+}
+
+.osd-container.osd-bar {
+    min-width: 240px;
+    padding: 12px 18px;
 }
 
 .osd-icon {
