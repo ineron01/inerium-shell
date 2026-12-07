@@ -160,6 +160,10 @@ window.bar-window decoration {
     transition: background-color 200ms ease, border-color 200ms ease, color 200ms ease;
 }
 
+.workspaces-island {
+    padding: 0 3px;
+}
+
 .ws-btn {
     min-width: 22px;
     min-height: 0;

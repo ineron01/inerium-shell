@@ -74,6 +74,17 @@ pub fn compute_monitor_diff(
     diff
 }
 
+/// Context passed to modules when a bar window is created for a monitor.
+#[derive(Clone)]
+#[allow(dead_code)]
+pub struct BarWindowContext {
+    pub connector: String,
+    pub window: ApplicationWindow,
+    pub left_box: GtkBox,
+    pub center_box: GtkBox,
+    pub right_box: GtkBox,
+}
+
 #[allow(dead_code)]
 struct BarWindowSlot {
     spec: MonitorSpec,
@@ -83,12 +94,15 @@ struct BarWindowSlot {
     right_box: GtkBox,
 }
 
+type WindowCreatedCallback = Rc<dyn Fn(&BarWindowContext)>;
+
 struct ManagerInner {
     app: Application,
     display: gdk4::Display,
     windows: HashMap<String, BarWindowSlot>,
     subscribed_monitors: Vec<glib::WeakRef<gdk4::Monitor>>,
     sync_source: Option<glib::SourceId>,
+    on_window_created: WindowCreatedCallback,
 }
 
 /// Manages per-monitor GTK4 Layer-Shell bar windows and hotplug/geometry updates.
@@ -118,7 +132,10 @@ impl Drop for MonitorManager {
 impl MonitorManager {
     /// Initializes the manager for the default GDK display, attaches monitor listeners,
     /// and creates initial bar windows.
-    pub fn new(app: Application) -> Option<Self> {
+    pub fn new(
+        app: Application,
+        on_window_created: impl Fn(&BarWindowContext) + 'static,
+    ) -> Option<Self> {
         let display = gdk4::Display::default()?;
         let inner = Rc::new(RefCell::new(ManagerInner {
             app,
@@ -126,6 +143,7 @@ impl MonitorManager {
             windows: HashMap::new(),
             subscribed_monitors: Vec::new(),
             sync_source: None,
+            on_window_created: Rc::new(on_window_created),
         }));
 
         let monitors = display.monitors();
@@ -213,7 +231,7 @@ fn ensure_monitor_signals(inner: &Rc<RefCell<ManagerInner>>, st: &mut ManagerInn
 
 fn sync_monitors(inner: &Rc<RefCell<ManagerInner>>) {
     // Phase 1: snapshot monitors, compute diff, and extract windows to close while holding borrow.
-    let (app, to_create, windows_to_close, gdk_monitors) = {
+    let (app, on_window_created, to_create, windows_to_close, gdk_monitors) = {
         let mut st = inner.borrow_mut();
         let model = st.display.monitors();
         let count = model.n_items();
@@ -258,7 +276,13 @@ fn sync_monitors(inner: &Rc<RefCell<ManagerInner>>) {
         let mut to_create = diff.to_add;
         to_create.extend(diff.to_recreate);
 
-        (st.app.clone(), to_create, windows_to_close, gdk_monitors)
+        (
+            st.app.clone(),
+            Rc::clone(&st.on_window_created),
+            to_create,
+            windows_to_close,
+            gdk_monitors,
+        )
     };
 
     // Phase 2: close removed/recreated windows outside RefCell borrow to prevent reentrancy.
@@ -274,7 +298,7 @@ fn sync_monitors(inner: &Rc<RefCell<ManagerInner>>) {
     let mut created: Vec<(String, BarWindowSlot)> = Vec::with_capacity(to_create.len());
     for spec in to_create {
         if let Some(gdk_mon) = gdk_monitors.get(&spec.connector) {
-            let slot = create_bar_window(&app, gdk_mon, spec.clone());
+            let slot = create_bar_window(&app, gdk_mon, spec.clone(), &on_window_created);
             created.push((spec.connector, slot));
         }
     }
@@ -300,6 +324,7 @@ fn create_bar_window(
     app: &Application,
     gdk_monitor: &gdk4::Monitor,
     spec: MonitorSpec,
+    on_window_created: &WindowCreatedCallback,
 ) -> BarWindowSlot {
     let window = ApplicationWindow::builder()
         .application(app)
@@ -348,6 +373,16 @@ fn create_bar_window(
     root.set_end_widget(Some(&right_box));
 
     window.set_child(Some(&root));
+
+    let ctx = BarWindowContext {
+        connector: spec.connector.clone(),
+        window: window.clone(),
+        left_box: left_box.clone(),
+        center_box: center_box.clone(),
+        right_box: right_box.clone(),
+    };
+    on_window_created(&ctx);
+
     window.present();
 
     BarWindowSlot {
