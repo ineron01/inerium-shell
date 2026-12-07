@@ -522,11 +522,18 @@ pub fn build_tuning_card(status_cb: &StatusCallback, lang: Lang) -> Box {
         inactive_op_val: inactive_op_val.downgrade(),
     };
 
-    // Destroy cleanup for debounce timer
+    // Destroy cleanup for debounce timer: flush any pending geometry save asynchronously.
     let timer_destroy = Rc::clone(&save_timer);
+    let state_destroy = Rc::clone(&state);
     card.connect_destroy(move |_| {
         if let Some(id) = timer_destroy.borrow_mut().take() {
             id.remove();
+            let cfg = state_destroy.borrow().clone();
+            let hold = gio::Application::default().map(|a| a.hold());
+            glib::MainContext::default().spawn_local(async move {
+                let _hold = hold;
+                let _ = gio::spawn_blocking(move || save_appearance_and_lua(&cfg)).await;
+            });
         }
     });
 
