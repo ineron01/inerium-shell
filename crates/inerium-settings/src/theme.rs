@@ -157,9 +157,9 @@ window.setup-window {
     min-width: 38px;
     min-height: 38px;
     border-radius: 11px;
-    background-color: @cc_green_bg;
-    border: 1px solid @cc_green_border;
-    color: @cc_green;
+    background-color: @cc_primary_bg;
+    border: 1px solid @cc_primary_border;
+    color: @cc_primary;
     font-size: 18px;
 }
 
@@ -204,8 +204,8 @@ window.setup-window {
 
 .sidebar-btn.active {
     background-image: none;
-    background-color: @cc_green_bg;
-    border-color: @cc_green_border;
+    background-color: @cc_primary_bg;
+    border-color: @cc_primary_border;
     color: @cc_fg_bright;
 }
 
@@ -264,9 +264,9 @@ window.setup-window {
     min-height: 34px;
     padding: 6px 14px;
     border-radius: 10px;
-    border: 1px solid @cc_green_border;
+    border: 1px solid @cc_primary_border;
     background-image: none;
-    background-color: @cc_green;
+    background-color: @cc_primary;
     box-shadow: none;
     color: @cc_fg_on_accent;
     font-size: 12px;
@@ -370,7 +370,7 @@ window.setup-window {
 }
 .seg-btn.active {
     background-image: none;
-    background-color: @cc_green_bg;
+    background-color: @cc_primary_bg;
     color: @cc_fg_bright;
 }
 
@@ -387,7 +387,7 @@ entry.setup-entry {
     font-size: 12px;
 }
 entry.setup-entry:focus-within {
-    border-color: @cc_green;
+    border-color: @cc_primary;
 }
 
 dropdown.setup-dropdown > button {
@@ -423,8 +423,8 @@ switch.setup-switch {
 }
 switch.setup-switch:checked {
     background-image: none;
-    background-color: @cc_green_bg;
-    border-color: @cc_green_border;
+    background-color: @cc_primary_bg;
+    border-color: @cc_primary_border;
 }
 switch.setup-switch slider {
     background-image: none;
@@ -446,12 +446,12 @@ switch.setup-switch slider {
 .wall-card:hover {
     background-image: none;
     background-color: @cc_surface_hover;
-    border-color: @cc_green_border;
+    border-color: @cc_primary_border;
 }
 .wall-card.active {
     background-image: none;
-    border: 2px solid @cc_green;
-    background-color: @cc_green_bg;
+    border: 2px solid @cc_primary;
+    background-color: @cc_primary_bg;
 }
 .wall-thumb {
     border-radius: 8px;
@@ -502,7 +502,7 @@ switch.setup-switch slider {
 .bg-preset-chip:hover {
     background-image: none;
     background-color: @cc_surface_hover;
-    border-color: @cc_green_border;
+    border-color: @cc_primary_border;
     color: @cc_fg_bright;
 }
 .nl-temp-badge {
@@ -525,8 +525,8 @@ switch.setup-switch slider {
     padding: 6px 10px;
 }
 .mon-box.focused {
-    background-color: @cc_green_bg;
-    border-color: @cc_green_border;
+    background-color: @cc_primary_bg;
+    border-color: @cc_primary_border;
 }
 
 /* Status Pills */
@@ -555,9 +555,29 @@ switch.setup-switch slider {
 /* VTE Terminal Drawer */
 .vte-frame {
     background-color: @cc_bg;
-    border: 1px solid @cc_green_border;
+    border: 1px solid @cc_primary_border;
     border-radius: 12px;
     padding: 10px;
+}
+
+/* Sliders */
+scale trough {
+    min-height: 6px;
+    border-radius: 99px;
+    background-color: @cc_slider_trough;
+}
+scale highlight {
+    border-radius: 99px;
+    background-color: @cc_slider_fill;
+}
+scale slider {
+    min-width: 14px;
+    min-height: 14px;
+    margin: -5px;
+    border-radius: 99px;
+    background-color: @cc_slider_thumb;
+    border: none;
+    box-shadow: none;
 }
 
 .check-output {

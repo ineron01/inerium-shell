@@ -10,7 +10,7 @@ use std::process::Command;
 
 use inerium_i18n::tr;
 
-pub const CURRENT_STATE_VERSION: u32 = 2;
+pub const CURRENT_STATE_VERSION: u32 = 3;
 
 pub struct InitOptions {
     pub dry_run: bool,

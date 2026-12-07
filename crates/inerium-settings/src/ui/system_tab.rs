@@ -4,7 +4,8 @@ use std::rc::Rc;
 
 use gtk4::prelude::*;
 use gtk4::{
-    Align, Box, Button, Label, Orientation, PolicyType, ScrolledWindow, gio, glib,
+    Align, Box, Button, DropDown, Label, Orientation, PolicyType, ScrolledWindow, StringList, gio,
+    glib,
 };
 use inerium_tools::desktop::{build_terminal_args, resolve_terminal};
 use inerium_tools::tools::init::{CURRENT_STATE_VERSION, read_state_version, state_dir};
@@ -13,7 +14,12 @@ use inerium_tools::tools::updates::{
 };
 
 use crate::i18n::{Lang, tr};
-use crate::model::{FirstLoginStep, SetupPaths, apply_system_language};
+use crate::model::{
+    BrowserEntry, EDITOR_CANDIDATES, FILE_MANAGER_CANDIDATES, FirstLoginStep, SetupPaths,
+    TERMINAL_CANDIDATES, VariablesApps, apply_system_language, detect_installed_options,
+    discover_browsers, get_default_browser, parse_variables_lua, save_variables_apps,
+    set_default_browser,
+};
 use crate::ui::{RebuildWeakCb, StatusCallback};
 
 fn format_updates_summary(cache: Option<&UpdatesCache>, lang: Lang) -> String {
@@ -154,6 +160,10 @@ pub fn build_system_tab(
         });
     }
     root.append(&lang_card);
+
+    // 1.5. Default Applications Card
+    let apps_card = build_default_apps_card(&paths, &status_cb, lang);
+    root.append(&apps_card);
 
     // 2. System Updates Card (only on Arch/CachyOS with pacman + checkupdates)
     if has_arch_update_tools() {
@@ -417,4 +427,300 @@ pub fn build_system_tab(
 
     scroll.set_child(Some(&root));
     scroll
+}
+
+struct AppsCardState {
+    loaded: bool,
+    is_saving: bool,
+    browser_ids: Vec<String>,
+    initial_browser: Option<String>,
+    terminal_cmds: Vec<String>,
+    file_manager_cmds: Vec<String>,
+    editor_cmds: Vec<String>,
+    initial_vars: VariablesApps,
+}
+
+struct LoadedAppsData {
+    browsers: Vec<BrowserEntry>,
+    current_browser: Option<String>,
+    terminals: Vec<(String, String)>,
+    file_managers: Vec<(String, String)>,
+    editors: Vec<(String, String)>,
+    vars_apps: VariablesApps,
+}
+
+fn make_app_dropdown_row(label_text: &str) -> (Box, DropDown) {
+    let row = Box::new(Orientation::Horizontal, 12);
+    let lbl = Label::new(Some(label_text));
+    lbl.add_css_class("card-meta");
+    lbl.set_xalign(0.0);
+    lbl.set_width_chars(18);
+    lbl.set_valign(Align::Center);
+    row.append(&lbl);
+
+    let dd = DropDown::new(Some(StringList::new(&[])), gtk4::Expression::NONE);
+    dd.add_css_class("setup-dropdown");
+    dd.set_hexpand(true);
+    dd.set_sensitive(false);
+    row.append(&dd);
+
+    (row, dd)
+}
+
+fn populate_dropdown(dd: &DropDown, items: &[(String, String)], selected_val: Option<&str>) {
+    let labels: Vec<&str> = items.iter().map(|(_, label)| label.as_str()).collect();
+    let model = StringList::new(&labels);
+    dd.set_model(Some(&model));
+    let idx = selected_val
+        .and_then(|sel| items.iter().position(|(val, _)| val == sel))
+        .unwrap_or(0);
+    dd.set_selected(idx as u32);
+    dd.set_sensitive(!items.is_empty());
+}
+
+fn build_default_apps_card(
+    paths: &SetupPaths,
+    status_cb: &StatusCallback,
+    lang: Lang,
+) -> Box {
+    let card = Box::new(Orientation::Vertical, 10);
+    card.add_css_class("setup-card");
+
+    let title = Label::new(Some(tr(
+        lang,
+        "Default Applications",
+        "Приложения по умолчанию",
+    )));
+    title.add_css_class("card-title");
+    title.set_xalign(0.0);
+    card.append(&title);
+
+    let sub = Label::new(Some(tr(
+        lang,
+        "Web browser is managed via xdg-settings; terminal, file manager, and editor are stored in ~/.config/hypr/config/variables.lua",
+        "Браузер настраивается через xdg-settings, остальные — в ~/.config/hypr/config/variables.lua",
+    )));
+    sub.add_css_class("card-muted");
+    sub.set_xalign(0.0);
+    sub.set_wrap(true);
+    card.append(&sub);
+
+    let (browser_row, browser_dd) =
+        make_app_dropdown_row(tr(lang, "Web Browser", "Веб-браузер"));
+    let (term_row, term_dd) = make_app_dropdown_row(tr(lang, "Terminal", "Терминал"));
+    let (fm_row, fm_dd) =
+        make_app_dropdown_row(tr(lang, "File Manager", "Файловый менеджер"));
+    let (editor_row, editor_dd) =
+        make_app_dropdown_row(tr(lang, "Text Editor", "Текстовый редактор"));
+
+    card.append(&browser_row);
+    card.append(&term_row);
+    card.append(&fm_row);
+    card.append(&editor_row);
+
+    let actions = Box::new(Orientation::Horizontal, 8);
+    let apply_btn = Button::with_label(tr(lang, "󰄬 Apply", "󰄬 Применить"));
+    apply_btn.add_css_class("btn-primary");
+    apply_btn.set_sensitive(false);
+    actions.append(&apply_btn);
+    card.append(&actions);
+
+    let state = Rc::new(RefCell::new(AppsCardState {
+        loaded: false,
+        is_saving: false,
+        browser_ids: Vec::new(),
+        initial_browser: None,
+        terminal_cmds: Vec::new(),
+        file_manager_cmds: Vec::new(),
+        editor_cmds: Vec::new(),
+        initial_vars: VariablesApps::default(),
+    }));
+
+    // Async initial discovery
+    {
+        let paths_bg = paths.clone();
+        let state_c = state.clone();
+        let browser_dd_w = browser_dd.downgrade();
+        let term_dd_w = term_dd.downgrade();
+        let fm_dd_w = fm_dd.downgrade();
+        let editor_dd_w = editor_dd.downgrade();
+        let apply_btn_w = apply_btn.downgrade();
+
+        glib::MainContext::default().spawn_local(async move {
+            let res = gio::spawn_blocking(move || {
+                let vars_content =
+                    std::fs::read_to_string(paths_bg.variables_lua_path()).unwrap_or_default();
+                let vars_apps = parse_variables_lua(&vars_content);
+                let mut browsers = discover_browsers(lang);
+                let current_browser = get_default_browser();
+                if let Some(ref cur) = current_browser
+                    && !browsers.iter().any(|b| &b.desktop_id == cur)
+                {
+                    browsers.push(BrowserEntry {
+                        desktop_id: cur.clone(),
+                        name: cur.clone(),
+                    });
+                }
+                let terminals =
+                    detect_installed_options(TERMINAL_CANDIDATES, &vars_apps.terminal);
+                let file_managers =
+                    detect_installed_options(FILE_MANAGER_CANDIDATES, &vars_apps.file_manager);
+                let editors = detect_installed_options(EDITOR_CANDIDATES, &vars_apps.editor);
+                LoadedAppsData {
+                    browsers,
+                    current_browser,
+                    terminals,
+                    file_managers,
+                    editors,
+                    vars_apps,
+                }
+            })
+            .await;
+
+            let Ok(data) = res else {
+                return;
+            };
+            let (
+                Some(b_dd),
+                Some(t_dd),
+                Some(f_dd),
+                Some(e_dd),
+                Some(btn),
+            ) = (
+                browser_dd_w.upgrade(),
+                term_dd_w.upgrade(),
+                fm_dd_w.upgrade(),
+                editor_dd_w.upgrade(),
+                apply_btn_w.upgrade(),
+            )
+            else {
+                return;
+            };
+
+            let browser_items: Vec<(String, String)> = data
+                .browsers
+                .iter()
+                .map(|b| (b.desktop_id.clone(), b.name.clone()))
+                .collect();
+            populate_dropdown(&b_dd, &browser_items, data.current_browser.as_deref());
+            populate_dropdown(&t_dd, &data.terminals, Some(&data.vars_apps.terminal));
+            populate_dropdown(
+                &f_dd,
+                &data.file_managers,
+                Some(&data.vars_apps.file_manager),
+            );
+            populate_dropdown(&e_dd, &data.editors, Some(&data.vars_apps.editor));
+
+            {
+                let mut st = state_c.borrow_mut();
+                st.loaded = true;
+                st.browser_ids = browser_items.into_iter().map(|(id, _)| id).collect();
+                st.initial_browser = data.current_browser;
+                st.terminal_cmds = data.terminals.into_iter().map(|(cmd, _)| cmd).collect();
+                st.file_manager_cmds =
+                    data.file_managers.into_iter().map(|(cmd, _)| cmd).collect();
+                st.editor_cmds = data.editors.into_iter().map(|(cmd, _)| cmd).collect();
+                st.initial_vars = data.vars_apps;
+            }
+            btn.set_sensitive(true);
+        });
+    }
+
+    // Apply handler
+    {
+        let paths_c = paths.clone();
+        let status_cb_c = status_cb.clone();
+        let state_c = state.clone();
+        let browser_dd_c = browser_dd.clone();
+        let term_dd_c = term_dd.clone();
+        let fm_dd_c = fm_dd.clone();
+        let editor_dd_c = editor_dd.clone();
+        let apply_btn_w = apply_btn.downgrade();
+
+        apply_btn.connect_clicked(move |btn| {
+            let (new_browser, new_vars, save_vars) = {
+                let mut st = state_c.borrow_mut();
+                if !st.loaded || st.is_saving {
+                    return;
+                }
+                let selected_browser = st
+                    .browser_ids
+                    .get(browser_dd_c.selected() as usize)
+                    .cloned();
+                let new_browser = selected_browser
+                    .filter(|id| st.initial_browser.as_ref() != Some(id));
+
+                let new_vars = VariablesApps {
+                    terminal: st
+                        .terminal_cmds
+                        .get(term_dd_c.selected() as usize)
+                        .cloned()
+                        .unwrap_or_else(|| st.initial_vars.terminal.clone()),
+                    file_manager: st
+                        .file_manager_cmds
+                        .get(fm_dd_c.selected() as usize)
+                        .cloned()
+                        .unwrap_or_else(|| st.initial_vars.file_manager.clone()),
+                    editor: st
+                        .editor_cmds
+                        .get(editor_dd_c.selected() as usize)
+                        .cloned()
+                        .unwrap_or_else(|| st.initial_vars.editor.clone()),
+                };
+                let save_vars = new_vars != st.initial_vars || new_browser.is_none();
+                st.is_saving = true;
+                (new_browser, new_vars, save_vars)
+            };
+
+            btn.set_sensitive(false);
+            let paths_bg = paths_c.clone();
+            let status_cb_done = status_cb_c.clone();
+            let state_done = state_c.clone();
+            let apply_btn_done = apply_btn_w.clone();
+            let vars_to_save = new_vars.clone();
+            let browser_to_save = new_browser.clone();
+
+            glib::MainContext::default().spawn_local(async move {
+                let res = gio::spawn_blocking(move || -> Result<(), String> {
+                    if let Some(ref bid) = browser_to_save {
+                        set_default_browser(bid)?;
+                    }
+                    if save_vars {
+                        save_variables_apps(&paths_bg, &vars_to_save)?;
+                    }
+                    Ok(())
+                })
+                .await;
+
+                {
+                    let mut st = state_done.borrow_mut();
+                    st.is_saving = false;
+                    if matches!(res, Ok(Ok(()))) {
+                        if let Some(bid) = new_browser {
+                            st.initial_browser = Some(bid);
+                        }
+                        if save_vars {
+                            st.initial_vars = new_vars;
+                        }
+                    }
+                }
+
+                if let Some(b) = apply_btn_done.upgrade() {
+                    b.set_sensitive(true);
+                }
+
+                match res {
+                    Ok(Ok(())) => status_cb_done.ok(tr(
+                        lang,
+                        "Default applications updated",
+                        "Приложения по умолчанию обновлены",
+                    )),
+                    Ok(Err(e)) => status_cb_done.error(&e),
+                    Err(e) => status_cb_done.error(&format!("Task failed: {e:?}")),
+                }
+            });
+        });
+    }
+
+    card
 }
