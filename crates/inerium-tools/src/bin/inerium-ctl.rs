@@ -80,6 +80,7 @@ fn print_help() {
     println!("SUBCOMMANDS:");
     println!("    notify <target> [signal]   Send signal to target daemon (default: SIGUSR1)");
     println!("    toggle-rofi <drun|window>  Toggle rofi drun/window (closes other non-askpass rofi)");
+    println!("    osd <subcommand> [args]    Show OSD / adjust volume or brightness");
     println!();
     println!("AVAILABLE TOOLS:");
     for tool in TOOLS {
@@ -146,6 +147,12 @@ fn main() {
         }
         "toggle-rofi" => {
             if let Err(e) = inerium_tools::tools::rofi::run_toggle_rofi(&args[2..]) {
+                eprintln!("{e}");
+                process::exit(1);
+            }
+        }
+        "osd" => {
+            if let Err(e) = inerium_tools::tools::osd::run_osd(&args[2..]) {
                 eprintln!("{e}");
                 process::exit(1);
             }

@@ -14,6 +14,7 @@ pub mod hypr_ipc_bridge;
 pub mod init;
 pub mod layout;
 pub mod network;
+pub mod osd;
 pub mod osd_watcher;
 pub mod popup;
 pub mod rofi;
