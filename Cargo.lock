@@ -1025,16 +1025,18 @@ dependencies = [
 ]
 
 [[package]]
-name = "inerium-setup"
+name = "inerium-settings"
 version = "0.3.0"
 dependencies = [
  "gdk4",
  "gio",
  "glib",
  "gtk4",
+ "image",
  "inerium-hw",
  "inerium-i18n",
  "inerium-theme",
+ "inerium-tools",
  "serde",
  "serde_json",
  "vte4",
@@ -1049,7 +1051,6 @@ dependencies = [
  "glib",
  "gtk4",
  "gtk4-layer-shell",
- "image",
  "inerium-hw",
  "inerium-i18n",
  "inerium-theme",

@@ -104,9 +104,10 @@ package_inerium-shell-bin() {
 
     # Core binaries
     local bin
-    for bin in inerium-ctl inerium-shell inerium-setup inerium-polkit; do
+    for bin in inerium-ctl inerium-shell inerium-settings inerium-polkit; do
         install -Dm755 "${src}/bin/${bin}" "${pkgdir}/usr/bin/${bin}"
     done
+    ln -s inerium-settings "${pkgdir}/usr/bin/inerium-setup"
 
     # Multicall symlinks -> inerium-ctl
     local applet
@@ -165,8 +166,8 @@ package_inerium-shell-bin() {
         "${pkgdir}/usr/share/libalpm/hooks/99-inerium-abi-check.hook"
     install -Dm644 "${src}/system/usr/share/wayland-sessions/hyprland-waybar.desktop" \
         "${pkgdir}/usr/share/wayland-sessions/hyprland-waybar.desktop"
-    install -Dm644 "${src}/local/share/applications/inerium-setup.desktop" \
-        "${pkgdir}/usr/share/applications/inerium-setup.desktop"
+    install -Dm644 "${src}/local/share/applications/inerium-settings.desktop" \
+        "${pkgdir}/usr/share/applications/inerium-settings.desktop"
 
     # Licenses
     install -Dm644 "${src}/LICENSE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"

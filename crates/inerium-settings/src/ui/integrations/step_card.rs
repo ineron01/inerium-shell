@@ -238,24 +238,32 @@ pub fn build_generic_step_card(
                                 *active_step_spawn.borrow_mut() = None;
                                 *active_pid_spawn.borrow_mut() = None;
                                 sync_vte_spawn();
-                                status_cb_err.warn(&match lang {
-                                    Lang::En => format!("VTE error ({e}), opening kitty..."),
-                                    Lang::Ru => format!("VTE ошибка ({e}), открываю kitty..."),
-                                });
-                                std::thread::spawn(move || {
-                                    if let Ok(mut ch) = Command::new("kitty")
-                                        .args([
-                                            "--class",
-                                            "inerium-first-login",
-                                            "--title",
-                                            &step_title_err,
-                                        ])
-                                        .arg(&step_path_fallback)
-                                        .spawn()
-                                    {
-                                        let _ = ch.wait();
-                                    }
-                                });
+                                if let Some(term) = inerium_tools::desktop::resolve_terminal() {
+                                    let step_path_str = step_path_fallback.to_string_lossy();
+                                    let args = inerium_tools::desktop::build_terminal_args(
+                                        &term,
+                                        Some(&step_title_err),
+                                        &[&step_path_str],
+                                    );
+                                    status_cb_err.warn(&match lang {
+                                        Lang::En => format!("VTE error ({e}), opening {term}..."),
+                                        Lang::Ru => format!("VTE ошибка ({e}), открываю {term}..."),
+                                    });
+                                    std::thread::spawn(move || {
+                                        if let Ok(mut ch) = Command::new(&term).args(&args).spawn() {
+                                            let _ = ch.wait();
+                                        }
+                                    });
+                                } else {
+                                    status_cb_err.error(&match lang {
+                                        Lang::En => format!(
+                                            "VTE error ({e}) and no terminal emulator found"
+                                        ),
+                                        Lang::Ru => format!(
+                                            "VTE ошибка ({e}) и не найден терминал"
+                                        ),
+                                    });
+                                }
                             }
                         },
                     );

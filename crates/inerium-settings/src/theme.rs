@@ -174,37 +174,38 @@ window.setup-window {
     color: @cc_fg_muted;
 }
 
-/* Navigation Tabs */
-.setup-tabs {
+/* Left Sidebar Navigation */
+.setup-sidebar {
     background-color: @cc_surface;
     border: 1px solid @cc_line;
-    border-radius: 12px;
-    padding: 4px;
+    border-radius: 14px;
+    padding: 8px;
 }
 
-.setup-tab-btn {
-    min-height: 34px;
-    padding: 6px 14px;
+.sidebar-btn {
+    min-height: 36px;
+    padding: 8px 12px;
     border-radius: 9px;
-    border: none;
+    border: 1px solid transparent;
     background-image: none;
     background-color: transparent;
     box-shadow: none;
     color: @cc_fg_subtle;
     font-size: 12px;
     font-weight: 600;
-    transition: background-color 140ms ease, color 140ms ease;
+    transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
 }
 
-.setup-tab-btn:hover {
+.sidebar-btn:hover {
     background-image: none;
     background-color: @cc_surface_hover;
     color: @cc_fg_bright;
 }
 
-.setup-tab-btn.active {
+.sidebar-btn.active {
     background-image: none;
     background-color: @cc_green_bg;
+    border-color: @cc_green_border;
     color: @cc_fg_bright;
 }
 
@@ -373,21 +374,6 @@ window.setup-window {
     color: @cc_fg_bright;
 }
 
-.update-btn {
-    min-height: 28px;
-    padding: 4px 12px;
-    border-radius: 8px;
-    border: 1px solid @cc_green_border;
-    background-color: @cc_green_bg;
-    color: @cc_green;
-    font-size: 12px;
-    font-weight: 600;
-}
-.update-btn:hover {
-    background-color: @cc_green;
-    color: @cc_fg_on_accent;
-}
-
 /* Inputs & Dropdowns */
 entry.setup-entry {
     min-height: 34px;
@@ -474,6 +460,56 @@ switch.setup-switch slider {
     font-size: 10.5px;
     color: @cc_fg;
 }
+.wall-delete-btn {
+    min-width: 22px;
+    min-height: 22px;
+    padding: 0;
+    margin: 4px;
+    border-radius: 99px;
+    border: 1px solid @cc_line;
+    background-image: none;
+    background-color: @cc_bg;
+    box-shadow: none;
+    color: @cc_fg_muted;
+    font-size: 11px;
+    font-weight: 700;
+}
+.wall-delete-btn:hover {
+    background-image: none;
+    background-color: @cc_red;
+    border-color: @cc_red_border;
+    color: @cc_fg_on_accent;
+}
+
+/* Background Studio & Night Light */
+.bg-preview-frame {
+    background-color: @cc_bg;
+    border: 1px solid @cc_line;
+    border-radius: 10px;
+}
+.bg-preset-chip {
+    min-height: 26px;
+    padding: 2px 10px;
+    border-radius: 99px;
+    border: 1px solid @cc_line;
+    background-image: none;
+    background-color: @cc_bg;
+    box-shadow: none;
+    color: @cc_fg_subtle;
+    font-size: 11px;
+    font-weight: 600;
+}
+.bg-preset-chip:hover {
+    background-image: none;
+    background-color: @cc_surface_hover;
+    border-color: @cc_green_border;
+    color: @cc_fg_bright;
+}
+.nl-temp-badge {
+    font-size: 11.5px;
+    font-weight: 700;
+    color: @cc_amber;
+}
 
 /* Monitor Layout Preview */
 .layout-preview {
@@ -524,6 +560,16 @@ switch.setup-switch slider {
     padding: 10px;
 }
 
+.check-output {
+    background-color: @cc_bg;
+    border: 1px solid @cc_line;
+    border-radius: 10px;
+    padding: 10px 12px;
+    font-family: "JetBrainsMono Nerd Font", monospace;
+    font-size: 11px;
+    color: @cc_fg;
+}
+
 /* Footer & Toast */
 .setup-footer {
     padding-top: 10px;
@@ -538,6 +584,45 @@ switch.setup-switch slider {
 }
 .status-msg.err {
     color: @cc_red;
+}
+
+/* Active Keybindings Card */
+.kbd-search {
+    min-height: 32px;
+    padding: 4px 10px;
+    border-radius: 9px;
+    border: 1px solid @cc_line;
+    background-color: @cc_bg;
+    color: @cc_fg_bright;
+    font-size: 11.5px;
+}
+.kbd-row {
+    padding: 5px 8px;
+    border-radius: 8px;
+    background-color: @cc_surface_active;
+    border: 1px solid @cc_line;
+}
+.kbd-row:hover {
+    background-color: @cc_surface_hover;
+}
+.kbd-pill {
+    padding: 2px 8px;
+    border-radius: 6px;
+    background-color: @cc_bg;
+    border: 1px solid @cc_line;
+    color: @cc_fg_bright;
+    font-family: "JetBrainsMono Nerd Font", monospace;
+    font-size: 10.5px;
+    font-weight: 700;
+}
+.kbd-badge {
+    padding: 1px 6px;
+    border-radius: 99px;
+    background-color: @cc_bg;
+    border: 1px solid @cc_line;
+    color: @cc_fg_muted;
+    font-size: 10px;
+    font-weight: 600;
 }
 "#;
 

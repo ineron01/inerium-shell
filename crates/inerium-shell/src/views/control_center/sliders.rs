@@ -53,7 +53,8 @@ pub fn handle_sliders_msg(model: &mut ControlCenterModel, msg: &ControlCenterMsg
             true
         }
         ControlCenterMsg::NavNightLight => {
-            (model.nav_cb)("appearance:night-light");
+            (model.close_cb)();
+            crate::spawn_inerium_settings(Some("appearance"));
             true
         }
         _ => false,

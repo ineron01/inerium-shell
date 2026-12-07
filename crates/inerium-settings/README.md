@@ -1,10 +1,10 @@
-# inerium-setup
+# inerium-settings
 
 GTK4 + VTE-4 onboarding and desktop customization wizard for Inerium Shell.
 
 ## Overview
 
-`inerium-setup` is launched automatically upon first login (`inerium-setup --autostart`) or manually from the application launcher.
+`inerium-settings` is launched automatically upon first login (`inerium-settings --autostart`) or manually from the application launcher.
 
 ## Features
 

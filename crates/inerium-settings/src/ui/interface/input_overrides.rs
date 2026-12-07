@@ -6,13 +6,8 @@ use gtk4::{
 };
 
 use crate::i18n::{Lang, tr};
-use crate::model::{
-    IdleConfig, InputOverrides, SetupPaths, detect_battery_charge_threshold,
-    parse_hypridle_conf, parse_inputs_lua_with_fallback, set_battery_charge_threshold,
-};
-use crate::system::{
-    apply_hypridle, query_live_inputs, reset_interface_overrides, save_inputs_and_reload,
-};
+use crate::model::{InputOverrides, SetupPaths, parse_inputs_lua_with_fallback};
+use crate::system::{query_live_inputs, reset_input_overrides, save_inputs_and_reload};
 use crate::ui::StatusCallback;
 
 pub const KB_TOGGLE_OPTIONS: &[(&str, &str, &str)] = &[
@@ -22,19 +17,12 @@ pub const KB_TOGGLE_OPTIONS: &[(&str, &str, &str)] = &[
     ("grp:win_space_toggle", "Super + Space", "Super + Space"),
 ];
 
-pub const IDLE_PRESETS: &[(&str, &str, u32, u32, u32)] = &[
-    ("5 min (3m dim / 5m lock / 8m off)", "5 мин (3м экран / 5м блок / 8м выкл)", 180, 300, 480),
-    ("10 min (5m dim / 10m lock / 15m off)", "10 мин (5м экран / 10м блок / 15м выкл)", 300, 600, 900),
-    ("15 min (10m dim / 15m lock / 20m off)", "15 мин (10м экран / 15м блок / 20м выкл)", 600, 900, 1200),
-    ("Never (disabled)", "Никогда (отключить автоблокировку)", 0, 0, 0),
-];
-
 pub fn build_input_overrides_card(
     paths: &SetupPaths,
     status_cb: &StatusCallback,
     lang: Lang,
 ) -> (Box, Rc<dyn Fn() -> Result<(), String>>) {
-    // 3. Keyboard, Mouse, Touchpad & Power Overrides Card
+    // 3. Keyboard, Mouse & Touchpad Overrides Card
     let ovr_card = Box::new(Orientation::Vertical, 10);
     ovr_card.add_css_class("setup-card");
 
@@ -44,8 +32,8 @@ pub fn build_input_overrides_card(
 
     let ovr_title = Label::new(Some(tr(
         lang,
-        "Input, keyboard & power settings",
-        "Настройки клавиатуры, ввода и питания",
+        "Input & keyboard settings",
+        "Настройки клавиатуры и ввода",
     )));
     ovr_title.add_css_class("card-title");
     ovr_title.set_xalign(0.0);
@@ -53,8 +41,8 @@ pub fn build_input_overrides_card(
 
     let ovr_sub = Label::new(Some(tr(
         lang,
-        "Saved to ~/.config/hypr/config/input.lua & hypridle_local.conf",
-        "Сохраняется в ~/.config/hypr/config/input.lua и hypridle_local.conf",
+        "Saved to ~/.config/hypr/config/input.lua",
+        "Сохраняется в ~/.config/hypr/config/input.lua",
     )));
     ovr_sub.add_css_class("card-muted");
     ovr_sub.set_xalign(0.0);
@@ -91,10 +79,6 @@ pub fn build_input_overrides_card(
         .or_else(|_| std::fs::read_to_string(paths.inputs_local_path()))
         .map(|s| parse_inputs_lua_with_fallback(&s, live_inputs.clone()))
         .unwrap_or(live_inputs);
-    let saved_idle = std::fs::read_to_string(paths.hypridle_local_conf_path())
-        .or_else(|_| std::fs::read_to_string(paths.hypr_dir().join("hypridle.conf")))
-        .map(|s| parse_hypridle_conf(&s))
-        .unwrap_or_default();
 
     // --- Section: Keyboard ---
     let kb_section = Box::new(Orientation::Vertical, 6);
@@ -146,7 +130,6 @@ pub fn build_input_overrides_card(
     opt_box.append(&opt_lbl);
 
     let inputs_dirty = std::rc::Rc::new(std::cell::Cell::new(false));
-    let bat_dirty = std::rc::Rc::new(std::cell::Cell::new(false));
 
     let mut kb_opt_values: Vec<String> = KB_TOGGLE_OPTIONS
         .iter()
@@ -368,123 +351,18 @@ pub fn build_input_overrides_card(
     }
     ovr_card.append(&tp_section);
 
-    // --- Section: Screen & Power ---
-    let pwr_section = Box::new(Orientation::Vertical, 6);
-    pwr_section.add_css_class("setup-subcard");
-
-    let pwr_sec_title = Label::new(Some(tr(lang, "Screen & Power", "Экран и электропитание")));
-    pwr_sec_title.add_css_class("card-meta");
-    pwr_sec_title.set_xalign(0.0);
-    pwr_section.append(&pwr_sec_title);
-
-    // Autolock row
-    let idle_row = Box::new(Orientation::Horizontal, 12);
-    let idle_lbl = Label::new(Some(tr(
-        lang,
-        "Screen lock timeout (hypridle):",
-        "Тайм-аут автоблокировки экрана:",
-    )));
-    idle_lbl.add_css_class("card-meta");
-    idle_row.append(&idle_lbl);
-
-    let idle_dirty = Rc::new(std::cell::Cell::new(false));
-
-    let mut idle_options: Vec<(String, IdleConfig)> = Vec::new();
-    let is_custom = saved_idle.enabled
-        && !IDLE_PRESETS[..3].iter().any(|&(_, _, d, l, dp)| {
-            d == saved_idle.dim_secs && l == saved_idle.lock_secs && dp == saved_idle.dpms_secs
-        });
-
-    if is_custom {
-        let label = format!(
-            "{} ({}s / {}s / {}s)",
-            tr(lang, "Current", "Текущий"),
-            saved_idle.dim_secs,
-            saved_idle.lock_secs,
-            saved_idle.dpms_secs
-        );
-        idle_options.push((label, saved_idle.clone()));
-    }
-
-    for &(en, ru, d, l, dp) in IDLE_PRESETS {
-        let label = tr(lang, en, ru).to_string();
-        let cfg = IdleConfig {
-            enabled: d > 0 || l > 0 || dp > 0,
-            dim_secs: d,
-            lock_secs: l,
-            dpms_secs: dp,
-        };
-        idle_options.push((label, cfg));
-    }
-
-    let idle_labels: Vec<&str> = idle_options.iter().map(|(l, _)| l.as_str()).collect();
-    let idle_dd = DropDown::new(Some(StringList::new(&idle_labels)), gtk4::Expression::NONE);
-    idle_dd.add_css_class("setup-dropdown");
-    idle_dd.set_hexpand(true);
-
-    let idle_idx = if is_custom {
-        0
-    } else if !saved_idle.enabled {
-        idle_options.len().saturating_sub(1)
-    } else {
-        idle_options
-            .iter()
-            .position(|(_, c)| {
-                c.enabled
-                    && c.dim_secs == saved_idle.dim_secs
-                    && c.lock_secs == saved_idle.lock_secs
-                    && c.dpms_secs == saved_idle.dpms_secs
-            })
-            .unwrap_or(1)
-    };
-    idle_dd.set_selected(idle_idx as u32);
-
-    {
-        let idle_dirty = idle_dirty.clone();
-        idle_dd.connect_selected_notify(move |_| {
-            idle_dirty.set(true);
-        });
-    }
-
-    let idle_options = Rc::new(idle_options);
-
-    idle_row.append(&idle_dd);
-    pwr_section.append(&idle_row);
-
-    // Battery threshold row (if supported)
-    let bat_supported = detect_battery_charge_threshold();
-    let sw_bat_limit: Option<Switch> = if let Some((_, current_th)) = bat_supported {
-        let sw = make_switch_row(
-            &pwr_section,
-            tr(
-                lang,
-                "Battery charge limit 80% (Preserves battery lifespan on AC)",
-                "Лимит заряда батареи 80% (Продлевает срок службы аккумулятора)",
-            ),
-            current_th <= 85,
-        );
-        {
-            let bat_dirty_c = bat_dirty.clone();
-            sw.connect_state_set(move |_, _| {
-                bat_dirty_c.set(true);
-                gtk4::glib::Propagation::Proceed
-            });
-        }
-        Some(sw)
-    } else {
-        None
-    };
-
-    ovr_card.append(&pwr_section);
-
     // Action buttons for settings
     let ovr_actions = Box::new(Orientation::Horizontal, 8);
+    let ovr_save_btn = Button::with_label(tr(lang, "󰄬 Save & Apply", "󰄬 Сохранить и применить"));
+    ovr_save_btn.add_css_class("btn-primary");
+    ovr_actions.append(&ovr_save_btn);
+
     let ovr_reset_btn = Button::with_label(tr(lang, "Reset settings", "Сбросить настройки"));
     ovr_reset_btn.add_css_class("btn-danger");
     ovr_actions.append(&ovr_reset_btn);
     ovr_card.append(&ovr_actions);
 
-    let save_fn: Rc<dyn Fn() -> Result<(), String>> = {
+    let apply_inputs = {
         let paths = paths.clone();
         let kb_entry = kb_entry.clone();
         let opt_dd = opt_dd.clone();
@@ -494,66 +372,65 @@ pub fn build_input_overrides_card(
         let sw_natural = sw_natural.clone();
         let sw_tap = sw_tap.clone();
         let sw_dwt = sw_dwt.clone();
-        let idle_dd = idle_dd.clone();
-        let idle_dirty = idle_dirty.clone();
-        let idle_options_save = idle_options.clone();
-        let sw_bat_limit = sw_bat_limit.clone();
         let kb_opt_values_save = kb_opt_values.clone();
         let inputs_dirty_save = inputs_dirty.clone();
-        let bat_dirty_save = bat_dirty.clone();
 
-        Rc::new(move || {
-            if bat_dirty_save.get()
-                && let Some(ref sw_bat) = sw_bat_limit
-            {
-                let target_th = if sw_bat.is_active() { 80 } else { 100 };
-                set_battery_charge_threshold(target_th)?;
-                bat_dirty_save.set(false);
+        Rc::new(move |only_dirty: bool| -> Result<(), String> {
+            if only_dirty && !inputs_dirty_save.get() {
+                return Ok(());
             }
-
-            if inputs_dirty_save.get() {
-                let layout = kb_entry.text().trim().to_string();
-                if layout.is_empty() {
-                    return Err(match lang {
-                        Lang::En => "kb_layout cannot be empty".to_string(),
-                        Lang::Ru => "Поле kb_layout не может быть пустым".to_string(),
-                    });
-                }
-                let opt_idx = opt_dd.selected() as usize;
-                let kb_options = kb_opt_values_save
-                    .get(opt_idx)
-                    .cloned()
-                    .unwrap_or_else(|| "grp:alt_shift_toggle".to_string());
-
-                let input_cfg = InputOverrides {
-                    kb_layout: layout,
-                    kb_options,
-                    natural_scroll: sw_natural.is_active(),
-                    tap_to_click: sw_tap.is_active(),
-                    disable_while_typing: sw_dwt.is_active(),
-                    sensitivity: sens_scale.value(),
-                    accel_profile: if sw_flat.is_active() {
-                        "flat".to_string()
-                    } else {
-                        "adaptive".to_string()
-                    },
-                    scroll_factor: scroll_scale.value(),
-                };
-
-                save_inputs_and_reload(&paths, &input_cfg)?;
-                inputs_dirty_save.set(false);
+            let layout = kb_entry.text().trim().to_string();
+            if layout.is_empty() {
+                return Err(match lang {
+                    Lang::En => "kb_layout cannot be empty".to_string(),
+                    Lang::Ru => "Поле kb_layout не может быть пустым".to_string(),
+                });
             }
+            let opt_idx = opt_dd.selected() as usize;
+            let kb_options = kb_opt_values_save
+                .get(opt_idx)
+                .cloned()
+                .unwrap_or_else(|| "grp:alt_shift_toggle".to_string());
 
-            if idle_dirty.get() {
-                let idle_idx = idle_dd.selected() as usize;
-                if let Some((_, idle_cfg)) = idle_options_save.get(idle_idx) {
-                    apply_hypridle(&paths, idle_cfg)?;
-                    idle_dirty.set(false);
-                }
-            }
+            let input_cfg = InputOverrides {
+                kb_layout: layout,
+                kb_options,
+                natural_scroll: sw_natural.is_active(),
+                tap_to_click: sw_tap.is_active(),
+                disable_while_typing: sw_dwt.is_active(),
+                sensitivity: sens_scale.value(),
+                accel_profile: if sw_flat.is_active() {
+                    "flat".to_string()
+                } else {
+                    "adaptive".to_string()
+                },
+                scroll_factor: scroll_scale.value(),
+            };
+
+            save_inputs_and_reload(&paths, &input_cfg)?;
+            inputs_dirty_save.set(false);
             Ok(())
         })
     };
+
+    let save_fn: Rc<dyn Fn() -> Result<(), String>> = {
+        let apply_inputs = apply_inputs.clone();
+        Rc::new(move || apply_inputs(true))
+    };
+
+    // Wire local Save & Apply
+    {
+        let apply_inputs = apply_inputs.clone();
+        let status_cb = status_cb.clone();
+        ovr_save_btn.connect_clicked(move |_| match apply_inputs(false) {
+            Ok(()) => status_cb.ok(tr(
+                lang,
+                "Input settings saved and applied",
+                "Настройки ввода сохранены и применены",
+            )),
+            Err(e) => status_cb.error(&e),
+        });
+    }
 
     // Wire Reset Overrides
     {
@@ -568,14 +445,9 @@ pub fn build_input_overrides_card(
         let sw_natural = sw_natural.clone();
         let sw_tap = sw_tap.clone();
         let sw_dwt = sw_dwt.clone();
-        let idle_dd = idle_dd.clone();
-        let idle_dirty = idle_dirty.clone();
         let inputs_dirty_reset = inputs_dirty.clone();
-        let bat_dirty_reset = bat_dirty.clone();
-        let idle_options_reset = idle_options.clone();
-        let sw_bat_limit = sw_bat_limit.clone();
 
-        ovr_reset_btn.connect_clicked(move |_| match reset_interface_overrides(&paths) {
+        ovr_reset_btn.connect_clicked(move |_| match reset_input_overrides(&paths) {
             Ok(()) => {
                 let def_in = query_live_inputs();
                 kb_entry.set_text(&def_in.kb_layout);
@@ -590,30 +462,12 @@ pub fn build_input_overrides_card(
                 sw_natural.set_active(def_in.natural_scroll);
                 sw_tap.set_active(def_in.tap_to_click);
                 sw_dwt.set_active(def_in.disable_while_typing);
-                let def_idle_idx = idle_options_reset
-                    .iter()
-                    .position(|(_, c)| c.enabled && c.dim_secs == 300 && c.lock_secs == 600)
-                    .unwrap_or(1);
-                idle_dd.set_selected(def_idle_idx as u32);
-                idle_dirty.set(false);
-                let mut bat_err = None;
-                if let Some(ref sw_bat) = sw_bat_limit {
-                    match set_battery_charge_threshold(80) {
-                        Ok(()) => sw_bat.set_active(true),
-                        Err(e) => bat_err = Some(e),
-                    }
-                }
                 inputs_dirty_reset.set(false);
-                bat_dirty_reset.set(false);
-                if let Some(e) = bat_err {
-                    status_cb.warn(&e);
-                } else {
-                    status_cb.ok(tr(
-                        lang,
-                        "Local overrides reset to base config",
-                        "Локальные overrides сброшены на базовый конфиг",
-                    ));
-                }
+                status_cb.ok(tr(
+                    lang,
+                    "Input overrides reset to base config",
+                    "Настройки ввода сброшены на базовый конфиг",
+                ));
             }
             Err(e) => status_cb.error(&e),
         });
@@ -622,7 +476,7 @@ pub fn build_input_overrides_card(
     (ovr_card, save_fn)
 }
 
-pub fn make_switch_row(parent: &Box, label: &str, active: bool) -> Switch {
+pub(crate) fn make_switch_row(parent: &Box, label: &str, active: bool) -> Switch {
     let row = Box::new(Orientation::Horizontal, 8);
     row.set_hexpand(true);
     let lbl = Label::new(Some(label));

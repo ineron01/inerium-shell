@@ -17,7 +17,7 @@ check_bin_output() {
 
 # System binaries (owned by root: packaged /usr/bin and local /usr/local/bin)
 for sbin in \
-    /usr/bin/inerium-ctl /usr/bin/inerium-shell /usr/bin/inerium-setup /usr/bin/inerium-polkit \
+    /usr/bin/inerium-ctl /usr/bin/inerium-shell /usr/bin/inerium-settings /usr/bin/inerium-polkit \
     /usr/bin/dolphin-convert /usr/bin/inerium-camera /usr/bin/inerium-greeter /usr/bin/msi-fan-regulator \
     /usr/local/bin/inerium-greeter /usr/local/bin/msi-fan-regulator; do
     if [[ -x "$sbin" && ! -L "$sbin" ]]; then
@@ -37,7 +37,7 @@ for home_dir in /home/*; do
         continue
     fi
 
-    for bin in inerium-ctl inerium-shell inerium-setup inerium-polkit dolphin-convert inerium-camera; do
+    for bin in inerium-ctl inerium-shell inerium-settings inerium-polkit dolphin-convert inerium-camera; do
         bpath="$bin_dir/$bin"
         if [[ -x "$bpath" ]]; then
             out="$(runuser -u "$owner" -- ldd -r "$bpath" 2>/dev/null | grep -E "not found|undefined symbol" || true)"

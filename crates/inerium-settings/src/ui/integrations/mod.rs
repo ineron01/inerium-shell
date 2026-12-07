@@ -1,4 +1,5 @@
 pub mod gdrive_card;
+pub mod modules_card;
 pub mod novpn_card;
 pub mod step_card;
 
@@ -44,8 +45,8 @@ where
     head_info.set_hexpand(true);
     let head_title = Label::new(Some(tr(
         lang,
-        "Accounts & external integrations",
-        "Аккаунты и внешние интеграции",
+        "Modules & Integrations",
+        "Модули и интеграции",
     )));
     head_title.add_css_class("card-title");
     head_title.set_xalign(0.0);
@@ -53,8 +54,8 @@ where
 
     let head_sub = Label::new(Some(tr(
         lang,
-        "Executable steps from ~/.config/inerium/first-login.d/ (checked via --check)",
-        "Исполняемые шаги из ~/.config/inerium/first-login.d/ (проверка через --check)",
+        "Optional system modules and ~/.config/inerium/first-login.d/ setup steps",
+        "Опциональные модули системы и шаги настройки из ~/.config/inerium/first-login.d/",
     )));
     head_sub.add_css_class("card-muted");
     head_sub.set_xalign(0.0);
@@ -71,14 +72,54 @@ where
     head_card.append(&recheck_btn);
     root.append(&head_card);
 
-    // Steps list scroll
+    // Modules & steps scroll
     let scroll = ScrolledWindow::builder()
         .hscrollbar_policy(PolicyType::Never)
         .vscrollbar_policy(PolicyType::Automatic)
         .vexpand(true)
         .build();
+    let scroll_content = Box::new(Orientation::Vertical, 12);
+    let render_steps: RenderStepsCb = Rc::new(RefCell::new(None));
+
+    let (modules_widget, refresh_modules) = modules_card::build_modules_card(
+        paths.clone(),
+        status_cb.clone(),
+        lang,
+        {
+            let render_steps = render_steps.clone();
+            move || {
+                if let Some(ref f) = *render_steps.borrow() {
+                    f(true);
+                }
+            }
+        },
+    );
+    scroll_content.append(&modules_widget);
+
+    let steps_section = Box::new(Orientation::Vertical, 10);
+    steps_section.add_css_class("setup-card");
+    let steps_title = Label::new(Some(tr(
+        lang,
+        "Accounts & Setup Steps",
+        "Аккаунты и шаги настройки",
+    )));
+    steps_title.add_css_class("card-title");
+    steps_title.set_xalign(0.0);
+    steps_section.append(&steps_title);
+
+    let steps_sub = Label::new(Some(tr(
+        lang,
+        "Executable steps from ~/.config/inerium/first-login.d/ (checked via --check)",
+        "Исполняемые шаги из ~/.config/inerium/first-login.d/ (проверка через --check)",
+    )));
+    steps_sub.add_css_class("card-muted");
+    steps_sub.set_xalign(0.0);
+    steps_section.append(&steps_sub);
+
     let list_box = Box::new(Orientation::Vertical, 8);
-    scroll.set_child(Some(&list_box));
+    steps_section.append(&list_box);
+    scroll_content.append(&steps_section);
+    scroll.set_child(Some(&scroll_content));
     root.append(&scroll);
 
     // Collapsible Embedded VTE-4 Terminal Drawer
@@ -228,8 +269,6 @@ where
             sync_c();
         });
     }
-
-    let render_steps: RenderStepsCb = Rc::new(RefCell::new(None));
 
     // Handle VTE child exit once
     {
@@ -465,9 +504,11 @@ where
         let paths_recheck = paths.clone();
         let cached_recheck = cached_steps.clone();
         let render_recheck = render_steps.clone();
+        let refresh_modules_c = refresh_modules;
         let status_cb = status_cb.clone();
         recheck_btn.connect_clicked(move |btn| {
             btn.set_sensitive(false);
+            refresh_modules_c();
             let btn_c = btn.clone();
             let paths_bg = paths_recheck.clone();
             let cached_c = cached_recheck.clone();
@@ -482,7 +523,7 @@ where
                 if let Some(ref f) = *render_c.borrow() {
                     f(false);
                 }
-                status_c.ok(tr(lang, "Step status refreshed", "Статус шагов обновлён"));
+                status_c.ok(tr(lang, "Modules and step status refreshed", "Статус модулей и шагов обновлён"));
             });
         });
     }

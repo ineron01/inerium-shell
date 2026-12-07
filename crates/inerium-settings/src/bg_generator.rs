@@ -1,6 +1,18 @@
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing
+    )
+)]
+
 use std::fs;
 use std::path::{Path, PathBuf};
+
 use image::{ImageBuffer, Rgb};
+use inerium_tools::desktop::wallpaper::{custom_bg_cache_dir, inerium_wallpapers_dir};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BgMode {
@@ -17,7 +29,7 @@ pub enum GradientDirection {
 }
 
 impl GradientDirection {
-    pub fn as_str(&self) -> &'static str {
+    pub fn as_str(self) -> &'static str {
         match self {
             Self::Vertical => "v",
             Self::Horizontal => "h",
@@ -66,12 +78,20 @@ impl BackgroundSpec {
         }
     }
 
+    pub fn generate_in_cache(&self) -> Result<PathBuf, String> {
+        self.generate_and_save(&custom_bg_cache_dir())
+    }
+
+    pub fn generate_in_wallpapers(&self) -> Result<PathBuf, String> {
+        self.generate_and_save(&inerium_wallpapers_dir())
+    }
+
     pub fn generate_and_save(&self, target_dir: &Path) -> Result<PathBuf, String> {
-        let _ = fs::create_dir_all(target_dir);
+        fs::create_dir_all(target_dir)
+            .map_err(|e| format!("Failed to create directory {}: {e}", target_dir.display()))?;
         let filename = self.filename();
         let target_path = target_dir.join(&filename);
 
-        // If file already exists, return early
         if target_path.exists() {
             return Ok(target_path);
         }
@@ -107,6 +127,7 @@ impl BackgroundSpec {
                 for y in 0..height {
                     let y_f = y as f32;
                     let y_norm = y_f / ((height - 1) as f32);
+                    let bayer_row = BAYER4.get((y % 4) as usize).copied().unwrap_or([0.0; 4]);
 
                     for x in 0..width {
                         let x_f = x as f32;
@@ -123,7 +144,8 @@ impl BackgroundSpec {
                             }
                         };
 
-                        let dither = (BAYER4[(y % 4) as usize][(x % 4) as usize] - 0.5) * 1.5;
+                        let bayer = bayer_row.get((x % 4) as usize).copied().unwrap_or(0.0);
+                        let dither = (bayer - 0.5) * 1.5;
 
                         let r = (c1.0 + (c2.0 - c1.0) * t + dither).clamp(0.0, 255.0) as u8;
                         let g = (c1.1 + (c2.1 - c1.1) * t + dither).clamp(0.0, 255.0) as u8;
@@ -146,11 +168,11 @@ impl BackgroundSpec {
         let tmp_path = target_path.with_file_name(format!(".bg.tmp.{pid}.{nanos}.{seq}.png"));
 
         if let Err(e) = img.save(&tmp_path) {
-            let _ = std::fs::remove_file(&tmp_path);
+            let _ = fs::remove_file(&tmp_path);
             return Err(format!("Failed to save background image: {e}"));
         }
-        if let Err(e) = std::fs::rename(&tmp_path, &target_path) {
-            let _ = std::fs::remove_file(&tmp_path);
+        if let Err(e) = fs::rename(&tmp_path, &target_path) {
+            let _ = fs::remove_file(&tmp_path);
             return Err(format!("Failed to finalize background image: {e}"));
         }
 
@@ -164,35 +186,41 @@ mod tests {
 
     #[test]
     fn test_solid_generation() {
-        let temp_dir = std::env::temp_dir().join("inerium_bg_test_solid");
+        let temp_dir = std::env::temp_dir().join(format!("inerium_bg_test_solid_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&temp_dir);
         let spec = BackgroundSpec {
             mode: BgMode::Solid,
             color_start: (0x18, 0x16, 0x16),
             color_end: (0, 0, 0),
             direction: GradientDirection::Vertical,
         };
-        let res = spec.generate_and_save(&temp_dir);
-        assert!(res.is_ok());
-        let path = res.unwrap();
+        let path = spec
+            .generate_and_save(&temp_dir)
+            .expect("solid PNG generation should succeed");
         assert!(path.exists());
         assert_eq!(spec.filename(), "solid_181616.png");
+        let dims = image::image_dimensions(&path).expect("generated PNG should have valid dimensions");
+        assert_eq!(dims, (1920, 1080));
         let _ = fs::remove_dir_all(&temp_dir);
     }
 
     #[test]
     fn test_gradient_generation() {
-        let temp_dir = std::env::temp_dir().join("inerium_bg_test_grad");
+        let temp_dir = std::env::temp_dir().join(format!("inerium_bg_test_grad_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&temp_dir);
         let spec = BackgroundSpec {
             mode: BgMode::Gradient,
             color_start: (0x10, 0x10, 0x12),
             color_end: (0x28, 0x28, 0x30),
             direction: GradientDirection::Diagonal,
         };
-        let res = spec.generate_and_save(&temp_dir);
-        assert!(res.is_ok());
-        let path = res.unwrap();
+        let path = spec
+            .generate_and_save(&temp_dir)
+            .expect("gradient PNG generation should succeed");
         assert!(path.exists());
         assert_eq!(spec.filename(), "gradient_d_101012_282830.png");
+        let dims = image::image_dimensions(&path).expect("generated PNG should have valid dimensions");
+        assert_eq!(dims, (1920, 1080));
         let _ = fs::remove_dir_all(&temp_dir);
     }
 }

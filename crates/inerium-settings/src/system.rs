@@ -237,20 +237,6 @@ pub fn reset_monitors_to_auto(paths: &SetupPaths) -> Result<(), String> {
     hyprctl_reload()
 }
 
-pub fn apply_wallpaper(path: &Path) -> Result<(), String> {
-    let out = Command::new("inerium-wallpaper")
-        .arg(path)
-        .arg("all")
-        .arg("--no-notify")
-        .output()
-        .map_err(|e| e.to_string())?;
-    if out.status.success() {
-        Ok(())
-    } else {
-        Err(String::from_utf8_lossy(&out.stderr).to_string())
-    }
-}
-
 pub fn save_inputs_and_reload(paths: &SetupPaths, cfg: &InputOverrides) -> Result<(), String> {
     let existing_gestures = fs::read_to_string(paths.input_lua_path())
         .ok()
@@ -315,13 +301,8 @@ pub fn apply_hypridle(paths: &SetupPaths, cfg: &IdleConfig) -> Result<(), String
     Ok(())
 }
 
-pub fn reset_interface_overrides(paths: &SetupPaths) -> Result<(), String> {
-    for p in [
-        paths.inputs_local_path(),
-        paths.binds_local_path(),
-        paths.hypridle_local_conf_path(),
-        paths.hypridle_dropin_path(),
-    ] {
+pub fn reset_input_overrides(paths: &SetupPaths) -> Result<(), String> {
+    for p in [paths.inputs_local_path(), paths.binds_local_path()] {
         if fs::symlink_metadata(&p).is_ok() {
             fs::remove_file(&p).map_err(|e| format!("Failed removing {}: {e}", p.display()))?;
         }
@@ -332,10 +313,19 @@ pub fn reset_interface_overrides(paths: &SetupPaths) -> Result<(), String> {
     validate_lua_syntax(&in_lua)?;
     atomic_write(&paths.input_lua_path(), &in_lua)?;
 
-    let _ = run_systemctl_user(&["daemon-reload"]);
-    let _ = run_systemctl_user(&["enable", "--now", "hypridle.service"]);
-    let _ = run_systemctl_user(&["restart", "hypridle.service"]);
     hyprctl_reload()
+}
+
+pub fn reset_power_overrides(paths: &SetupPaths) -> Result<(), String> {
+    for p in [paths.hypridle_local_conf_path(), paths.hypridle_dropin_path()] {
+        if fs::symlink_metadata(&p).is_ok() {
+            fs::remove_file(&p).map_err(|e| format!("Failed removing {}: {e}", p.display()))?;
+        }
+    }
+
+    run_systemctl_user(&["daemon-reload"])?;
+    run_systemctl_user(&["enable", "--now", "hypridle.service"])?;
+    run_systemctl_user(&["restart", "hypridle.service"])
 }
 
 pub fn run_step_check(step_path: &Path) -> bool {

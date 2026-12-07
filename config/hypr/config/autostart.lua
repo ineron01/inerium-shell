@@ -14,5 +14,5 @@ hl.on("hyprland.start", function ()
     hl.exec_cmd("xhost +SI:localuser:root")
 
     -- 4. Первичная настройка окружения и интеграций; если всё пройдено — выходит сразу
-    hl.exec_cmd("inerium-setup --autostart")
+    hl.exec_cmd("inerium-settings --autostart")
 end)

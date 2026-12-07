@@ -16,7 +16,6 @@ use gtk4::{Application, ApplicationWindow, CssProvider, EventControllerKey};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use serde_json::Value;
 
-mod bg_generator;
 mod hw;
 mod theme;
 mod views;
@@ -88,11 +87,21 @@ thread_local! {
     }) };
 }
 
-fn is_appearance_view(name: &str) -> bool {
-    matches!(
-        name,
-        "appearance" | "appearance:night-light" | "wallpaper" | "themes" | "theme"
-    )
+pub fn spawn_inerium_settings(tab: Option<&str>) {
+    let mut uwsm_cmd = std::process::Command::new("uwsm");
+    uwsm_cmd.args(["app", "--", "inerium-settings"]);
+    if let Some(t) = tab {
+        uwsm_cmd.args(["--tab", t]);
+    }
+    if hw::spawn_reaped(uwsm_cmd).is_err() {
+        let mut direct_cmd = std::process::Command::new("inerium-settings");
+        if let Some(t) = tab {
+            direct_cmd.args(["--tab", t]);
+        }
+        if let Err(e) = hw::spawn_reaped(direct_cmd) {
+            eprintln!("[inerium-shell] failed to spawn inerium-settings: {e}");
+        }
+    }
 }
 
 pub fn set_modal_dialog_active(active: bool) {
@@ -179,21 +188,50 @@ fn main() {
         hw::night_light::init_on_startup();
         views::control_center::warmup_cli_state();
         glib::timeout_add_seconds_local(5, || {
-            if hw::night_light::sync_schedule_tick() {
-                let enabled = hw::night_light::load_config().enabled;
+            if let Some(cfg) = hw::night_light::sync_schedule_tick() {
                 let (is_vis, cur_view) = STATE.with(|s| {
                     let st = s.borrow();
                     (st.is_visible, st.current_view.clone())
                 });
-                if is_vis {
-                    if cur_view == "control" {
-                        views::control_center::on_night_light_updated(enabled);
-                    } else if is_appearance_view(&cur_view) {
-                        views::appearance::on_night_light_updated(enabled);
-                    }
+                if is_vis && cur_view == "control" {
+                    views::control_center::on_night_light_updated(cfg);
                 }
             }
             glib::ControlFlow::Continue
+        });
+
+        // One-time per-session notification when persisted state_version is outdated
+        thread::spawn(|| {
+            let cur = inerium_tools::tools::init::read_state_version(
+                &inerium_tools::tools::init::state_dir(),
+            )
+            .unwrap_or(0);
+            if cur < inerium_tools::tools::init::CURRENT_STATE_VERSION {
+                let marker_dir = inerium_tools::sys::runtime_dir().join("inerium");
+                let _ = fs::create_dir_all(&marker_dir);
+                let marker = marker_dir.join(format!(
+                    "state-version-notified-{}",
+                    inerium_tools::tools::init::CURRENT_STATE_VERSION
+                ));
+                if fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&marker)
+                    .is_ok()
+                {
+                    let summary = inerium_i18n::tr(
+                        "Inerium state migration available",
+                        "Доступна миграция состояния Inerium",
+                    );
+                    let body = inerium_i18n::tr(
+                        "Run `inerium check --fix` in terminal to update configuration state.",
+                        "Запустите `inerium check --fix` в терминале для обновления состояния конфигурации.",
+                    );
+                    let _ = std::process::Command::new("notify-send")
+                        .args(["-a", "Inerium Shell", "-i", "preferences-system", summary, body])
+                        .status();
+                }
+            }
         });
 
         // Watch ~/.config directory for locale.conf changes (resilient to atomic fs::rename & inode recreation)
@@ -322,7 +360,14 @@ fn handle_command(cmd: &str) {
     }
 
     if target == "night-light-sync" {
-        hw::night_light::sync_from_disk();
+        let cfg = hw::night_light::sync_from_disk();
+        let (is_vis, cur_view) = STATE.with(|s| {
+            let st = s.borrow();
+            (st.is_visible, st.current_view.clone())
+        });
+        if is_vis && cur_view == "control" {
+            views::control_center::on_night_light_updated(cfg);
+        }
         return;
     }
 
@@ -345,12 +390,23 @@ fn handle_command(cmd: &str) {
             (state.is_visible, state.current_view.clone())
         });
         if is_vis && !cur_view.is_empty() {
-            if is_appearance_view(&cur_view) {
-                views::appearance::on_theme_reloaded();
-            } else {
-                show_view_and_cleanup(&cur_view, true);
-            }
+            show_view_and_cleanup(&cur_view, true);
         }
+        return;
+    }
+
+    if matches!(
+        target.as_str(),
+        "appearance" | "appearance:night-light" | "wallpaper" | "themes" | "theme"
+    ) {
+        hide_window_and_cleanup();
+        spawn_inerium_settings(Some("appearance"));
+        return;
+    }
+
+    if target == "settings" {
+        hide_window_and_cleanup();
+        spawn_inerium_settings(None);
         return;
     }
 
@@ -437,12 +493,6 @@ fn show_view(state: &mut AppState, view_name: &str, preserve_position: bool) -> 
         "network" => views::network::build_network_view(nav_cb, close_cb),
         "media" => views::media::build_media_view(nav_cb, close_cb),
         "power" => views::power::build_power_menu(close_cb),
-        "appearance" | "wallpaper" | "themes" | "theme" => {
-            views::appearance::build_appearance_view(nav_cb, close_cb, Some(m_name), false)
-        }
-        "appearance:night-light" => {
-            views::appearance::build_appearance_view(nav_cb, close_cb, Some(m_name), true)
-        }
         _ => views::control_center::build_control_center(nav_cb, close_cb),
     };
 

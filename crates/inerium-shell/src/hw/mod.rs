@@ -1,15 +1,14 @@
-use std::collections::HashMap;
 use std::path::Path;
 use std::sync::OnceLock;
 
 pub mod audio;
 pub mod backlight;
 pub mod network;
-pub mod night_light;
 pub mod system;
 
 pub use inerium_hw::battery;
 pub use inerium_hw::cooling;
+pub use inerium_tools::desktop::night_light;
 pub fn spawn_reaped(mut cmd: std::process::Command) -> std::io::Result<()> {
     let mut child = cmd.spawn()?;
     std::thread::spawn(move || {
@@ -18,15 +17,13 @@ pub fn spawn_reaped(mut cmd: std::process::Command) -> std::io::Result<()> {
     Ok(())
 }
 
-pub use inerium_hw::gpu::{query_gpu_mode, switch_gpu_mode};
 pub use inerium_hw::power;
 pub use inerium_hw::sysfs;
-pub use inerium_tools::desktop::open_folder;
 
 // Re-export common structs
 pub use audio::{AudioSink, AudioSource};
-pub use sysfs::{cache_dir, home_dir};
-pub use system::{MonitorTarget, SystemUpdates, WallpaperItem};
+pub use sysfs::home_dir;
+pub use system::SystemUpdates;
 
 pub struct HardwareContext {
     pub cooling: cooling::CoolingSubsystem,
@@ -360,39 +357,6 @@ pub fn is_hypridle_active() -> bool {
 
 pub fn toggle_hypridle(enable: bool) {
     system::toggle_hypridle(enable);
-}
-
-pub fn list_connected_monitors() -> Vec<MonitorTarget> {
-    system::list_connected_monitors()
-}
-
-pub fn get_active_wallpapers() -> HashMap<String, String> {
-    system::get_active_wallpapers()
-}
-
-#[allow(dead_code)]
-pub fn get_active_wallpaper() -> String {
-    system::get_active_wallpaper()
-}
-
-pub fn custom_bg_cache_dir() -> std::path::PathBuf {
-    system::custom_bg_cache_dir()
-}
-
-pub fn invalidate_wallpaper_thumb(filename: &std::ffi::OsStr) {
-    system::invalidate_wallpaper_thumb(filename);
-}
-
-pub fn list_available_wallpapers() -> Vec<WallpaperItem> {
-    system::list_available_wallpapers()
-}
-
-pub fn inerium_wallpapers_dir() -> std::path::PathBuf {
-    system::inerium_wallpapers_dir()
-}
-
-pub fn set_wallpaper_async(path: String, monitor: Option<String>) {
-    system::set_wallpaper_async(path, monitor);
 }
 
 pub fn is_dnd_active() -> bool {

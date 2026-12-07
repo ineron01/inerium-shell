@@ -1,5 +1,6 @@
 //! Desktop utilities: folder opening, wallpapers, and desktop integration.
 
+pub mod night_light;
 pub mod wallpaper;
 
 use std::os::unix::fs::PermissionsExt;
@@ -7,8 +8,11 @@ use std::path::Path;
 use std::process::Command;
 
 pub use wallpaper::{
-    apply_wallpaper, get_connected_monitors, get_current_wallpapers, get_hyprpaper_conf_path,
-    parse_hyprpaper_conf, serialize_hyprpaper_conf, write_hyprpaper_conf,
+    MonitorTarget, apply_wallpaper, custom_bg_cache_dir, ensure_default_wallpapers,
+    get_active_wallpapers, get_connected_monitors, get_current_wallpapers, get_hyprpaper_conf_path,
+    inerium_extra_wallpapers_dir, inerium_wallpapers_dir, list_connected_monitors,
+    parse_hyprctl_listactive, parse_hyprpaper_conf, scan_wallpapers, serialize_hyprpaper_conf,
+    write_hyprpaper_conf,
 };
 
 /// Opens a directory in the user's default desktop handler (file manager or terminal).

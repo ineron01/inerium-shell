@@ -11,7 +11,7 @@ use inerium_i18n::tr;
 const INERIUM_BINS: &[&str] = &[
     "inerium-ctl",
     "inerium-shell",
-    "inerium-setup",
+    "inerium-settings",
     "inerium-polkit",
     "dolphin-convert",
     "inerium-camera",
@@ -23,6 +23,7 @@ const SHADOW_CHECK_BINS: &[&str] = &[
     "inerium",
     "inerium-ctl",
     "inerium-shell",
+    "inerium-settings",
     "inerium-setup",
     "inerium-polkit",
     "dolphin-convert",
@@ -170,6 +171,65 @@ pub fn hyprland_lua_has_inerium_rules(content: &str) -> bool {
         let code = line.split("--").next().unwrap_or("").trim();
         !code.is_empty() && (code.contains("inerium.rules") || code.contains("inerium/rules"))
     })
+}
+
+/// Finds the byte index of the first Lua `--` comment outside `'...'` and `"..."` string literals.
+fn find_lua_comment_start(line: &str) -> Option<usize> {
+    let bytes = line.as_bytes();
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+
+    for (pos, ch) in line.char_indices() {
+        if let Some(q) = quote {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == q {
+                quote = None;
+            }
+            continue;
+        }
+
+        if ch == '\'' || ch == '"' {
+            quote = Some(ch);
+        } else if ch == '-' && bytes.get(pos + 1).copied() == Some(b'-') {
+            return Some(pos);
+        }
+    }
+    None
+}
+
+/// Returns `true` if any non-comment Lua code portion (before `--` outside strings) references `inerium-setup`.
+pub fn autostart_lua_has_legacy_setup(content: &str) -> bool {
+    content.lines().any(|line| {
+        let code = match find_lua_comment_start(line) {
+            Some(idx) => line.split_at(idx).0,
+            None => line,
+        };
+        code.contains("inerium-setup")
+    })
+}
+
+/// Replaces `inerium-setup` with `inerium-settings` only in non-comment Lua code (before `--` outside strings).
+pub fn patch_autostart_lua_setup(content: &str) -> String {
+    let mut out = String::with_capacity(content.len());
+    for (idx, line) in content.lines().enumerate() {
+        if idx > 0 {
+            out.push('\n');
+        }
+        if let Some(comment_idx) = find_lua_comment_start(line) {
+            let (code, comment) = line.split_at(comment_idx);
+            out.push_str(&code.replace("inerium-setup", "inerium-settings"));
+            out.push_str(comment);
+        } else {
+            out.push_str(&line.replace("inerium-setup", "inerium-settings"));
+        }
+    }
+    if content.ends_with('\n') {
+        out.push('\n');
+    }
+    out
 }
 
 /// Checks if `uwsm/env` has active (non-comment) `SUDO_ASKPASS` or `SSH_ASKPASS`
@@ -446,7 +506,37 @@ fn check_shadowing(home: &Path, fix: bool, counters: &mut CheckCounters) {
             .status();
     }
 
-    if bin_shadows.is_empty() && unit_shadows.is_empty() {
+    let sys_settings_desktop = Path::new("/usr/share/applications/inerium-settings.desktop");
+    let loc_setup_desktop = inerium_hw::sysfs::data_dir().join("applications/inerium-setup.desktop");
+    let desktop_shadow_exists =
+        sys_settings_desktop.exists() && (loc_setup_desktop.exists() || loc_setup_desktop.is_symlink());
+    if desktop_shadow_exists {
+        if fix {
+            match clean_shadow_path(&loc_setup_desktop, home) {
+                Ok(true) => counters.ok(&format!(
+                    "{}: {}",
+                    tr("Removed legacy desktop file", "Удалён устаревший desktop-файл"),
+                    loc_setup_desktop.display()
+                )),
+                Ok(false) => counters.warn(&format!(
+                    "{}: {} ({})",
+                    tr("Protected legacy desktop file kept", "Защищённый устаревший desktop-файл сохранён"),
+                    loc_setup_desktop.display(),
+                    tr("dev repo symlink", "симлинк из ~/Repos")
+                )),
+                Err(e) => counters.fail(&e),
+            }
+        } else {
+            counters.warn(&format!(
+                "{}: {} ({})",
+                tr("Legacy desktop shadow", "Устаревший теневой desktop-файл"),
+                loc_setup_desktop.display(),
+                tr("run 'inerium check --fix'", "запустите 'inerium check --fix'")
+            ));
+        }
+    }
+
+    if bin_shadows.is_empty() && unit_shadows.is_empty() && !desktop_shadow_exists {
         counters.ok(tr(
             "Shadowing: no local overrides shadowing system packages",
             "Тени: локальных перекрытий системных пакетов не обнаружено",
@@ -512,10 +602,43 @@ fn check_config_bridges(cfg_dir: &Path, fix: bool, counters: &mut CheckCounters)
     // 2. Hyprland technical layer (Zone 1)
     let hypr_rules = cfg_dir.join("hypr/inerium/rules.lua");
     if hypr_rules.exists() {
-        counters.ok(tr(
-            "Hyprland technical layer exists (~/.config/hypr/inerium/rules.lua)",
-            "Технический слой Hyprland присутствует (~/.config/hypr/inerium/rules.lua)",
-        ));
+        if let Some(root) = super::init::resolve_asset_root() {
+            match super::init::configs::zone1_needs_sync(&root, cfg_dir) {
+                Ok(false) => counters.ok(tr(
+                    "Hyprland technical layer is up to date (~/.config/hypr/inerium/*.lua)",
+                    "Технический слой Hyprland актуален (~/.config/hypr/inerium/*.lua)",
+                )),
+                Ok(true) if hypr_rules.is_symlink() => counters.warn(&format!(
+                    "{} ({})",
+                    hypr_rules.display(),
+                    tr(
+                        "Zone 1 is outdated, but symlink is not edited automatically",
+                        "Zone 1 устарел, но симлинк не редактируется автоматически"
+                    )
+                )),
+                Ok(true) if fix => match super::init::configs::sync_zone1(&root, cfg_dir, false) {
+                    Ok(_) => counters.ok(tr(
+                        "Updated Hyprland technical layer (~/.config/hypr/inerium/*.lua)",
+                        "Обновлён технический слой Hyprland (~/.config/hypr/inerium/*.lua)",
+                    )),
+                    Err(e) => counters.fail(&e),
+                },
+                Ok(true) => counters.warn(&format!(
+                    "{} ({})",
+                    tr(
+                        "Hyprland technical layer (~/.config/hypr/inerium/*.lua) is outdated",
+                        "Технический слой Hyprland (~/.config/hypr/inerium/*.lua) устарел"
+                    ),
+                    tr("run 'inerium check --fix'", "запустите 'inerium check --fix'")
+                )),
+                Err(e) => counters.warn(&e),
+            }
+        } else {
+            counters.ok(tr(
+                "Hyprland technical layer exists (~/.config/hypr/inerium/rules.lua)",
+                "Технический слой Hyprland присутствует (~/.config/hypr/inerium/rules.lua)",
+            ));
+        }
     } else if fix {
         if let Some(root) = super::init::resolve_asset_root() {
             match super::init::configs::sync_zone1(&root, cfg_dir, false) {
@@ -543,6 +666,56 @@ fn check_config_bridges(cfg_dir: &Path, fix: bool, counters: &mut CheckCounters)
             hypr_rules.display(),
             tr("run 'inerium check --fix'", "запустите 'inerium check --fix'")
         ));
+    }
+
+    // 2b. Hyprland autostart.lua legacy inerium-setup -> inerium-settings
+    let autostart_lua = cfg_dir.join("hypr/config/autostart.lua");
+    if autostart_lua.exists()
+        && let Ok(content) = fs::read_to_string(&autostart_lua)
+        && autostart_lua_has_legacy_setup(&content)
+    {
+        if fix && autostart_lua.is_symlink() {
+            counters.warn(&format!(
+                "{} ({})",
+                autostart_lua.display(),
+                tr(
+                    "symlink is not edited automatically",
+                    "симлинк не редактируется автоматически"
+                )
+            ));
+        } else if fix {
+            match backup_file(&autostart_lua) {
+                Ok(bak) => {
+                    let patched = patch_autostart_lua_setup(&content);
+                    if let Err(e) = fs::write(&autostart_lua, patched) {
+                        counters.fail(&format!(
+                            "{} {}: {e}",
+                            tr("Failed to update", "Не удалось обновить"),
+                            autostart_lua.display()
+                        ));
+                    } else {
+                        counters.ok(&format!(
+                            "{} {} ({}: {})",
+                            tr("Migrated inerium-setup -> inerium-settings in", "Мигрирован inerium-setup -> inerium-settings в"),
+                            autostart_lua.display(),
+                            tr("backup", "бэкап"),
+                            bak.display()
+                        ));
+                    }
+                }
+                Err(e) => counters.fail(&e),
+            }
+        } else {
+            counters.warn(&format!(
+                "{} {} ({})",
+                autostart_lua.display(),
+                tr(
+                    "references legacy 'inerium-setup'",
+                    "содержит устаревший вызов 'inerium-setup'"
+                ),
+                tr("run 'inerium check --fix'", "запустите 'inerium check --fix'")
+            ));
+        }
     }
 
     let hypr_main = cfg_dir.join("hypr/hyprland.lua");
@@ -892,5 +1065,28 @@ export PATH=\"$HOME/.local/bin:$PATH\"
         assert!(!reg_file.exists());
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn test_autostart_lua_legacy_setup_detection_and_patch() {
+        let sample = "\
+-- legacy comment: inerium-setup --first-login
+hl.exec_once(\"inerium-setup --first-login\") -- keep inerium-setup in comment
+hl.exec_cmd(\"uwsm app -- inerium-setup --autostart\")
+hl.exec_cmd(\"uwsm app -- inerium-setup --autostart\") -- keep inerium-setup in comment
+hl.exec_cmd(\"echo \\\"quoted\\\" -- inerium-setup\") -- comment inerium-setup
+hl.exec_once(\"waybar\")
+";
+        assert!(autostart_lua_has_legacy_setup(sample));
+
+        let patched = patch_autostart_lua_setup(sample);
+        assert!(!autostart_lua_has_legacy_setup(&patched));
+        assert!(patched.contains("-- legacy comment: inerium-setup --first-login"));
+        assert!(patched.contains("hl.exec_once(\"inerium-settings --first-login\") -- keep inerium-setup in comment"));
+        assert!(patched.contains("hl.exec_cmd(\"uwsm app -- inerium-settings --autostart\")\n"));
+        assert!(patched.contains("hl.exec_cmd(\"uwsm app -- inerium-settings --autostart\") -- keep inerium-setup in comment"));
+        assert!(patched.contains("hl.exec_cmd(\"echo \\\"quoted\\\" -- inerium-settings\") -- comment inerium-setup"));
+        assert!(patched.contains("hl.exec_once(\"waybar\")"));
+        assert!(patched.ends_with('\n'));
     }
 }
