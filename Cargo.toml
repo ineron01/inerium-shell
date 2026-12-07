@@ -11,6 +11,7 @@ members = [
     "crates/inerium-camera",
     "crates/inerium-polkit",
     "crates/inerium-theme",
+    "crates/inerium-bar",
 ]
 
 [workspace.package]

@@ -987,6 +987,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "inerium-bar"
+version = "0.3.0"
+dependencies = [
+ "async-channel",
+ "gdk4",
+ "gio",
+ "glib",
+ "gtk4",
+ "gtk4-layer-shell",
+ "inerium-i18n",
+ "inerium-theme",
+ "inerium-tools",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "inerium-camera"
 version = "0.3.0"
 dependencies = [

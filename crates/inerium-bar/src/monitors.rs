@@ -1,0 +1,494 @@
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+
+use gdk4::prelude::*;
+use gtk4::prelude::*;
+use gtk4::{Application, ApplicationWindow, Box as GtkBox, CenterBox, Orientation};
+use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
+
+pub const BAR_HEIGHT: i32 = 32;
+pub const BAR_MARGIN_TOP: i32 = 4;
+pub const BAR_MARGIN_X: i32 = 8;
+
+/// Immutable description of a physical/logical monitor relevant to bar layout.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MonitorSpec {
+    pub connector: String,
+    pub width: i32,
+    pub height: i32,
+    pub scale: i32,
+}
+
+/// Changes needed to reconcile the active bar windows with the current monitor list.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct MonitorDiff {
+    pub to_add: Vec<MonitorSpec>,
+    pub to_remove: Vec<String>,
+    pub to_recreate: Vec<MonitorSpec>,
+}
+
+/// Computes a deterministic diff between `current` tracked monitors and `incoming` monitors.
+///
+/// - Ignores empty/whitespace-only connectors.
+/// - Ignores duplicate connectors in `incoming`, preserving the first valid entry.
+/// - Marks disappeared connectors in `to_remove`, new ones in `to_add`, and geometry/scale
+///   changes in `to_recreate`.
+pub fn compute_monitor_diff(
+    current: &HashMap<String, MonitorSpec>,
+    incoming: &[MonitorSpec],
+) -> MonitorDiff {
+    let mut seen: HashSet<&str> = HashSet::new();
+    let mut diff = MonitorDiff::default();
+
+    for spec in incoming {
+        let connector = spec.connector.as_str();
+        if connector.trim().is_empty()
+            || spec.width <= 0
+            || spec.height <= 0
+            || !seen.insert(connector)
+        {
+            continue;
+        }
+
+        match current.get(connector) {
+            None => diff.to_add.push(spec.clone()),
+            Some(existing) => {
+                if existing.width != spec.width
+                    || existing.height != spec.height
+                    || existing.scale != spec.scale
+                {
+                    diff.to_recreate.push(spec.clone());
+                }
+            }
+        }
+    }
+
+    for connector in current.keys() {
+        if !seen.contains(connector.as_str()) {
+            diff.to_remove.push(connector.clone());
+        }
+    }
+    diff.to_remove.sort();
+
+    diff
+}
+
+#[allow(dead_code)]
+struct BarWindowSlot {
+    spec: MonitorSpec,
+    window: ApplicationWindow,
+    left_box: GtkBox,
+    center_box: GtkBox,
+    right_box: GtkBox,
+}
+
+struct ManagerInner {
+    app: Application,
+    display: gdk4::Display,
+    windows: HashMap<String, BarWindowSlot>,
+    subscribed_monitors: Vec<glib::WeakRef<gdk4::Monitor>>,
+    sync_source: Option<glib::SourceId>,
+}
+
+/// Manages per-monitor GTK4 Layer-Shell bar windows and hotplug/geometry updates.
+pub struct MonitorManager {
+    inner: Rc<RefCell<ManagerInner>>,
+}
+
+impl Drop for MonitorManager {
+    fn drop(&mut self) {
+        let (sync_source, windows) = {
+            let mut st = self.inner.borrow_mut();
+            let sync_source = st.sync_source.take();
+            let windows: Vec<ApplicationWindow> =
+                st.windows.drain().map(|(_, slot)| slot.window).collect();
+            (sync_source, windows)
+        };
+
+        if let Some(source_id) = sync_source {
+            source_id.remove();
+        }
+        for win in windows {
+            win.close();
+        }
+    }
+}
+
+impl MonitorManager {
+    /// Initializes the manager for the default GDK display, attaches monitor listeners,
+    /// and creates initial bar windows.
+    pub fn new(app: Application) -> Option<Self> {
+        let display = gdk4::Display::default()?;
+        let inner = Rc::new(RefCell::new(ManagerInner {
+            app,
+            display: display.clone(),
+            windows: HashMap::new(),
+            subscribed_monitors: Vec::new(),
+            sync_source: None,
+        }));
+
+        let monitors = display.monitors();
+        let weak_inner = Rc::downgrade(&inner);
+        monitors.connect_items_changed(move |_, _, _, _| {
+            if let Some(strong) = weak_inner.upgrade() {
+                schedule_sync(&strong);
+            }
+        });
+
+        sync_monitors(&inner);
+        Some(Self { inner })
+    }
+}
+
+fn schedule_sync(inner: &Rc<RefCell<ManagerInner>>) {
+    let mut st = inner.borrow_mut();
+    if st.sync_source.is_some() {
+        return;
+    }
+
+    let weak = Rc::downgrade(inner);
+    let source_id = glib::idle_add_local_once(move || {
+        if let Some(strong) = weak.upgrade() {
+            {
+                let mut st = strong.borrow_mut();
+                st.sync_source = None;
+            }
+            sync_monitors(&strong);
+        }
+    });
+    st.sync_source = Some(source_id);
+}
+
+fn spec_from_gdk_monitor(monitor: &gdk4::Monitor) -> Option<MonitorSpec> {
+    let connector = monitor.connector()?.to_string();
+    if connector.trim().is_empty() {
+        return None;
+    }
+    let geom = monitor.geometry();
+    if geom.width() <= 0 || geom.height() <= 0 {
+        return None;
+    }
+    Some(MonitorSpec {
+        connector,
+        width: geom.width(),
+        height: geom.height(),
+        scale: monitor.scale_factor(),
+    })
+}
+
+fn ensure_monitor_signals(inner: &Rc<RefCell<ManagerInner>>, st: &mut ManagerInner, mon: &gdk4::Monitor) {
+    st.subscribed_monitors.retain(|w| w.upgrade().is_some());
+    let already_subscribed = st
+        .subscribed_monitors
+        .iter()
+        .any(|w| w.upgrade().as_ref() == Some(mon));
+    if already_subscribed {
+        return;
+    }
+
+    st.subscribed_monitors.push(mon.downgrade());
+
+    let weak_connector = Rc::downgrade(inner);
+    mon.connect_notify_local(Some("connector"), move |_, _| {
+        if let Some(strong) = weak_connector.upgrade() {
+            schedule_sync(&strong);
+        }
+    });
+
+    let weak_geometry = Rc::downgrade(inner);
+    mon.connect_notify_local(Some("geometry"), move |_, _| {
+        if let Some(strong) = weak_geometry.upgrade() {
+            schedule_sync(&strong);
+        }
+    });
+
+    let weak_scale = Rc::downgrade(inner);
+    mon.connect_notify_local(Some("scale-factor"), move |_, _| {
+        if let Some(strong) = weak_scale.upgrade() {
+            schedule_sync(&strong);
+        }
+    });
+}
+
+fn sync_monitors(inner: &Rc<RefCell<ManagerInner>>) {
+    // Phase 1: snapshot monitors, compute diff, and extract windows to close while holding borrow.
+    let (app, to_create, windows_to_close, gdk_monitors) = {
+        let mut st = inner.borrow_mut();
+        let model = st.display.monitors();
+        let count = model.n_items();
+
+        let mut incoming: Vec<MonitorSpec> = Vec::with_capacity(count as usize);
+        let mut gdk_monitors: HashMap<String, gdk4::Monitor> = HashMap::new();
+
+        for idx in 0..count {
+            if let Some(obj) = model.item(idx)
+                && let Ok(mon) = obj.downcast::<gdk4::Monitor>()
+            {
+                ensure_monitor_signals(inner, &mut st, &mon);
+                if let Some(spec) = spec_from_gdk_monitor(&mon) {
+                    gdk_monitors
+                        .entry(spec.connector.clone())
+                        .or_insert_with(|| mon.clone());
+                    incoming.push(spec);
+                }
+            }
+        }
+
+        let current: HashMap<String, MonitorSpec> = st
+            .windows
+            .iter()
+            .map(|(k, slot)| (k.clone(), slot.spec.clone()))
+            .collect();
+
+        let diff = compute_monitor_diff(&current, &incoming);
+        let mut windows_to_close: Vec<ApplicationWindow> = Vec::new();
+
+        for connector in &diff.to_remove {
+            if let Some(slot) = st.windows.remove(connector) {
+                windows_to_close.push(slot.window);
+            }
+        }
+        for spec in &diff.to_recreate {
+            if let Some(slot) = st.windows.remove(&spec.connector) {
+                windows_to_close.push(slot.window);
+            }
+        }
+
+        let mut to_create = diff.to_add;
+        to_create.extend(diff.to_recreate);
+
+        (st.app.clone(), to_create, windows_to_close, gdk_monitors)
+    };
+
+    // Phase 2: close removed/recreated windows outside RefCell borrow to prevent reentrancy.
+    for win in windows_to_close {
+        win.close();
+    }
+
+    if to_create.is_empty() {
+        return;
+    }
+
+    // Phase 3: construct and present new windows outside RefCell borrow.
+    let mut created: Vec<(String, BarWindowSlot)> = Vec::with_capacity(to_create.len());
+    for spec in to_create {
+        if let Some(gdk_mon) = gdk_monitors.get(&spec.connector) {
+            let slot = create_bar_window(&app, gdk_mon, spec.clone());
+            created.push((spec.connector, slot));
+        }
+    }
+
+    // Phase 4: store new windows and close any replaced windows outside RefCell borrow.
+    if !created.is_empty() {
+        let mut replaced_windows: Vec<ApplicationWindow> = Vec::new();
+        {
+            let mut st = inner.borrow_mut();
+            for (connector, slot) in created {
+                if let Some(replaced) = st.windows.insert(connector, slot) {
+                    replaced_windows.push(replaced.window);
+                }
+            }
+        }
+        for win in replaced_windows {
+            win.close();
+        }
+    }
+}
+
+fn create_bar_window(
+    app: &Application,
+    gdk_monitor: &gdk4::Monitor,
+    spec: MonitorSpec,
+) -> BarWindowSlot {
+    let window = ApplicationWindow::builder()
+        .application(app)
+        .css_classes(["bar-window"])
+        .build();
+
+    window.init_layer_shell();
+    window.set_namespace(Some("inerium-bar"));
+    window.set_layer(Layer::Top);
+    window.set_keyboard_mode(KeyboardMode::None);
+    window.set_monitor(Some(gdk_monitor));
+
+    window.set_anchor(Edge::Top, true);
+    window.set_anchor(Edge::Left, true);
+    window.set_anchor(Edge::Right, true);
+    window.set_anchor(Edge::Bottom, false);
+
+    window.set_margin(Edge::Top, BAR_MARGIN_TOP);
+    window.set_margin(Edge::Left, BAR_MARGIN_X);
+    window.set_margin(Edge::Right, BAR_MARGIN_X);
+
+    window.set_exclusive_zone(BAR_HEIGHT + BAR_MARGIN_TOP);
+    window.set_default_size(-1, BAR_HEIGHT);
+    window.set_resizable(false);
+
+    let root = CenterBox::builder()
+        .css_classes(["bar-root"])
+        .height_request(BAR_HEIGHT)
+        .build();
+
+    let left_box = GtkBox::builder()
+        .orientation(Orientation::Horizontal)
+        .css_classes(["bar-left"])
+        .build();
+    let center_box = GtkBox::builder()
+        .orientation(Orientation::Horizontal)
+        .css_classes(["bar-center"])
+        .build();
+    let right_box = GtkBox::builder()
+        .orientation(Orientation::Horizontal)
+        .css_classes(["bar-right"])
+        .build();
+
+    root.set_start_widget(Some(&left_box));
+    root.set_center_widget(Some(&center_box));
+    root.set_end_widget(Some(&right_box));
+
+    window.set_child(Some(&root));
+    window.present();
+
+    BarWindowSlot {
+        spec,
+        window,
+        left_box,
+        center_box,
+        right_box,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn spec(connector: &str, width: i32, height: i32, scale: i32) -> MonitorSpec {
+        MonitorSpec {
+            connector: connector.to_string(),
+            width,
+            height,
+            scale,
+        }
+    }
+
+    #[test]
+    fn add_two_monitors() {
+        let current = HashMap::new();
+        let incoming = vec![
+            spec("eDP-2", 2560, 1600, 1),
+            spec("HDMI-A-1", 1920, 1080, 1),
+        ];
+
+        let diff = compute_monitor_diff(&current, &incoming);
+        assert_eq!(diff.to_add, incoming);
+        assert!(diff.to_remove.is_empty());
+        assert!(diff.to_recreate.is_empty());
+    }
+
+    #[test]
+    fn hotplug_remove_one() {
+        let mut current = HashMap::new();
+        current.insert("eDP-2".to_string(), spec("eDP-2", 2560, 1600, 1));
+        current.insert("HDMI-A-1".to_string(), spec("HDMI-A-1", 1920, 1080, 1));
+
+        let incoming = vec![spec("eDP-2", 2560, 1600, 1)];
+        let diff = compute_monitor_diff(&current, &incoming);
+
+        assert!(diff.to_add.is_empty());
+        assert_eq!(diff.to_remove, vec!["HDMI-A-1".to_string()]);
+        assert!(diff.to_recreate.is_empty());
+    }
+
+    #[test]
+    fn geometry_or_scale_change_triggers_recreate() {
+        let mut current = HashMap::new();
+        current.insert("eDP-2".to_string(), spec("eDP-2", 2560, 1600, 1));
+        current.insert("HDMI-A-1".to_string(), spec("HDMI-A-1", 1920, 1080, 1));
+
+        let incoming = vec![
+            spec("eDP-2", 2560, 1600, 2),
+            spec("HDMI-A-1", 3840, 2160, 1),
+        ];
+        let diff = compute_monitor_diff(&current, &incoming);
+
+        assert!(diff.to_add.is_empty());
+        assert!(diff.to_remove.is_empty());
+        assert_eq!(diff.to_recreate, incoming);
+    }
+
+    #[test]
+    fn no_changes_produces_empty_diff() {
+        let mut current = HashMap::new();
+        current.insert("eDP-2".to_string(), spec("eDP-2", 2560, 1600, 1));
+
+        let incoming = vec![spec("eDP-2", 2560, 1600, 1)];
+        let diff = compute_monitor_diff(&current, &incoming);
+
+        assert_eq!(diff, MonitorDiff::default());
+    }
+
+    #[test]
+    fn ignores_empty_and_duplicate_connectors() {
+        let current = HashMap::new();
+        let incoming = vec![
+            spec("", 1920, 1080, 1),
+            spec("   ", 1920, 1080, 1),
+            spec("eDP-2", 2560, 1600, 1),
+            spec("eDP-2", 1920, 1080, 2),
+        ];
+
+        let diff = compute_monitor_diff(&current, &incoming);
+        assert_eq!(diff.to_add, vec![spec("eDP-2", 2560, 1600, 1)]);
+        assert!(diff.to_remove.is_empty());
+        assert!(diff.to_recreate.is_empty());
+    }
+
+    #[test]
+    fn full_disconnect_and_reconnect_dpms_scenario() {
+        let mut current = HashMap::new();
+        current.insert("eDP-2".to_string(), spec("eDP-2", 2560, 1600, 1));
+        current.insert("HDMI-A-1".to_string(), spec("HDMI-A-1", 1920, 1080, 1));
+
+        // DPMS / sleep: all monitors disconnected
+        let disconnect_diff = compute_monitor_diff(&current, &[]);
+        assert!(disconnect_diff.to_add.is_empty());
+        assert_eq!(
+            disconnect_diff.to_remove,
+            vec!["HDMI-A-1".to_string(), "eDP-2".to_string()]
+        );
+        assert!(disconnect_diff.to_recreate.is_empty());
+
+        // Apply disconnect
+        for k in &disconnect_diff.to_remove {
+            current.remove(k);
+        }
+        assert!(current.is_empty());
+
+        // Wakeup: monitors reconnect
+        let reconnect_incoming = vec![
+            spec("eDP-2", 2560, 1600, 1),
+            spec("HDMI-A-1", 1920, 1080, 1),
+        ];
+        let reconnect_diff = compute_monitor_diff(&current, &reconnect_incoming);
+        assert_eq!(reconnect_diff.to_add, reconnect_incoming);
+        assert!(reconnect_diff.to_remove.is_empty());
+        assert!(reconnect_diff.to_recreate.is_empty());
+    }
+
+    #[test]
+    fn ignores_zero_or_negative_geometry() {
+        let current = HashMap::new();
+        let incoming = vec![
+            spec("eDP-2", 0, 0, 1),
+            spec("DP-1", -1920, 1080, 1),
+            spec("HDMI-A-1", 1920, 0, 1),
+            spec("DP-2", 2560, 1600, 1),
+        ];
+
+        let diff = compute_monitor_diff(&current, &incoming);
+        assert_eq!(diff.to_add, vec![spec("DP-2", 2560, 1600, 1)]);
+        assert!(diff.to_remove.is_empty());
+        assert!(diff.to_recreate.is_empty());
+    }
+}

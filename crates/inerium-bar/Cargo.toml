@@ -1,0 +1,21 @@
+[package]
+name = "inerium-bar"
+description = "GTK4 / Layer Shell native status bar for Inerium Shell"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+inerium-i18n = { workspace = true }
+inerium-theme = { workspace = true }
+inerium-tools = { workspace = true }
+gtk4 = { workspace = true }
+gdk4 = { workspace = true }
+gio = { workspace = true }
+glib = { workspace = true }
+async-channel = { workspace = true }
+gtk4-layer-shell = "0.8"
+serde = { workspace = true }
+serde_json = { workspace = true }
