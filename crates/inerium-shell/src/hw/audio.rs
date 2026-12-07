@@ -1,3 +1,13 @@
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing
+    )
+)]
+
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::OnceLock;
@@ -63,9 +73,8 @@ fn parse_wpctl_volume_output(output: &std::process::Output) -> Option<(u32, bool
     }
     let s = String::from_utf8_lossy(&output.stdout);
     let muted = s.contains("MUTED");
-    let parts: Vec<&str> = s.split_whitespace().collect();
-    if parts.len() >= 2
-        && let Ok(val) = parts[1].parse::<f64>()
+    if let Some(part) = s.split_whitespace().nth(1)
+        && let Ok(val) = part.parse::<f64>()
     {
         return Some(((val * 100.0).round() as u32, muted));
     }
