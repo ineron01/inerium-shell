@@ -23,6 +23,8 @@ repository = "https://github.com/ineron01/inerium-shell"
 [workspace.dependencies]
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+toml = "0.8"
+async-channel = "2"
 gtk4 = { version = "0.11", features = ["v4_10"] }
 gdk4 = "0.11"
 gio = "0.22"
