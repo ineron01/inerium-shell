@@ -1,3 +1,5 @@
+#![cfg_attr(not(test), deny(clippy::indexing_slicing))]
+
 use std::process::Command;
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Mutex, OnceLock};
@@ -30,8 +32,8 @@ pub(crate) fn parse_ddc_bus(output: &str) -> Option<String> {
                 .strip_prefix("Display ")
                 .is_some_and(|rest| rest.chars().next().is_some_and(|c| c.is_ascii_digit()));
         }
-        if in_valid_display && let Some(pos) = line.find("/dev/i2c-") {
-            let num: String = line[pos + 9..]
+        if in_valid_display && let Some((_, rest)) = line.split_once("/dev/i2c-") {
+            let num: String = rest
                 .chars()
                 .take_while(|c| c.is_ascii_digit())
                 .collect();
@@ -90,12 +92,9 @@ fn invalidate_ddc_bus() {
 }
 
 fn parse_ddc_getvcp_brief(output: &str) -> Option<u32> {
-    let parts: Vec<&str> = output.split_whitespace().collect();
-    if parts.len() < 4 {
-        return None;
-    }
-    let cur = parts[3].parse::<u32>().ok()?;
-    let pct = if let Some(max) = parts.get(4).and_then(|s| s.parse::<u32>().ok())
+    let mut parts = output.split_whitespace();
+    let cur = parts.nth(3).and_then(|s| s.parse::<u32>().ok())?;
+    let pct = if let Some(max) = parts.next().and_then(|s| s.parse::<u32>().ok())
         && max > 0
         && max != 100
     {
@@ -139,7 +138,9 @@ fn perform_ddc_refresh() {
         if let Some(v) = parse_ddc_getvcp_brief(&s) {
             *DDC_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = v;
             glib::MainContext::default().invoke(move || {
-                crate::views::control_center::on_ddc_updated(v);
+                crate::notify_control_center(
+                    crate::views::control_center::ControlCenterMsg::DdcUpdated(v),
+                );
             });
         }
     }

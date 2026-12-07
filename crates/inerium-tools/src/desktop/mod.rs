@@ -1,5 +1,6 @@
 //! Desktop utilities: folder opening, wallpapers, and desktop integration.
 
+pub mod control_center;
 pub mod night_light;
 pub mod wallpaper;
 

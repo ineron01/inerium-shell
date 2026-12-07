@@ -1,3 +1,5 @@
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
+
 use std::cell::RefCell;
 use std::env;
 use std::fs;
@@ -34,7 +36,10 @@ fn get_sock_path() -> PathBuf {
 
 fn get_cursor_pos() -> (i32, i32) {
     if let Ok(v) = inerium_tools::ipc::hyprland::query_json::<Value>("cursorpos")
-        && let (Some(x), Some(y)) = (v["x"].as_i64(), v["y"].as_i64())
+        && let (Some(x), Some(y)) = (
+            v.get("x").and_then(|v| v.as_i64()),
+            v.get("y").and_then(|v| v.as_i64()),
+        )
     {
         return (x as i32, y as i32);
     }
@@ -64,7 +69,7 @@ struct SafeZone {
 struct AppState {
     app: Option<Application>,
     window: Option<ApplicationWindow>,
-    active_controller: Option<Box<dyn std::any::Any>>,
+    cc_tx: Option<async_channel::Sender<views::control_center::ControlCenterMsg>>,
     current_view: String,
     is_visible: bool,
     safe_zone: Option<SafeZone>,
@@ -77,7 +82,7 @@ thread_local! {
     static STATE: RefCell<AppState> = const { RefCell::new(AppState {
         app: None,
         window: None,
-        active_controller: None,
+        cc_tx: None,
         current_view: String::new(),
         is_visible: false,
         safe_zone: None,
@@ -85,6 +90,20 @@ thread_local! {
         modal_dialog_count: 0,
         css_provider: None,
     }) };
+}
+
+pub fn notify_control_center(msg: views::control_center::ControlCenterMsg) {
+    let tx = STATE.with(|s| {
+        let st = s.borrow();
+        if st.is_visible && st.current_view == "control" {
+            st.cc_tx.clone()
+        } else {
+            None
+        }
+    });
+    if let Some(tx) = tx {
+        let _ = tx.try_send(msg);
+    }
 }
 
 pub fn spawn_inerium_settings(tab: Option<&str>) {
@@ -121,12 +140,15 @@ fn main() {
     let args: Vec<String> = env::args().collect();
 
     // Client mode: if passed a command and not --daemon, send to daemon socket and exit
-    if args.len() > 1 && args[1] != "--daemon" {
+    if let Some(rest) = args.get(1..)
+        && !rest.is_empty()
+        && rest.first().is_some_and(|a| a != "--daemon")
+    {
         let sock = get_sock_path();
         if let Ok(mut stream) = UnixStream::connect(&sock) {
             let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(500)));
             let _ = stream.set_write_timeout(Some(std::time::Duration::from_millis(500)));
-            let msg = format!("{}\n", args[1..].join(" "));
+            let msg = format!("{}\n", rest.join(" "));
             let _ = stream.write_all(msg.as_bytes());
             let mut buf = [0u8; 16];
             let _ = stream.read(&mut buf);
@@ -189,13 +211,9 @@ fn main() {
         views::control_center::warmup_cli_state();
         glib::timeout_add_seconds_local(5, || {
             if let Some(cfg) = hw::night_light::sync_schedule_tick() {
-                let (is_vis, cur_view) = STATE.with(|s| {
-                    let st = s.borrow();
-                    (st.is_visible, st.current_view.clone())
-                });
-                if is_vis && cur_view == "control" {
-                    views::control_center::on_night_light_updated(cfg);
-                }
+                notify_control_center(
+                    views::control_center::ControlCenterMsg::NightLightStateUpdated(cfg),
+                );
             }
             glib::ControlFlow::Continue
         });
@@ -319,35 +337,34 @@ fn main() {
     app.run_with_args(&["inerium-shell"]);
 }
 
-fn cleanup_displaced(win: Option<ApplicationWindow>, ctrl: Option<Box<dyn std::any::Any>>) {
+fn cleanup_displaced(win: Option<ApplicationWindow>) {
     if let Some(w) = win {
         w.close();
     }
-    drop(ctrl);
 }
 
-fn hide_window(state: &mut AppState) -> (Option<ApplicationWindow>, Option<Box<dyn std::any::Any>>) {
+fn hide_window(state: &mut AppState) -> Option<ApplicationWindow> {
     let win = state.window.take();
-    let ctrl = state.active_controller.take();
+    state.cc_tx = None;
     state.is_visible = false;
     state.current_view.clear();
     state.safe_zone = None;
     state.modal_dialog_count = 0;
-    (win, ctrl)
+    win
 }
 
 fn hide_window_and_cleanup() {
-    let (w, c) = STATE.with(|s| hide_window(&mut s.borrow_mut()));
-    cleanup_displaced(w, c);
+    let w = STATE.with(|s| hide_window(&mut s.borrow_mut()));
+    cleanup_displaced(w);
 }
 
 fn show_view_and_cleanup(view_name: &str, preserve_position: bool) {
-    let (w, c) = STATE.with(|s| {
+    let w = STATE.with(|s| {
         let mut st = s.borrow_mut();
         st.current_view = view_name.to_string();
         show_view(&mut st, view_name, preserve_position)
     });
-    cleanup_displaced(w, c);
+    cleanup_displaced(w);
 }
 
 fn handle_command(cmd: &str) {
@@ -361,12 +378,17 @@ fn handle_command(cmd: &str) {
 
     if target == "night-light-sync" {
         let cfg = hw::night_light::sync_from_disk();
-        let (is_vis, cur_view) = STATE.with(|s| {
+        notify_control_center(views::control_center::ControlCenterMsg::NightLightStateUpdated(cfg));
+        return;
+    }
+
+    if target == "reload-config" {
+        let should_reload = STATE.with(|s| {
             let st = s.borrow();
-            (st.is_visible, st.current_view.clone())
+            st.is_visible && st.current_view == "control"
         });
-        if is_vis && cur_view == "control" {
-            views::control_center::on_night_light_updated(cfg);
+        if should_reload {
+            show_view_and_cleanup("control", true);
         }
         return;
     }
@@ -425,9 +447,9 @@ fn handle_command(cmd: &str) {
     show_view_and_cleanup(&target, false);
 }
 
-fn show_view(state: &mut AppState, view_name: &str, preserve_position: bool) -> (Option<ApplicationWindow>, Option<Box<dyn std::any::Any>>) {
+fn show_view(state: &mut AppState, view_name: &str, preserve_position: bool) -> Option<ApplicationWindow> {
     let old_win = state.window.take();
-    let old_ctrl = state.active_controller.take();
+    state.cc_tx = None;
 
     if !preserve_position {
         state.modal_dialog_count = 0;
@@ -435,7 +457,7 @@ fn show_view(state: &mut AppState, view_name: &str, preserve_position: bool) -> 
 
     let app = match state.app.as_ref() {
         Some(a) => a.clone(),
-        None => return (old_win, old_ctrl),
+        None => return old_win,
     };
 
     let (cx, cy, mx, my, mw, mh, m_name) = get_cursor_and_monitor();
@@ -487,13 +509,17 @@ fn show_view(state: &mut AppState, view_name: &str, preserve_position: bool) -> 
         hide_window_and_cleanup();
     };
 
-    let (child, req_w, req_h, new_ctrl) = match view_name {
+    let (child, req_w, req_h) = match view_name {
         "audio" => views::audio::build_audio_view(nav_cb, close_cb),
         "bluetooth" => views::bluetooth::build_bluetooth_view(nav_cb, close_cb),
         "network" => views::network::build_network_view(nav_cb, close_cb),
         "media" => views::media::build_media_view(nav_cb, close_cb),
         "power" => views::power::build_power_menu(close_cb),
-        _ => views::control_center::build_control_center(nav_cb, close_cb),
+        _ => {
+            let (c, w, h, cc_tx) = views::control_center::build_control_center(nav_cb, close_cb);
+            state.cc_tx = Some(cc_tx);
+            (c, w, h)
+        }
     };
 
     let max_h = mh - 44;
@@ -568,7 +594,6 @@ fn show_view(state: &mut AppState, view_name: &str, preserve_position: bool) -> 
 
     win.present();
     state.window = Some(win);
-    state.active_controller = Some(new_ctrl);
     state.is_visible = true;
 
     // Start Safe Zone watcher timer (runs only while is_visible and session matches)
@@ -618,8 +643,8 @@ fn show_view(state: &mut AppState, view_name: &str, preserve_position: bool) -> 
                         let since = sz.outside_since.get_or_insert_with(std::time::Instant::now);
                         if since.elapsed() > std::time::Duration::from_millis(180) {
                             log_debug!("SafeZone closed: cx={}, cy={}, bounds=[{}, {}]x[{}, {}]", cx, cy, x_min, x_max, y_min, y_max);
-                            let (w, c) = hide_window(&mut st);
-                            return (glib::ControlFlow::Break, Some((w, c)));
+                            let w = hide_window(&mut st);
+                            return (glib::ControlFlow::Break, w);
                         }
                     }
                 }
@@ -627,12 +652,12 @@ fn show_view(state: &mut AppState, view_name: &str, preserve_position: bool) -> 
                 (glib::ControlFlow::Continue, None)
             });
 
-            if let Some((w, c)) = res.1 {
-                cleanup_displaced(w, c);
+            if let Some(w) = res.1 {
+                cleanup_displaced(Some(w));
             }
             res.0
         });
     }
 
-    (old_win, old_ctrl)
+    old_win
 }

@@ -1,14 +1,23 @@
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing
+    )
+)]
+
 use std::collections::HashMap;
 
 use gdk4::BUTTON_SECONDARY;
 use gtk4::prelude::*;
 use gtk4::{Button, Label, Orientation};
 use inerium_i18n::{tr, tr_fmt};
-use relm4::ComponentSender;
 
 use super::auth_form::{build_auth_form, AuthFormState};
 use super::backend::{SavedConn, WifiAp};
-use super::{NetworkModel, NetworkMsg};
+use super::NetworkMsg;
 use crate::hw;
 
 pub fn is_open_security(security: &str) -> bool {
@@ -29,7 +38,7 @@ pub fn populate_wifi_list(
     hotspot_active: bool,
     wifi_enabled: bool,
     is_scanning: bool,
-    sender: &ComponentSender<NetworkModel>,
+    tx: &async_channel::Sender<NetworkMsg>,
 ) -> Option<gtk4::Box> {
     while let Some(child) = list_box.first_child() {
         list_box.remove(&child);
@@ -83,11 +92,11 @@ pub fn populate_wifi_list(
         let stop_btn = Button::with_label(tr("󱜡  Stop Hotspot", "󱜡  Выключить точку доступа"));
         stop_btn.add_css_class("cc-chip");
         stop_btn.add_css_class("on");
-        let s = sender.clone();
+        let tx_stop = tx.clone();
         stop_btn.connect_clicked(move |b| {
             b.set_sensitive(false);
             b.set_label(tr("󰑐 Stopping...", "󰑐 Выключение..."));
-            s.input(NetworkMsg::StopHotspot);
+            let _ = tx_stop.try_send(NetworkMsg::StopHotspot);
         });
         card.append(&stop_btn);
 
@@ -282,10 +291,10 @@ pub fn populate_wifi_list(
         chevron_btn.set_cursor_from_name(Some("pointer"));
         chevron_btn.set_tooltip_text(Some(tr("Quick Actions", "Быстрые действия")));
 
-        let s_chev = sender.clone();
+        let tx_chev = tx.clone();
         let ssid_chev = net.ssid.clone();
         chevron_btn.connect_clicked(move |_| {
-            s_chev.input(NetworkMsg::ToggleExpandAp(ssid_chev.clone()));
+            let _ = tx_chev.try_send(NetworkMsg::ToggleExpandAp(ssid_chev.clone()));
         });
         header_row.append(&chevron_btn);
 
@@ -347,7 +356,7 @@ pub fn populate_wifi_list(
         card.set_tooltip_text(Some(&tooltip_text));
 
         // Primary click on main_box -> connect / disconnect / password prompt
-        let s_click = sender.clone();
+        let tx_click = tx.clone();
         let net_item = net.clone();
         let b_ui = badge.clone();
         let main_gesture = gtk4::GestureClick::new();
@@ -360,17 +369,17 @@ pub fn populate_wifi_list(
                 b_ui.set_label(tr("󰑐 Connecting...", "󰑐 Подключение..."));
                 b_ui.set_visible(true);
             }
-            s_click.input(NetworkMsg::SelectAp(net_item.clone()));
+            let _ = tx_click.try_send(NetworkMsg::SelectAp(net_item.clone()));
         });
         main_box.add_controller(main_gesture);
 
         // Right-click gesture (ПКМ) on the entire card -> toggle expand
-        let s_right = sender.clone();
+        let tx_right = tx.clone();
         let ssid_right = net.ssid.clone();
         let right_gesture = gtk4::GestureClick::new();
         right_gesture.set_button(BUTTON_SECONDARY);
         right_gesture.connect_pressed(move |_, _, _, _| {
-            s_right.input(NetworkMsg::ToggleExpandAp(ssid_right.clone()));
+            let _ = tx_right.try_send(NetworkMsg::ToggleExpandAp(ssid_right.clone()));
         });
         card.add_controller(right_gesture);
 
@@ -400,7 +409,7 @@ pub fn populate_wifi_list(
                     "Toggle automatic connection",
                     "Автоматически подключаться к сети",
                 )));
-                let s_auto = sender.clone();
+                let tx_auto = tx.clone();
                 let u_auto = conn.uuid.clone();
                 let cur_auto = conn.autoconnect;
                 let b_auto = auto_btn.clone();
@@ -413,7 +422,7 @@ pub fn populate_wifi_list(
                         b_auto.add_css_class("on");
                         b_auto.set_label(tr("󰑐  Auto: On", "󰑐  Авто: Вкл"));
                     }
-                    s_auto.input(NetworkMsg::ToggleAutoconnect(u_auto.clone(), !cur_auto));
+                    let _ = tx_auto.try_send(NetworkMsg::ToggleAutoconnect(u_auto.clone(), !cur_auto));
                 });
                 drawer.append(&auto_btn);
 
@@ -426,13 +435,13 @@ pub fn populate_wifi_list(
                     "Delete saved Wi-Fi profile and credentials",
                     "Удалить сохранённый профиль и пароль сети",
                 )));
-                let s_forget = sender.clone();
+                let tx_forget = tx.clone();
                 let u_forget = conn.uuid.clone();
                 let b_forget = forget_btn.clone();
                 forget_btn.connect_clicked(move |_| {
                     b_forget.set_sensitive(false);
                     b_forget.set_label(tr("󰑐  Forgetting...", "󰑐  Удаление..."));
-                    s_forget.input(NetworkMsg::ForgetSavedNetwork(u_forget.clone()));
+                    let _ = tx_forget.try_send(NetworkMsg::ForgetSavedNetwork(u_forget.clone()));
                 });
                 drawer.append(&forget_btn);
 
@@ -447,9 +456,9 @@ pub fn populate_wifi_list(
                             "Open network sign-in page in browser",
                             "Открыть страницу авторизации в браузере",
                         )));
-                        let s_portal = sender.clone();
+                        let tx_portal = tx.clone();
                         portal_btn.connect_clicked(move |_| {
-                            s_portal.input(NetworkMsg::OpenCaptivePortal);
+                            let _ = tx_portal.try_send(NetworkMsg::OpenCaptivePortal);
                         });
                         drawer.append(&portal_btn);
                     }
@@ -457,26 +466,26 @@ pub fn populate_wifi_list(
                     let disc_btn = Button::with_label(tr("󱚼  Disconnect", "󱚼  Отключиться"));
                     disc_btn.add_css_class("drawer-chip");
                     disc_btn.set_hexpand(true);
-                    let s_disc = sender.clone();
+                    let tx_disc = tx.clone();
                     let net_disc = net.clone();
                     let b_disc = disc_btn.clone();
                     disc_btn.connect_clicked(move |_| {
                         b_disc.set_sensitive(false);
                         b_disc.set_label(tr("󰑐  Disconnecting...", "󰑐  Отключение..."));
-                        s_disc.input(NetworkMsg::SelectAp(net_disc.clone()));
+                        let _ = tx_disc.try_send(NetworkMsg::SelectAp(net_disc.clone()));
                     });
                     drawer.append(&disc_btn);
                 } else {
                     let conn_btn = Button::with_label(tr("󰄬  Connect", "󰄬  Подключить"));
                     conn_btn.add_css_class("drawer-chip");
                     conn_btn.set_hexpand(true);
-                    let s_c = sender.clone();
+                    let tx_c = tx.clone();
                     let net_c = net.clone();
                     let b_conn = conn_btn.clone();
                     conn_btn.connect_clicked(move |_| {
                         b_conn.set_sensitive(false);
                         b_conn.set_label(tr("󰑐  Connecting...", "󰑐  Подключение..."));
-                        s_c.input(NetworkMsg::SelectAp(net_c.clone()));
+                        let _ = tx_c.try_send(NetworkMsg::SelectAp(net_c.clone()));
                     });
                     drawer.append(&conn_btn);
                 }
@@ -508,9 +517,9 @@ pub fn populate_wifi_list(
                             "Open network sign-in page in browser",
                             "Открыть страницу авторизации в браузере",
                         )));
-                        let s_portal = sender.clone();
+                        let tx_portal = tx.clone();
                         portal_btn.connect_clicked(move |_| {
-                            s_portal.input(NetworkMsg::OpenCaptivePortal);
+                            let _ = tx_portal.try_send(NetworkMsg::OpenCaptivePortal);
                         });
                         drawer.append(&portal_btn);
                     }
@@ -518,26 +527,26 @@ pub fn populate_wifi_list(
                     let disc_btn = Button::with_label(tr("󱚼  Disconnect", "󱚼  Отключиться"));
                     disc_btn.add_css_class("drawer-chip");
                     disc_btn.set_hexpand(true);
-                    let s_disc = sender.clone();
+                    let tx_disc = tx.clone();
                     let net_disc = net.clone();
                     let b_disc = disc_btn.clone();
                     disc_btn.connect_clicked(move |_| {
                         b_disc.set_sensitive(false);
                         b_disc.set_label(tr("󰑐  Disconnecting...", "󰑐  Отключение..."));
-                        s_disc.input(NetworkMsg::SelectAp(net_disc.clone()));
+                        let _ = tx_disc.try_send(NetworkMsg::SelectAp(net_disc.clone()));
                     });
                     drawer.append(&disc_btn);
                 } else {
                     let conn_btn = Button::with_label(tr("󰄬  Connect", "󰄬  Подключить"));
                     conn_btn.add_css_class("drawer-chip");
                     conn_btn.set_hexpand(true);
-                    let s_c = sender.clone();
+                    let tx_c = tx.clone();
                     let net_c = net.clone();
                     let b_conn = conn_btn.clone();
                     conn_btn.connect_clicked(move |_| {
                         b_conn.set_sensitive(false);
                         b_conn.set_label(tr("󰑐 Connecting...", "󰑐 Подключение..."));
-                        s_c.input(NetworkMsg::SelectAp(net_c.clone()));
+                        let _ = tx_c.try_send(NetworkMsg::SelectAp(net_c.clone()));
                     });
                     drawer.append(&conn_btn);
 
@@ -562,7 +571,7 @@ pub fn populate_wifi_list(
                 }
             } else {
                 // In-Place Authentication Drawer (WPA2/WPA3-Personal or 802.1X Enterprise)
-                let auth_drawer = build_auth_form(net, auth_state, sender);
+                let auth_drawer = build_auth_form(net, auth_state, tx);
                 card.append(&auth_drawer);
             }
         }

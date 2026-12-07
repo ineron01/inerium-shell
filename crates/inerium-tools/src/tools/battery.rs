@@ -558,13 +558,16 @@ fn run_watch(waybar: bool) {
     let mut last_saved_time = Instant::now() - Duration::from_secs(60);
 
     loop {
-        if cached_paths.is_none() || last_scan.elapsed() >= Duration::from_secs(30) {
+        if last_scan.elapsed() >= Duration::from_secs(30) {
             cached_paths = Some(scan_power_supplies());
             last_scan = Instant::now();
         }
 
         let (mut info, raw_rate, raw_power) = {
-            let (bats, acs) = cached_paths.as_ref().unwrap();
+            let (bats, acs) = cached_paths.get_or_insert_with(|| {
+                last_scan = Instant::now();
+                scan_power_supplies()
+            });
             match query_battery_from_paths(bats, acs, &backend) {
                 Some(res) => res,
                 None => {

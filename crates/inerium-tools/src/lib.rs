@@ -1,5 +1,7 @@
 //! inerium-tools — Shared system core for Inerium Waybar providers and desktop daemons.
 
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
+
 extern crate self as inerium_tools;
 
 pub mod sys;
@@ -12,4 +14,4 @@ pub use inerium_hw as hw;
 pub use sys::*;
 pub use ipc::*;
 pub use format::*;
-pub use desktop::{night_light, open_folder, wallpaper};
+pub use desktop::{control_center, night_light, open_folder, wallpaper};

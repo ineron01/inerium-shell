@@ -1,6 +1,8 @@
 //! inerium-hw — Unified hardware abstraction and sysfs telemetry library.
 //! Portable across generic Linux platforms with dynamic vendor discovery and feature gates.
 
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
+
 pub mod sysfs;
 pub mod battery;
 pub mod cooling;

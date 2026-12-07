@@ -1,10 +1,19 @@
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing
+    )
+)]
+
 use gtk4::prelude::*;
 use gtk4::{Button, CheckButton, Label, Orientation};
 use inerium_i18n::tr;
-use relm4::ComponentSender;
 
 use super::backend::WifiAp;
-use super::{NetworkModel, NetworkMsg};
+use super::NetworkMsg;
 
 #[derive(Clone, Debug, Default)]
 pub struct AuthFormState {
@@ -29,7 +38,7 @@ pub fn is_auth_input_valid(is_enterprise: bool, identity: &str, password: &str) 
 pub fn build_auth_form(
     net: &WifiAp,
     auth_state: Option<&AuthFormState>,
-    sender: &ComponentSender<NetworkModel>,
+    tx: &async_channel::Sender<NetworkMsg>,
 ) -> gtk4::Box {
     let drawer = gtk4::Box::new(Orientation::Vertical, 6);
     drawer.add_css_class("card-drawer-inner");
@@ -56,10 +65,10 @@ pub fn build_auth_form(
         conn_btn.set_sensitive(is_valid_init);
         conn_btn.set_label(tr("󰄬 Connect", "󰄬 Подключить"));
     }
-    let s_sub = sender.clone();
+    let tx_sub = tx.clone();
     let ssid_sub = net.ssid.clone();
     conn_btn.connect_clicked(move |_| {
-        s_sub.input(NetworkMsg::SubmitAuth(ssid_sub.clone()));
+        let _ = tx_sub.try_send(NetworkMsg::SubmitAuth(ssid_sub.clone()));
     });
 
     // 1. Identity field (Enterprise only)
@@ -91,9 +100,11 @@ pub fn build_auth_form(
         } else {
             pass_entry.clone().upcast()
         };
-        glib::idle_add_local(move || {
-            focus_target.grab_focus();
-            glib::ControlFlow::Break
+        let target_weak = focus_target.downgrade();
+        glib::idle_add_local_once(move || {
+            if let Some(target) = target_weak.upgrade() {
+                target.grab_focus();
+            }
         });
     }
 
@@ -115,30 +126,30 @@ pub fn build_auth_form(
 
     let chk_p = check_valid.clone();
     let b_p = b_conn.clone();
-    let s_pass = sender.clone();
+    let tx_pass = tx.clone();
     pass_entry.connect_changed(move |e| {
         b_p.set_sensitive(chk_p());
-        s_pass.input(NetworkMsg::PasswordInput(e.text().to_string()));
+        let _ = tx_pass.try_send(NetworkMsg::PasswordInput(e.text().to_string()));
     });
 
-    let s_act_pass = sender.clone();
+    let tx_act_pass = tx.clone();
     let ssid_act_pass = net.ssid.clone();
     pass_entry.connect_activate(move |_| {
-        s_act_pass.input(NetworkMsg::SubmitAuth(ssid_act_pass.clone()));
+        let _ = tx_act_pass.try_send(NetworkMsg::SubmitAuth(ssid_act_pass.clone()));
     });
 
     if let Some(ref id_entry) = id_entry_opt {
         let chk_id = check_valid;
         let b_id = b_conn;
-        let s_id = sender.clone();
+        let tx_id = tx.clone();
         id_entry.connect_changed(move |e| {
             b_id.set_sensitive(chk_id());
-            s_id.input(NetworkMsg::IdentityInput(e.text().to_string()));
+            let _ = tx_id.try_send(NetworkMsg::IdentityInput(e.text().to_string()));
         });
-        let s_act_id = sender.clone();
+        let tx_act_id = tx.clone();
         let ssid_act_id = net.ssid.clone();
         id_entry.connect_activate(move |_| {
-            s_act_id.input(NetworkMsg::SubmitAuth(ssid_act_id.clone()));
+            let _ = tx_act_id.try_send(NetworkMsg::SubmitAuth(ssid_act_id.clone()));
         });
     }
 
@@ -155,9 +166,9 @@ pub fn build_auth_form(
             "Skip CA server certificate validation (recommended for university networks)",
             "Не проверять сертификат CA (рекомендуется для университетских сетей)",
         )));
-        let s_ca = sender.clone();
+        let tx_ca = tx.clone();
         ca_check.connect_toggled(move |_| {
-            s_ca.input(NetworkMsg::ToggleNoCaCert);
+            let _ = tx_ca.try_send(NetworkMsg::ToggleNoCaCert);
         });
         drawer.append(&ca_check);
     }

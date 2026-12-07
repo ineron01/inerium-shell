@@ -1,5 +1,7 @@
 //! inerium-ctl — Multicall binary and IPC controller for Inerium desktop tools.
 
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
+
 use std::env;
 use std::path::Path;
 use std::process;

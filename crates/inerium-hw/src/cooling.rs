@@ -324,7 +324,7 @@ pub fn read_cpu_temp_from_base(base: &Path) -> Option<i32> {
 
 pub fn read_cpu_temp() -> Option<i32> {
     {
-        let guard = CACHED_CPU_TEMP_PATH.lock().unwrap();
+        let guard = CACHED_CPU_TEMP_PATH.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(ref path) = *guard
             && let Some(val) = read_sysfs_u32(path)
         {
@@ -334,6 +334,6 @@ pub fn read_cpu_temp() -> Option<i32> {
 
     let found = find_cpu_temp_path_from_base(Path::new("/sys/class/hwmon"))?;
     let val = read_sysfs_u32(&found)?;
-    *CACHED_CPU_TEMP_PATH.lock().unwrap() = Some(found);
+    *CACHED_CPU_TEMP_PATH.lock().unwrap_or_else(|e| e.into_inner()) = Some(found);
     Some((val / 1000) as i32)
 }

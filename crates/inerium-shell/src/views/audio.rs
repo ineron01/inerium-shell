@@ -1,14 +1,23 @@
-use std::cell::Cell;
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing
+    )
+)]
+
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{channel, Sender};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Sender, channel};
 use std::time::Duration;
 
 use gtk4::prelude::*;
 use gtk4::{Align, Button, Label, Orientation};
 use inerium_i18n::tr;
-use relm4::prelude::*;
 
 use crate::hw::{self, AudioSink, AudioSource};
 
@@ -18,28 +27,6 @@ enum AudioWorkerCmd {
     ToggleMicMute,
     SelectSink(u32),
     SelectSource(u32),
-}
-
-pub struct AudioViewModel {
-    out_volume: u32,
-    out_muted: bool,
-    out_available: bool,
-    mic_volume: u32,
-    mic_muted: bool,
-    mic_available: bool,
-    devices_initialized: bool,
-    last_sinks: Vec<(u32, String, bool)>,
-    last_sources: Vec<(u32, String, bool)>,
-    sink_rows: Vec<(u32, glib::WeakRef<Button>, glib::WeakRef<Label>)>,
-    source_rows: Vec<(u32, glib::WeakRef<Button>, glib::WeakRef<Label>)>,
-    out_scale: glib::WeakRef<gtk4::Scale>,
-    mic_scale: glib::WeakRef<gtk4::Scale>,
-    list_box: glib::WeakRef<gtk4::Box>,
-    syncing_sliders: Rc<Cell<bool>>,
-    poll_in_flight: Arc<AtomicBool>,
-    worker_tx: Sender<AudioWorkerCmd>,
-    nav_cb: std::boxed::Box<dyn Fn(&str) + 'static>,
-    close_cb: std::boxed::Box<dyn Fn() + 'static>,
 }
 
 #[derive(Debug)]
@@ -61,9 +48,33 @@ pub enum AudioMsg {
     Back,
 }
 
-pub struct AudioInit {
-    pub nav_cb: std::boxed::Box<dyn Fn(&str) + 'static>,
-    pub close_cb: std::boxed::Box<dyn Fn() + 'static>,
+struct AudioState {
+    out_volume: u32,
+    out_muted: bool,
+    out_available: bool,
+    mic_volume: u32,
+    mic_muted: bool,
+    mic_available: bool,
+    devices_initialized: bool,
+    last_sinks: Vec<(u32, String, bool)>,
+    last_sources: Vec<(u32, String, bool)>,
+    sink_rows: Vec<(u32, glib::WeakRef<Button>, glib::WeakRef<Label>)>,
+    source_rows: Vec<(u32, glib::WeakRef<Button>, glib::WeakRef<Label>)>,
+    syncing_sliders: Rc<Cell<bool>>,
+    poll_in_flight: Arc<AtomicBool>,
+    worker_tx: Sender<AudioWorkerCmd>,
+    nav_cb: Box<dyn Fn(&str) + 'static>,
+    close_cb: Box<dyn Fn() + 'static>,
+}
+
+struct ViewWidgets {
+    out_mute_btn: Button,
+    out_scale: gtk4::Scale,
+    out_pct_lbl: Label,
+    mic_mute_btn: Button,
+    mic_scale: gtk4::Scale,
+    mic_pct_lbl: Label,
+    list_box: gtk4::Box,
 }
 
 fn is_headphone_name(name: &str) -> bool {
@@ -73,13 +84,53 @@ fn is_headphone_name(name: &str) -> bool {
         .any(|kw| lower.contains(kw))
 }
 
+fn sync_output_ui(widgets: &ViewWidgets, state: &AudioState) {
+    widgets
+        .out_mute_btn
+        .set_css_classes(if state.out_muted {
+            &["cc-slider-ico", "muted"]
+        } else {
+            &["cc-slider-ico"]
+        });
+    widgets
+        .out_mute_btn
+        .set_label(if state.out_muted { "󰝟" } else { "󰕾" });
+    widgets.out_mute_btn.set_sensitive(state.out_available);
+    widgets.out_scale.set_sensitive(state.out_available);
+    widgets.out_pct_lbl.set_label(&if state.out_available {
+        format!("{}%", state.out_volume)
+    } else {
+        "--%".to_string()
+    });
+}
+
+fn sync_mic_ui(widgets: &ViewWidgets, state: &AudioState) {
+    widgets
+        .mic_mute_btn
+        .set_css_classes(if state.mic_muted {
+            &["cc-slider-ico", "muted"]
+        } else {
+            &["cc-slider-ico"]
+        });
+    widgets
+        .mic_mute_btn
+        .set_label(if state.mic_muted { "󰍭" } else { "󰍬" });
+    widgets.mic_mute_btn.set_sensitive(state.mic_available);
+    widgets.mic_scale.set_sensitive(state.mic_available);
+    widgets.mic_pct_lbl.set_label(&if state.mic_available {
+        format!("{}%", state.mic_volume)
+    } else {
+        "--%".to_string()
+    });
+}
+
 #[allow(clippy::type_complexity)]
 fn rebuild_device_list(
     list_box: &gtk4::Box,
     sinks: &[AudioSink],
     sources: &[AudioSource],
     audio_available: bool,
-    sender: &ComponentSender<AudioViewModel>,
+    tx: &async_channel::Sender<AudioMsg>,
 ) -> (
     Vec<(u32, glib::WeakRef<Button>, glib::WeakRef<Label>)>,
     Vec<(u32, glib::WeakRef<Button>, glib::WeakRef<Label>)>,
@@ -154,9 +205,9 @@ fn rebuild_device_list(
             row.set_child(Some(&inner));
 
             let s_id = sink.id;
-            let s_sender = sender.clone();
+            let s_tx = tx.clone();
             row.connect_clicked(move |_| {
-                s_sender.input(AudioMsg::SelectSink(s_id));
+                let _ = s_tx.try_send(AudioMsg::SelectSink(s_id));
             });
 
             list_box.append(&row);
@@ -211,9 +262,9 @@ fn rebuild_device_list(
             row.set_child(Some(&inner));
 
             let src_id = source.id;
-            let src_sender = sender.clone();
+            let src_tx = tx.clone();
             row.connect_clicked(move |_| {
-                src_sender.input(AudioMsg::SelectSource(src_id));
+                let _ = src_tx.try_send(AudioMsg::SelectSource(src_id));
             });
 
             list_box.append(&row);
@@ -224,418 +275,420 @@ fn rebuild_device_list(
     (sink_rows, source_rows)
 }
 
-#[relm4::component(pub)]
-impl SimpleComponent for AudioViewModel {
-    type Input = AudioMsg;
-    type Output = ();
-    type Init = AudioInit;
+fn build_widgets(
+    tx: &async_channel::Sender<AudioMsg>,
+    syncing_sliders: &Rc<Cell<bool>>,
+) -> (gtk4::Box, ViewWidgets) {
+    let root = gtk4::Box::new(Orientation::Vertical, 10);
+    root.add_css_class("popup-container");
+    root.set_size_request(380, -1);
 
-    view! {
-        #[root]
-        gtk4::Box {
-            add_css_class: "popup-container",
-            set_orientation: Orientation::Vertical,
-            set_spacing: 10,
-            set_size_request: (380, -1),
+    // Header
+    let header = gtk4::Box::new(Orientation::Horizontal, 8);
+    header.set_valign(Align::Center);
 
-            // Header
-            gtk4::Box {
-                set_orientation: Orientation::Horizontal,
-                set_spacing: 8,
-                set_valign: Align::Center,
-
-                gtk4::Button {
-                    add_css_class: "back-btn",
-                    set_label: &tr("‹ Back", "‹ Назад"),
-                    set_valign: Align::Center,
-                    connect_clicked => AudioMsg::Back,
-                },
-
-                gtk4::Label {
-                    add_css_class: "cc-host",
-                    set_label: &tr("Audio Devices", "Аудиоустройства"),
-                    set_hexpand: true,
-                    set_xalign: 0.0,
-                    set_valign: Align::Center,
-                },
-
-                gtk4::Button {
-                    add_css_class: "cc-chip",
-                    set_label: &tr("󰕾  Mixer", "󰕾  Микшер"),
-                    set_valign: Align::Center,
-                    connect_clicked => AudioMsg::OpenMixer,
-                },
-            },
-
-            // Volume Sliders Card
-            gtk4::Box {
-                add_css_class: "cc-card",
-                set_orientation: Orientation::Vertical,
-                set_spacing: 8,
-
-                // Output Row
-                gtk4::Box {
-                    set_orientation: Orientation::Horizontal,
-                    set_spacing: 8,
-
-                    #[name = "out_mute_btn"]
-                    gtk4::Button {
-                        add_css_class: "cc-slider-ico",
-                        #[watch]
-                        set_css_classes: if model.out_muted { &["cc-slider-ico", "muted"] } else { &["cc-slider-ico"] },
-                        #[watch]
-                        set_label: if model.out_muted { "󰝟" } else { "󰕾" },
-                        #[watch]
-                        set_sensitive: model.out_available,
-                        set_tooltip_text: Some(tr("Mute Output", "Заглушить вывод")),
-                        connect_clicked => AudioMsg::ToggleOutputMute,
-                    },
-
-                    #[name = "out_scale"]
-                    gtk4::Scale {
-                        add_css_class: "cc-scale",
-                        set_orientation: Orientation::Horizontal,
-                        set_range: (0.0, 150.0),
-                        set_hexpand: true,
-                        #[watch]
-                        set_sensitive: model.out_available,
-                        set_value: model.out_volume as f64,
-                        connect_value_changed[sender, syncing = model.syncing_sliders.clone()] => move |sc| {
-                            if syncing.get() {
-                                return;
-                            }
-                            sender.input(AudioMsg::SetOutputVolume(sc.value().round() as u32));
-                        },
-                    },
-
-                    #[name = "out_pct_lbl"]
-                    gtk4::Label {
-                        add_css_class: "cc-pct",
-                        #[watch]
-                        set_label: &if model.out_available {
-                            format!("{}%", model.out_volume)
-                        } else {
-                            "--%".to_string()
-                        },
-                    },
-                },
-
-                // Input Row
-                gtk4::Box {
-                    set_orientation: Orientation::Horizontal,
-                    set_spacing: 8,
-
-                    #[name = "mic_mute_btn"]
-                    gtk4::Button {
-                        add_css_class: "cc-slider-ico",
-                        #[watch]
-                        set_css_classes: if model.mic_muted { &["cc-slider-ico", "muted"] } else { &["cc-slider-ico"] },
-                        #[watch]
-                        set_label: if model.mic_muted { "󰍭" } else { "󰍬" },
-                        #[watch]
-                        set_sensitive: model.mic_available,
-                        set_tooltip_text: Some(tr("Mute Microphone", "Заглушить микрофон")),
-                        connect_clicked => AudioMsg::ToggleMicMute,
-                    },
-
-                    #[name = "mic_scale"]
-                    gtk4::Scale {
-                        add_css_class: "cc-scale",
-                        set_orientation: Orientation::Horizontal,
-                        set_range: (0.0, 150.0),
-                        set_hexpand: true,
-                        #[watch]
-                        set_sensitive: model.mic_available,
-                        set_value: model.mic_volume as f64,
-                        connect_value_changed[sender, syncing = model.syncing_sliders.clone()] => move |sc| {
-                            if syncing.get() {
-                                return;
-                            }
-                            sender.input(AudioMsg::SetMicVolume(sc.value().round() as u32));
-                        },
-                    },
-
-                    #[name = "mic_pct_lbl"]
-                    gtk4::Label {
-                        add_css_class: "cc-pct",
-                        #[watch]
-                        set_label: &if model.mic_available {
-                            format!("{}%", model.mic_volume)
-                        } else {
-                            "--%".to_string()
-                        },
-                    },
-                },
-            },
-
-            // Devices List
-            gtk4::ScrolledWindow {
-                add_css_class: "list-scroll",
-                set_policy: (gtk4::PolicyType::Never, gtk4::PolicyType::External),
-                set_overlay_scrolling: false,
-                set_propagate_natural_height: true,
-                set_min_content_height: 140,
-                set_max_content_height: 260,
-                set_vexpand: true,
-
-                #[name = "list_box"]
-                gtk4::Box {
-                    set_orientation: Orientation::Vertical,
-                    set_spacing: 4,
-                },
-            },
-        }
-    }
-
-    fn init(
-        init: Self::Init,
-        root: Self::Root,
-        sender: ComponentSender<Self>,
-    ) -> ComponentParts<Self> {
-        let (worker_tx, worker_rx) = channel::<AudioWorkerCmd>();
-        let poll_in_flight = Arc::new(AtomicBool::new(false));
-        let poll_guard = poll_in_flight.clone();
-        let worker_sender = sender.clone();
-
-        std::thread::spawn(move || {
-            while let Ok(cmd) = worker_rx.recv() {
-                let is_poll = matches!(cmd, AudioWorkerCmd::Refresh { is_poll: true });
-                match cmd {
-                    AudioWorkerCmd::Refresh { .. } => {}
-                    AudioWorkerCmd::ToggleOutputMute => hw::toggle_volume_mute_sync(),
-                    AudioWorkerCmd::ToggleMicMute => hw::toggle_mic_mute_sync(),
-                    AudioWorkerCmd::SelectSink(id) => hw::set_default_sink_sync(id),
-                    AudioWorkerCmd::SelectSource(id) => hw::set_default_source_sync(id),
-                }
-
-                let sink_state = hw::get_sink_volume_state();
-                let source_state = hw::get_source_volume_state();
-                let (sinks, sources) = hw::list_audio_devices();
-
-                if is_poll {
-                    poll_guard.store(false, Ordering::Release);
-                }
-
-                if worker_sender
-                    .input_sender()
-                    .send(AudioMsg::StateLoaded {
-                        sink_state,
-                        source_state,
-                        sinks,
-                        sources,
-                    })
-                    .is_err()
-                {
-                    break;
-                }
-            }
+    let back_btn = Button::with_label(tr("‹ Back", "‹ Назад"));
+    back_btn.add_css_class("back-btn");
+    back_btn.set_valign(Align::Center);
+    {
+        let tx = tx.clone();
+        back_btn.connect_clicked(move |_| {
+            let _ = tx.try_send(AudioMsg::Back);
         });
+    }
 
-        let model = AudioViewModel {
-            out_volume: 0,
-            out_muted: false,
-            out_available: false,
-            mic_volume: 0,
-            mic_muted: false,
-            mic_available: false,
-            devices_initialized: false,
-            last_sinks: Vec::new(),
-            last_sources: Vec::new(),
-            sink_rows: Vec::new(),
-            source_rows: Vec::new(),
-            out_scale: glib::WeakRef::new(),
-            mic_scale: glib::WeakRef::new(),
-            list_box: glib::WeakRef::new(),
-            syncing_sliders: Rc::new(Cell::new(false)),
-            poll_in_flight,
-            worker_tx,
-            nav_cb: init.nav_cb,
-            close_cb: init.close_cb,
-        };
+    let title_lbl = Label::new(Some(tr("Audio Devices", "Аудиоустройства")));
+    title_lbl.add_css_class("cc-host");
+    title_lbl.set_hexpand(true);
+    title_lbl.set_xalign(0.0);
+    title_lbl.set_valign(Align::Center);
 
-        let widgets = view_output!();
-
-        let loading = Label::new(Some(tr("Loading audio devices…", "Загрузка аудиоустройств…")));
-        loading.add_css_class("cc-label");
-        loading.set_halign(Align::Center);
-        loading.set_margin_top(24);
-        widgets.list_box.append(&loading);
-
-        let mut model = model;
-        model.out_scale = widgets.out_scale.downgrade();
-        model.mic_scale = widgets.mic_scale.downgrade();
-        model.list_box = widgets.list_box.downgrade();
-
-        // Trigger initial background load
-        let _ = model.worker_tx.send(AudioWorkerCmd::Refresh { is_poll: false });
-
-        // Periodic polling while popup is mapped
-        let root_weak = root.downgrade();
-        let poll_sender = sender.clone();
-        glib::timeout_add_local(Duration::from_millis(1800), move || {
-            let Some(r) = root_weak.upgrade() else {
-                return glib::ControlFlow::Break;
-            };
-            if r.is_mapped()
-                && poll_sender.input_sender().send(AudioMsg::Poll).is_err()
-            {
-                return glib::ControlFlow::Break;
-            }
-            glib::ControlFlow::Continue
+    let mixer_btn = Button::with_label(tr("󰕾  Mixer", "󰕾  Микшер"));
+    mixer_btn.add_css_class("cc-chip");
+    mixer_btn.set_valign(Align::Center);
+    {
+        let tx = tx.clone();
+        mixer_btn.connect_clicked(move |_| {
+            let _ = tx.try_send(AudioMsg::OpenMixer);
         });
-
-        ComponentParts { model, widgets }
     }
 
-    fn update(&mut self, msg: Self::Input, sender: ComponentSender<Self>) {
-        match msg {
-            AudioMsg::SetOutputVolume(val) => {
-                if self.out_volume == val {
-                    return;
-                }
-                self.out_volume = val;
-                hw::set_volume(val);
-            }
-            AudioMsg::ToggleOutputMute => {
-                self.out_muted = !self.out_muted;
-                let _ = self.worker_tx.send(AudioWorkerCmd::ToggleOutputMute);
-            }
-            AudioMsg::SetMicVolume(val) => {
-                if self.mic_volume == val {
-                    return;
-                }
-                self.mic_volume = val;
-                hw::set_mic_volume(val);
-            }
-            AudioMsg::ToggleMicMute => {
-                self.mic_muted = !self.mic_muted;
-                let _ = self.worker_tx.send(AudioWorkerCmd::ToggleMicMute);
-            }
-            AudioMsg::SelectSink(id) => {
-                for (s_id, row, badge) in &self.sink_rows {
-                    if let (Some(r), Some(b)) = (row.upgrade(), badge.upgrade()) {
-                        if *s_id == id {
-                            r.add_css_class("active");
-                            b.set_label(tr("󰄬  Active", "󰄬  Активен"));
-                            b.set_visible(true);
-                        } else {
-                            r.remove_css_class("active");
-                            b.set_label("");
-                            b.set_visible(false);
-                        }
-                    }
-                }
-                let _ = self.worker_tx.send(AudioWorkerCmd::SelectSink(id));
-            }
-            AudioMsg::SelectSource(id) => {
-                for (s_id, row, badge) in &self.source_rows {
-                    if let (Some(r), Some(b)) = (row.upgrade(), badge.upgrade()) {
-                        if *s_id == id {
-                            r.add_css_class("active");
-                            b.set_label(tr("󰄬  Active", "󰄬  Активен"));
-                            b.set_visible(true);
-                        } else {
-                            r.remove_css_class("active");
-                            b.set_label("");
-                            b.set_visible(false);
-                        }
-                    }
-                }
-                let _ = self.worker_tx.send(AudioWorkerCmd::SelectSource(id));
-            }
-            AudioMsg::Poll => {
-                if self
-                    .poll_in_flight
-                    .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-                    .is_ok()
-                    && self
-                        .worker_tx
-                        .send(AudioWorkerCmd::Refresh { is_poll: true })
-                        .is_err()
-                {
-                    self.poll_in_flight.store(false, Ordering::Release);
-                }
-            }
-            AudioMsg::StateLoaded {
-                sink_state,
-                source_state,
-                sinks,
-                sources,
-            } => {
-                self.syncing_sliders.set(true);
-                if let Some((vol, muted)) = sink_state {
-                    self.out_available = true;
-                    self.out_volume = vol;
-                    self.out_muted = muted;
-                    if let Some(sc) = self.out_scale.upgrade()
-                        && sc.value().round() as u32 != vol
-                    {
-                        sc.set_value(vol as f64);
-                    }
-                } else {
-                    self.out_available = false;
-                }
+    header.append(&back_btn);
+    header.append(&title_lbl);
+    header.append(&mixer_btn);
+    root.append(&header);
 
-                if let Some((vol, muted)) = source_state {
-                    self.mic_available = true;
-                    self.mic_volume = vol;
-                    self.mic_muted = muted;
-                    if let Some(sc) = self.mic_scale.upgrade()
-                        && sc.value().round() as u32 != vol
-                    {
-                        sc.set_value(vol as f64);
-                    }
-                } else {
-                    self.mic_available = false;
-                }
-                self.syncing_sliders.set(false);
+    // Volume Sliders Card
+    let sliders_card = gtk4::Box::new(Orientation::Vertical, 8);
+    sliders_card.add_css_class("cc-card");
 
-                let sink_sig: Vec<(u32, String, bool)> =
-                    sinks.iter().map(|s| (s.id, s.name.clone(), s.is_default)).collect();
-                let source_sig: Vec<(u32, String, bool)> =
-                    sources.iter().map(|s| (s.id, s.name.clone(), s.is_default)).collect();
+    // Output Row
+    let out_row = gtk4::Box::new(Orientation::Horizontal, 8);
 
-                if !self.devices_initialized || sink_sig != self.last_sinks || source_sig != self.last_sources {
-                    self.devices_initialized = true;
-                    self.last_sinks = sink_sig;
-                    self.last_sources = source_sig;
-                    if let Some(lb) = self.list_box.upgrade() {
-                        let audio_available = self.out_available || self.mic_available;
-                        let (sr, srcr) = rebuild_device_list(&lb, &sinks, &sources, audio_available, &sender);
-                        self.sink_rows = sr;
-                        self.source_rows = srcr;
-                    }
-                }
-            }
-            AudioMsg::OpenMixer => {
-                (self.close_cb)();
-                let mut uwsm = std::process::Command::new("uwsm");
-                uwsm.args(["app", "--", "pavucontrol"]);
-                if crate::hw::spawn_reaped(uwsm).is_err() {
-                    let _ = crate::hw::spawn_reaped(std::process::Command::new("pavucontrol"));
-                }
-            }
-            AudioMsg::Back => {
-                (self.nav_cb)("control");
-            }
-        }
+    let out_mute_btn = Button::with_label("󰕾");
+    out_mute_btn.add_css_class("cc-slider-ico");
+    out_mute_btn.set_sensitive(false);
+    out_mute_btn.set_tooltip_text(Some(tr("Mute Output", "Заглушить вывод")));
+    {
+        let tx = tx.clone();
+        out_mute_btn.connect_clicked(move |_| {
+            let _ = tx.try_send(AudioMsg::ToggleOutputMute);
+        });
     }
+
+    let out_scale = gtk4::Scale::with_range(Orientation::Horizontal, 0.0, 150.0, 1.0);
+    out_scale.add_css_class("cc-scale");
+    out_scale.set_hexpand(true);
+    out_scale.set_sensitive(false);
+    out_scale.set_value(0.0);
+    {
+        let tx = tx.clone();
+        let syncing = Rc::clone(syncing_sliders);
+        out_scale.connect_value_changed(move |sc| {
+            if syncing.get() {
+                return;
+            }
+            let _ = tx.try_send(AudioMsg::SetOutputVolume(sc.value().round() as u32));
+        });
+    }
+
+    let out_pct_lbl = Label::new(Some("--%"));
+    out_pct_lbl.add_css_class("cc-pct");
+
+    out_row.append(&out_mute_btn);
+    out_row.append(&out_scale);
+    out_row.append(&out_pct_lbl);
+    sliders_card.append(&out_row);
+
+    // Input Row
+    let mic_row = gtk4::Box::new(Orientation::Horizontal, 8);
+
+    let mic_mute_btn = Button::with_label("󰍬");
+    mic_mute_btn.add_css_class("cc-slider-ico");
+    mic_mute_btn.set_sensitive(false);
+    mic_mute_btn.set_tooltip_text(Some(tr("Mute Microphone", "Заглушить микрофон")));
+    {
+        let tx = tx.clone();
+        mic_mute_btn.connect_clicked(move |_| {
+            let _ = tx.try_send(AudioMsg::ToggleMicMute);
+        });
+    }
+
+    let mic_scale = gtk4::Scale::with_range(Orientation::Horizontal, 0.0, 150.0, 1.0);
+    mic_scale.add_css_class("cc-scale");
+    mic_scale.set_hexpand(true);
+    mic_scale.set_sensitive(false);
+    mic_scale.set_value(0.0);
+    {
+        let tx = tx.clone();
+        let syncing = Rc::clone(syncing_sliders);
+        mic_scale.connect_value_changed(move |sc| {
+            if syncing.get() {
+                return;
+            }
+            let _ = tx.try_send(AudioMsg::SetMicVolume(sc.value().round() as u32));
+        });
+    }
+
+    let mic_pct_lbl = Label::new(Some("--%"));
+    mic_pct_lbl.add_css_class("cc-pct");
+
+    mic_row.append(&mic_mute_btn);
+    mic_row.append(&mic_scale);
+    mic_row.append(&mic_pct_lbl);
+    sliders_card.append(&mic_row);
+
+    root.append(&sliders_card);
+
+    // Devices List
+    let scroll = gtk4::ScrolledWindow::new();
+    scroll.add_css_class("list-scroll");
+    scroll.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::External);
+    scroll.set_overlay_scrolling(false);
+    scroll.set_propagate_natural_height(true);
+    scroll.set_min_content_height(140);
+    scroll.set_max_content_height(260);
+    scroll.set_vexpand(true);
+
+    let list_box = gtk4::Box::new(Orientation::Vertical, 4);
+    let loading = Label::new(Some(tr(
+        "Loading audio devices…",
+        "Загрузка аудиоустройств…",
+    )));
+    loading.add_css_class("cc-label");
+    loading.set_halign(Align::Center);
+    loading.set_margin_top(24);
+    list_box.append(&loading);
+
+    scroll.set_child(Some(&list_box));
+    root.append(&scroll);
+
+    let widgets = ViewWidgets {
+        out_mute_btn,
+        out_scale,
+        out_pct_lbl,
+        mic_mute_btn,
+        mic_scale,
+        mic_pct_lbl,
+        list_box,
+    };
+
+    (root, widgets)
 }
 
 pub fn build_audio_view<FNav, FClose>(
     nav_cb: FNav,
     close_cb: FClose,
-) -> (gtk4::Box, i32, i32, Box<dyn std::any::Any>)
+) -> (gtk4::Box, i32, i32)
 where
     FNav: Fn(&str) + 'static + Clone,
     FClose: Fn() + 'static + Clone,
 {
-    let init = AudioInit {
-        nav_cb: std::boxed::Box::new(nav_cb),
-        close_cb: std::boxed::Box::new(close_cb),
+    let (tx, rx) = async_channel::unbounded::<AudioMsg>();
+    let syncing_sliders = Rc::new(Cell::new(false));
+    let (root, widgets) = build_widgets(&tx, &syncing_sliders);
+
+    let (worker_tx, worker_rx) = channel::<AudioWorkerCmd>();
+    let poll_in_flight = Arc::new(AtomicBool::new(false));
+    let poll_guard = Arc::clone(&poll_in_flight);
+    let worker_out_tx = tx.clone();
+
+    std::thread::spawn(move || {
+        while let Ok(cmd) = worker_rx.recv() {
+            let is_poll = matches!(cmd, AudioWorkerCmd::Refresh { is_poll: true });
+            match cmd {
+                AudioWorkerCmd::Refresh { .. } => {}
+                AudioWorkerCmd::ToggleOutputMute => hw::toggle_volume_mute_sync(),
+                AudioWorkerCmd::ToggleMicMute => hw::toggle_mic_mute_sync(),
+                AudioWorkerCmd::SelectSink(id) => hw::set_default_sink_sync(id),
+                AudioWorkerCmd::SelectSource(id) => hw::set_default_source_sync(id),
+            }
+
+            let sink_state = hw::get_sink_volume_state();
+            let source_state = hw::get_source_volume_state();
+            let (sinks, sources) = hw::list_audio_devices();
+
+            if is_poll {
+                poll_guard.store(false, Ordering::Release);
+            }
+
+            if worker_out_tx
+                .send_blocking(AudioMsg::StateLoaded {
+                    sink_state,
+                    source_state,
+                    sinks,
+                    sources,
+                })
+                .is_err()
+            {
+                break;
+            }
+        }
+    });
+
+    let mut state = AudioState {
+        out_volume: 0,
+        out_muted: false,
+        out_available: false,
+        mic_volume: 0,
+        mic_muted: false,
+        mic_available: false,
+        devices_initialized: false,
+        last_sinks: Vec::new(),
+        last_sources: Vec::new(),
+        sink_rows: Vec::new(),
+        source_rows: Vec::new(),
+        syncing_sliders,
+        poll_in_flight,
+        worker_tx,
+        nav_cb: Box::new(nav_cb),
+        close_cb: Box::new(close_cb),
     };
 
-    let controller = AudioViewModel::builder().launch(init).detach();
-    let root = controller.widget().clone();
-    (root, 380, 420, Box::new(controller))
+    // Trigger initial background load
+    let _ = state.worker_tx.send(AudioWorkerCmd::Refresh { is_poll: false });
+
+    // Message loop on GTK main thread
+    {
+        let tx = tx.clone();
+        glib::spawn_future_local(async move {
+            while let Ok(msg) = rx.recv().await {
+                match msg {
+                    AudioMsg::SetOutputVolume(val) => {
+                        if state.out_volume == val {
+                            continue;
+                        }
+                        state.out_volume = val;
+                        sync_output_ui(&widgets, &state);
+                        hw::set_volume(val);
+                    }
+                    AudioMsg::ToggleOutputMute => {
+                        state.out_muted = !state.out_muted;
+                        sync_output_ui(&widgets, &state);
+                        let _ = state.worker_tx.send(AudioWorkerCmd::ToggleOutputMute);
+                    }
+                    AudioMsg::SetMicVolume(val) => {
+                        if state.mic_volume == val {
+                            continue;
+                        }
+                        state.mic_volume = val;
+                        sync_mic_ui(&widgets, &state);
+                        hw::set_mic_volume(val);
+                    }
+                    AudioMsg::ToggleMicMute => {
+                        state.mic_muted = !state.mic_muted;
+                        sync_mic_ui(&widgets, &state);
+                        let _ = state.worker_tx.send(AudioWorkerCmd::ToggleMicMute);
+                    }
+                    AudioMsg::SelectSink(id) => {
+                        for (s_id, row, badge) in &state.sink_rows {
+                            if let (Some(r), Some(b)) = (row.upgrade(), badge.upgrade()) {
+                                if *s_id == id {
+                                    r.add_css_class("active");
+                                    b.set_label(tr("󰄬  Active", "󰄬  Активен"));
+                                    b.set_visible(true);
+                                } else {
+                                    r.remove_css_class("active");
+                                    b.set_label("");
+                                    b.set_visible(false);
+                                }
+                            }
+                        }
+                        let _ = state.worker_tx.send(AudioWorkerCmd::SelectSink(id));
+                    }
+                    AudioMsg::SelectSource(id) => {
+                        for (s_id, row, badge) in &state.source_rows {
+                            if let (Some(r), Some(b)) = (row.upgrade(), badge.upgrade()) {
+                                if *s_id == id {
+                                    r.add_css_class("active");
+                                    b.set_label(tr("󰄬  Active", "󰄬  Активен"));
+                                    b.set_visible(true);
+                                } else {
+                                    r.remove_css_class("active");
+                                    b.set_label("");
+                                    b.set_visible(false);
+                                }
+                            }
+                        }
+                        let _ = state.worker_tx.send(AudioWorkerCmd::SelectSource(id));
+                    }
+                    AudioMsg::Poll => {
+                        if state
+                            .poll_in_flight
+                            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                            .is_ok()
+                            && state
+                                .worker_tx
+                                .send(AudioWorkerCmd::Refresh { is_poll: true })
+                                .is_err()
+                        {
+                            state.poll_in_flight.store(false, Ordering::Release);
+                        }
+                    }
+                    AudioMsg::StateLoaded {
+                        sink_state,
+                        source_state,
+                        sinks,
+                        sources,
+                    } => {
+                        state.syncing_sliders.set(true);
+                        if let Some((vol, muted)) = sink_state {
+                            state.out_available = true;
+                            state.out_volume = vol;
+                            state.out_muted = muted;
+                            if widgets.out_scale.value().round() as u32 != vol {
+                                widgets.out_scale.set_value(vol as f64);
+                            }
+                        } else {
+                            state.out_available = false;
+                        }
+
+                        if let Some((vol, muted)) = source_state {
+                            state.mic_available = true;
+                            state.mic_volume = vol;
+                            state.mic_muted = muted;
+                            if widgets.mic_scale.value().round() as u32 != vol {
+                                widgets.mic_scale.set_value(vol as f64);
+                            }
+                        } else {
+                            state.mic_available = false;
+                        }
+                        state.syncing_sliders.set(false);
+
+                        sync_output_ui(&widgets, &state);
+                        sync_mic_ui(&widgets, &state);
+
+                        let sink_sig: Vec<(u32, String, bool)> = sinks
+                            .iter()
+                            .map(|s| (s.id, s.name.clone(), s.is_default))
+                            .collect();
+                        let source_sig: Vec<(u32, String, bool)> = sources
+                            .iter()
+                            .map(|s| (s.id, s.name.clone(), s.is_default))
+                            .collect();
+
+                        if !state.devices_initialized
+                            || sink_sig != state.last_sinks
+                            || source_sig != state.last_sources
+                        {
+                            state.devices_initialized = true;
+                            state.last_sinks = sink_sig;
+                            state.last_sources = source_sig;
+                            let audio_available = state.out_available || state.mic_available;
+                            let (sr, srcr) = rebuild_device_list(
+                                &widgets.list_box,
+                                &sinks,
+                                &sources,
+                                audio_available,
+                                &tx,
+                            );
+                            state.sink_rows = sr;
+                            state.source_rows = srcr;
+                        }
+                    }
+                    AudioMsg::OpenMixer => {
+                        (state.close_cb)();
+                        let mut uwsm = std::process::Command::new("uwsm");
+                        uwsm.args(["app", "--", "pavucontrol"]);
+                        if crate::hw::spawn_reaped(uwsm).is_err() {
+                            let _ = crate::hw::spawn_reaped(std::process::Command::new("pavucontrol"));
+                        }
+                    }
+                    AudioMsg::Back => {
+                        (state.nav_cb)("control");
+                    }
+                }
+            }
+        });
+    }
+
+    // Periodic polling while popup is mapped
+    let root_weak = root.downgrade();
+    let tx_timer = tx.clone();
+    let timer_id: Rc<RefCell<Option<glib::SourceId>>> = Rc::new(RefCell::new(None));
+    let timer_id_cb = Rc::clone(&timer_id);
+    let source_id = glib::timeout_add_local(Duration::from_millis(1800), move || {
+        let Some(r) = root_weak.upgrade() else {
+            timer_id_cb.borrow_mut().take();
+            return glib::ControlFlow::Break;
+        };
+        if r.is_mapped()
+            && let Err(async_channel::TrySendError::Closed(_)) = tx_timer.try_send(AudioMsg::Poll)
+        {
+            timer_id_cb.borrow_mut().take();
+            return glib::ControlFlow::Break;
+        }
+        glib::ControlFlow::Continue
+    });
+    *timer_id.borrow_mut() = Some(source_id);
+
+    // Clean up timer and close channel on widget destroy
+    root.connect_destroy(move |_| {
+        if let Some(id) = timer_id.borrow_mut().take() {
+            id.remove();
+        }
+        tx.close();
+    });
+
+    (root, 380, 420)
 }
