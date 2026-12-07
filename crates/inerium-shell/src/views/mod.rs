@@ -4,4 +4,5 @@ pub mod bluetooth;
 pub mod network;
 pub mod media;
 pub mod osd;
+pub mod osd_watchers;
 pub mod power;

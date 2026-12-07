@@ -214,6 +214,7 @@ fn main() {
         hw::night_light::init_on_startup();
         views::control_center::warmup_cli_state();
         let osd_rx = views::osd::init_osd_worker();
+        views::osd_watchers::start_watchers();
         glib::spawn_future_local(async move {
             while let Ok(payload) = osd_rx.recv().await {
                 show_or_update_osd(payload);

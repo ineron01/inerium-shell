@@ -322,7 +322,6 @@ pub fn dispatch_command(cmd: OsdCommand) {
     }
 }
 
-#[allow(dead_code)]
 pub fn dispatch_custom(icon: String, message: String) {
     dispatch_command(OsdCommand::Custom { icon, message });
 }
