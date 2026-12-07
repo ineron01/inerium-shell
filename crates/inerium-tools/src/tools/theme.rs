@@ -156,7 +156,7 @@ fn cmd_watch(id: &str) {
         match fs::read_to_string(path) {
             Ok(content) => match parse_theme_toml(&content) {
                 Ok(theme) => {
-                    apply_theme(&theme);
+                    inerium_theme::apply_theme_raw(&theme);
                     let now = simple_time();
                     println!(
                         "  [✓ {}] {} '{}' {}",

@@ -1,5 +1,6 @@
 //! Shared theme types, palette models, detection, loaders, emitters, application, and ANSI/VTE tokens for Inerium Shell.
 
+pub mod appearance;
 pub mod apply;
 pub mod detect;
 pub mod emit;
@@ -8,7 +9,11 @@ pub mod model;
 pub mod tokens;
 pub mod vte;
 
-pub use apply::apply_theme;
+pub use appearance::{
+    apply_accent_override, build_hyprctl_batch_args, emit_appearance_lua, load_appearance_config,
+    normalize_accent_hex, save_appearance_config, write_appearance_lua, AppearanceConfig,
+};
+pub use apply::{apply_theme, apply_theme_raw, apply_theme_with_overrides};
 pub use detect::{detect_theme, is_dark_theme, ThemeMode};
 pub use emit::*;
 pub use loader::*;

@@ -447,7 +447,17 @@ fn get_runtime_dir() -> PathBuf {
     }
 }
 
+pub fn apply_theme_with_overrides(theme: &ThemeConfig) {
+    let appearance = crate::appearance::load_appearance_config();
+    let effective = crate::appearance::apply_accent_override(theme, &appearance);
+    apply_theme_raw(effective.as_ref());
+}
+
 pub fn apply_theme(theme: &ThemeConfig) {
+    apply_theme_with_overrides(theme);
+}
+
+pub fn apply_theme_raw(theme: &ThemeConfig) {
     let home = get_home();
     let is_dark = theme.theme.variant == "dark";
     let safe_id: String = theme
