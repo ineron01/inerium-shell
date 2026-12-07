@@ -1001,6 +1001,8 @@ dependencies = [
  "inerium-tools",
  "serde",
  "serde_json",
+ "system-tray",
+ "tokio",
 ]
 
 [[package]]
@@ -1851,6 +1853,21 @@ dependencies = [
  "pkg-config",
  "toml 1.2.1+spec-1.1.0",
  "version-compare",
+]
+
+[[package]]
+name = "system-tray"
+version = "0.8.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ab761caca0fb6cb7c57e09df241eb26ea8cdc63df88f1badca4818494f74d55f"
+dependencies = [
+ "cfg-if",
+ "futures-lite",
+ "serde",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "zbus",
 ]
 
 [[package]]

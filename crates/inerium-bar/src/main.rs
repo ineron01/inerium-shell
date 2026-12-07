@@ -18,6 +18,7 @@ use gtk4::{Application, CssProvider};
 mod clock;
 mod monitors;
 mod theme;
+mod tray;
 mod workspaces;
 
 #[derive(Default)]
@@ -27,6 +28,7 @@ struct BarState {
     theme_watcher: Option<theme::ThemeWatcher>,
     workspaces: Option<Rc<workspaces::WorkspacesController>>,
     clock: Option<Rc<clock::ClockController>>,
+    tray: Option<Rc<tray::TrayController>>,
     monitor_manager: Option<monitors::MonitorManager>,
 }
 
@@ -77,21 +79,26 @@ fn main() -> glib::ExitCode {
         let ws_attach = Rc::clone(&ws_controller);
         let clock_controller = clock::ClockController::new(app.clone());
         let clock_attach = Rc::clone(&clock_controller);
+        let tray_controller = tray::TrayController::new();
+        let tray_attach = Rc::clone(&tray_controller);
         let manager = monitors::MonitorManager::new(app.clone(), move |ctx| {
             ws_attach.attach(&ctx.connector, &ctx.left_box);
             clock_attach.attach(&ctx.monitor, &ctx.center_box);
+            tray_attach.attach(&ctx.window, &ctx.monitor, &ctx.right_box);
         });
 
         let mut st = state_activate.borrow_mut();
         st.hold_guard = Some(hold_guard);
         st.workspaces = Some(ws_controller);
         st.clock = Some(clock_controller);
+        st.tray = Some(tray_controller);
         st.monitor_manager = manager;
     });
 
     let state_shutdown = Rc::clone(&state);
     app.connect_shutdown(move |_| {
         let mut st = state_shutdown.borrow_mut();
+        st.tray = None;
         st.monitor_manager = None;
         st.clock = None;
         st.workspaces = None;

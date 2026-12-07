@@ -214,7 +214,56 @@ window.bar-window decoration {
 }
 
 .tray-box {
-    padding: 0 9px;
+    padding: 0 6px;
+}
+
+.tray-item {
+    min-width: 20px;
+    min-height: 0;
+    padding: 2px 3px;
+    margin: 2px 0;
+    border-radius: 7px;
+    border: none;
+    background-color: transparent;
+    background-image: none;
+    box-shadow: none;
+    transition: background-color 160ms ease, color 160ms ease;
+}
+
+.tray-item:hover {
+    background-color: @cc_surface_hover;
+}
+
+.tray-item.needs-attention {
+    background-color: alpha(@cc_red, 0.24);
+}
+
+popover.tray-popover > contents {
+    background-color: @cc_bg;
+    border: 1px solid @cc_line;
+    border-radius: 10px;
+    padding: 4px;
+    color: @cc_fg;
+    box-shadow: 0 6px 18px @cc_shadow;
+}
+
+popover.tray-popover modelbutton {
+    min-height: 24px;
+    padding: 4px 10px;
+    border-radius: 7px;
+    color: @cc_fg;
+    font-size: 12px;
+    font-weight: 500;
+}
+
+popover.tray-popover modelbutton:hover {
+    background-color: @cc_surface_hover;
+    color: @cc_fg_bright;
+}
+
+popover.tray-popover separator {
+    background-color: @cc_line;
+    margin: 3px 6px;
 }
 
 tooltip {

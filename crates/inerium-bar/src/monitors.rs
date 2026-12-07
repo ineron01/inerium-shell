@@ -76,7 +76,6 @@ pub fn compute_monitor_diff(
 
 /// Context passed to modules when a bar window is created for a monitor.
 #[derive(Clone)]
-#[allow(dead_code)]
 pub struct BarWindowContext {
     pub connector: String,
     pub monitor: gdk4::Monitor,
