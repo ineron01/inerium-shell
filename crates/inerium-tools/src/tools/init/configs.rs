@@ -146,7 +146,6 @@ pub fn deploy_zone3_configs(
         "fish/config.fish",
         "kdeglobals",
         "dolphinrc",
-        "swayosd/style.css",
         "hypr/hyprland.lua",
         "hypr/hyprlock.conf",
         "hypr/hypridle.conf",
@@ -213,7 +212,6 @@ pub fn deploy_zone3_configs(
     let templates = [
         ("qt5ct/qt5ct.conf.template", "qt5ct/qt5ct.conf"),
         ("qt6ct/qt6ct.conf.template", "qt6ct/qt6ct.conf"),
-        ("swayosd/config.toml.template", "swayosd/config.toml"),
         ("hypr/hyprpaper.conf.template", "hypr/hyprpaper.conf"),
     ];
     for (tpl_rel, dst_rel) in templates {

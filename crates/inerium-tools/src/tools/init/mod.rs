@@ -10,7 +10,7 @@ use std::process::Command;
 
 use inerium_i18n::tr;
 
-pub const CURRENT_STATE_VERSION: u32 = 3;
+pub const CURRENT_STATE_VERSION: u32 = 4;
 
 pub struct InitOptions {
     pub dry_run: bool,
@@ -60,12 +60,10 @@ const USER_UNITS_ENABLE: &[&str] = &[
     "hyprpaper.service",
     "hypridle.service",
     "inerium-desktop-indexer.path",
-    "inerium-osd-watcher.service",
     "inerium-polkit.service",
     "inerium-popups.service",
     "inerium-updates.timer",
     "mako.service",
-    "swayosd-server.service",
     "waybar.service",
 ];
 
@@ -133,12 +131,17 @@ fn enable_systemd_units(root: &Path, cfg_dir: &Path, opts: &InitOptions) {
     // Ensure user unit symlinks exist when running from repo / non-packaged setup
     let units_src = root.join("config/systemd/user");
     let units_dst = cfg_dir.join("systemd/user");
+    let sys_units_dir = Path::new("/usr/lib/systemd/user");
     if units_src.is_dir() && fs::create_dir_all(&units_dst).is_ok() {
         for sub in ["hypridle.service.d", "mako.service.d", "waybar.service.d"] {
-            let _ = fs::create_dir_all(units_dst.join(sub));
             if let Ok(entries) = fs::read_dir(units_src.join(sub)) {
                 for entry in entries.flatten() {
-                    let dst = units_dst.join(sub).join(entry.file_name());
+                    let name = entry.file_name();
+                    if sys_units_dir.join(sub).join(&name).exists() {
+                        continue;
+                    }
+                    let _ = fs::create_dir_all(units_dst.join(sub));
+                    let dst = units_dst.join(sub).join(&name);
                     if !dst.exists() && !dst.is_symlink() {
                         let _ = std::os::unix::fs::symlink(entry.path(), &dst);
                     }
@@ -151,6 +154,9 @@ fn enable_systemd_units(root: &Path, cfg_dir: &Path, opts: &InitOptions) {
                 let name = entry.file_name();
                 let name_s = name.to_string_lossy();
                 if matches!(name_s.as_ref(), "gdrive.service" | "inerium-camera-bridge.service") {
+                    continue;
+                }
+                if sys_units_dir.join(&name).exists() {
                     continue;
                 }
                 if p.is_file() {

@@ -40,7 +40,6 @@ const SHADOW_CHECK_BINS: &[&str] = &[
     "inerium-hwmon",
     "inerium-layout",
     "inerium-network",
-    "inerium-osd-watcher",
     "inerium-popup",
     "inerium-updates",
     "inerium-wallpaper",
@@ -63,7 +62,6 @@ const CORE_USER_UNITS: &[&str] = &[
     "hypr-ipc-bridge.service",
     "inerium-polkit.service",
     "inerium-popups.service",
-    "inerium-osd-watcher.service",
 ];
 
 const SHADOW_CHECK_UNITS: &[&str] = &[
@@ -72,10 +70,14 @@ const SHADOW_CHECK_UNITS: &[&str] = &[
     "hypr-ipc-bridge.service",
     "inerium-polkit.service",
     "inerium-popups.service",
-    "inerium-osd-watcher.service",
     "inerium-updates.service",
     "inerium-desktop-indexer.service",
     "inerium-camera-bridge.service",
+];
+
+const DEPRECATED_OSD_UNITS: &[&str] = &[
+    "swayosd-server.service",
+    "inerium-osd-watcher.service",
 ];
 
 #[derive(Default)]
@@ -313,6 +315,112 @@ pub fn patch_autostart_lua_setup(content: &str) -> String {
         out.push('\n');
     }
     out
+}
+
+const KEYBINDS_SWAYOSD_REPLACEMENTS: &[(&str, &str)] = &[
+    ("swayosd-client --output-volume raise", "inerium-ctl osd volume-up"),
+    ("swayosd-client --output-volume lower", "inerium-ctl osd volume-down"),
+    ("swayosd-client --output-volume mute-toggle", "inerium-ctl osd volume-mute"),
+    ("swayosd-client --input-volume mute-toggle", "inerium-ctl osd mic-mute"),
+    ("swayosd-client --brightness raise", "inerium-ctl osd brightness-up"),
+    ("swayosd-client --brightness lower", "inerium-ctl osd brightness-down"),
+];
+
+const WAYBAR_SWAYOSD_REPLACEMENTS: &[(&str, &str)] = &[
+    ("swayosd-client --output-volume mute-toggle", "inerium-ctl osd volume-mute"),
+    ("swayosd-client --output-volume +2", "inerium-ctl osd volume-up 2"),
+    ("swayosd-client --output-volume -2", "inerium-ctl osd volume-down 2"),
+    ("swayosd-client --output-volume raise", "inerium-ctl osd volume-up"),
+    ("swayosd-client --output-volume lower", "inerium-ctl osd volume-down"),
+];
+
+/// Finds the byte index of the first JSONC `//` comment outside `"..."` string literals.
+fn find_jsonc_comment_start(line: &str) -> Option<usize> {
+    let bytes = line.as_bytes();
+    let mut in_string = false;
+    let mut escaped = false;
+
+    for (pos, ch) in line.char_indices() {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+
+        if ch == '"' {
+            in_string = true;
+        } else if ch == '/' && bytes.get(pos + 1).copied() == Some(b'/') {
+            return Some(pos);
+        }
+    }
+    None
+}
+
+fn has_needle_outside_comments(content: &str, find_comment: fn(&str) -> Option<usize>, needle: &str) -> bool {
+    content.lines().any(|line| {
+        let code = match find_comment(line) {
+            Some(idx) => line.get(..idx).unwrap_or(line),
+            None => line,
+        };
+        code.contains(needle)
+    })
+}
+
+fn patch_lines_outside_comments(
+    content: &str,
+    find_comment: fn(&str) -> Option<usize>,
+    replacements: &[(&str, &str)],
+) -> String {
+    let mut out = String::with_capacity(content.len());
+    for (idx, line) in content.lines().enumerate() {
+        if idx > 0 {
+            out.push('\n');
+        }
+        let (code, comment) = match find_comment(line) {
+            Some(c_idx) => (
+                line.get(..c_idx).unwrap_or(line),
+                line.get(c_idx..).unwrap_or(""),
+            ),
+            None => (line, ""),
+        };
+        let mut patched = code.to_string();
+        for &(from, to) in replacements {
+            if patched.contains(from) {
+                patched = patched.replace(from, to);
+            }
+        }
+        out.push_str(&patched);
+        out.push_str(comment);
+    }
+    if content.ends_with('\n') {
+        out.push('\n');
+    }
+    out
+}
+
+/// Returns `true` if any non-comment Lua code in `keybinds.lua` references `swayosd-client`.
+pub fn keybinds_lua_has_swayosd(content: &str) -> bool {
+    has_needle_outside_comments(content, find_lua_comment_start, "swayosd-client")
+}
+
+/// Replaces `swayosd-client` commands with `inerium-ctl osd` in non-comment Lua code.
+pub fn patch_keybinds_lua_swayosd(content: &str) -> String {
+    patch_lines_outside_comments(content, find_lua_comment_start, KEYBINDS_SWAYOSD_REPLACEMENTS)
+}
+
+/// Returns `true` if any non-comment JSONC code in `waybar/config.jsonc` references `swayosd-client`.
+pub fn waybar_config_has_swayosd(content: &str) -> bool {
+    has_needle_outside_comments(content, find_jsonc_comment_start, "swayosd-client")
+}
+
+/// Replaces `swayosd-client` commands with `inerium-ctl osd` in non-comment JSONC code.
+pub fn patch_waybar_config_swayosd(content: &str) -> String {
+    patch_lines_outside_comments(content, find_jsonc_comment_start, WAYBAR_SWAYOSD_REPLACEMENTS)
 }
 
 /// Checks if `uwsm/env` has active (non-comment) `SUDO_ASKPASS` or `SSH_ASKPASS`
@@ -965,9 +1073,100 @@ fn check_config_bridges(cfg_dir: &Path, fix: bool, counters: &mut CheckCounters)
             ));
         }
     }
+
+    // 5. Legacy swayosd-client -> inerium-ctl osd migration in keybinds.lua and waybar/config.jsonc
+    migrate_swayosd_config(
+        &cfg_dir.join("hypr/config/keybinds.lua"),
+        fix,
+        counters,
+        keybinds_lua_has_swayosd,
+        patch_keybinds_lua_swayosd,
+    );
+    migrate_swayosd_config(
+        &cfg_dir.join("waybar/config.jsonc"),
+        fix,
+        counters,
+        waybar_config_has_swayosd,
+        patch_waybar_config_swayosd,
+    );
 }
 
-fn check_systemd_units(fix: bool, counters: &mut CheckCounters) {
+fn migrate_swayosd_config(
+    path: &Path,
+    fix: bool,
+    counters: &mut CheckCounters,
+    has_swayosd: fn(&str) -> bool,
+    patch: fn(&str) -> String,
+) {
+    if !path.exists() {
+        return;
+    }
+    let Ok(content) = fs::read_to_string(path) else {
+        return;
+    };
+    if !has_swayosd(&content) {
+        return;
+    }
+
+    if fix && path.is_symlink() {
+        counters.warn(&format!(
+            "{} ({})",
+            path.display(),
+            tr(
+                "symlink is not edited automatically",
+                "симлинк не редактируется автоматически"
+            )
+        ));
+    } else if fix {
+        let patched = patch(&content);
+        if patched == content {
+            counters.warn(&format!(
+                "{} ({})",
+                path.display(),
+                tr(
+                    "contains custom 'swayosd-client' call; update manually",
+                    "содержит нестандартный вызов 'swayosd-client', обновите вручную"
+                )
+            ));
+            return;
+        }
+        match backup_file(path) {
+            Ok(bak) => {
+                if let Err(e) = fs::write(path, patched) {
+                    counters.fail(&format!(
+                        "{} {}: {e}",
+                        tr("Failed to update", "Не удалось обновить"),
+                        path.display()
+                    ));
+                } else {
+                    counters.ok(&format!(
+                        "{} {} ({}: {})",
+                        tr(
+                            "Migrated swayosd-client -> inerium-ctl osd in",
+                            "Мигрирован swayosd-client -> inerium-ctl osd в"
+                        ),
+                        path.display(),
+                        tr("backup", "бэкап"),
+                        bak.display()
+                    ));
+                }
+            }
+            Err(e) => counters.fail(&e),
+        }
+    } else {
+        counters.warn(&format!(
+            "{} {} ({})",
+            path.display(),
+            tr(
+                "references legacy 'swayosd-client'",
+                "содержит устаревший вызов 'swayosd-client'"
+            ),
+            tr("run 'inerium check --fix'", "запустите 'inerium check --fix'")
+        ));
+    }
+}
+
+fn check_systemd_units(home: &Path, fix: bool, counters: &mut CheckCounters) {
     for &unit in CORE_USER_UNITS {
         let Ok(out) = Command::new("systemctl")
             .args(["--user", "is-enabled", unit])
@@ -1005,6 +1204,102 @@ fn check_systemd_units(fix: bool, counters: &mut CheckCounters) {
             ));
         }
     }
+
+    for &unit in DEPRECATED_OSD_UNITS {
+        let Ok(enabled_out) = Command::new("systemctl")
+            .args(["--user", "is-enabled", unit])
+            .output()
+        else {
+            continue;
+        };
+        let enabled_str = String::from_utf8_lossy(&enabled_out.stdout).trim().to_string();
+        let is_enabled = (enabled_out.status.success() && enabled_str != "static")
+            || enabled_str == "enabled"
+            || enabled_str == "enabled-runtime";
+
+        let is_active = Command::new("systemctl")
+            .args(["--user", "is-active", "--quiet", unit])
+            .status()
+            .is_ok_and(|s| s.success());
+
+        if is_enabled || is_active {
+            if fix {
+                let res = Command::new("systemctl")
+                    .args(["--user", "disable", "--now", unit])
+                    .status();
+                if res.is_ok_and(|s| s.success()) {
+                    counters.ok(&format!(
+                        "systemd --user: {} {unit}",
+                        tr("disabled deprecated unit", "отключён устаревший юнит")
+                    ));
+                } else {
+                    counters.warn(&format!(
+                        "systemd --user: {} {unit}",
+                        tr("failed to disable deprecated unit", "не удалось отключить устаревший юнит")
+                    ));
+                }
+            } else {
+                counters.warn(&format!(
+                    "systemd --user: {unit} {} ({}: systemctl --user disable --now {unit})",
+                    tr("is deprecated and still enabled/active", "устарел и всё ещё включён/активен"),
+                    tr("disable with", "отключите командой")
+                ));
+            }
+        }
+    }
+
+    let mut removed_any_unit = false;
+    for &unit in DEPRECATED_OSD_UNITS {
+        let residual_paths = [
+            home.join(".config/systemd/user").join(unit),
+            home.join(".config/systemd/user/graphical-session.target.wants")
+                .join(unit),
+        ];
+        for p in residual_paths {
+            if p.exists() || p.is_symlink() {
+                if fix {
+                    match clean_shadow_path(&p, home) {
+                        Ok(true) => {
+                            removed_any_unit = true;
+                            counters.ok(&format!(
+                                "{}: {}",
+                                tr("Removed deprecated unit file", "Удалён устаревший файл юнита"),
+                                p.display()
+                            ));
+                        }
+                        Ok(false) => {
+                            counters.warn(&format!(
+                                "{}: {} ({})",
+                                tr("Skipped dev-repo unit symlink", "Пропущен симлинк юнита из dev-репо"),
+                                p.display(),
+                                tr("remove manually if unused", "удалите вручную, если не используется")
+                            ));
+                        }
+                        Err(e) => {
+                            counters.fail(&format!(
+                                "{}: {} ({e})",
+                                tr("Failed to remove deprecated unit", "Не удалось удалить устаревший юнит"),
+                                p.display()
+                            ));
+                        }
+                    }
+                } else {
+                    counters.warn(&format!(
+                        "{}: {} ({})",
+                        tr("Deprecated unit file present", "Обнаружен устаревший файл юнита"),
+                        p.display(),
+                        tr("run 'inerium check --fix'", "запустите 'inerium check --fix'")
+                    ));
+                }
+            }
+        }
+    }
+
+    if fix && removed_any_unit {
+        let _ = Command::new("systemctl")
+            .args(["--user", "daemon-reload"])
+            .status();
+    }
 }
 
 pub fn run_check(fix: bool, abi_only: bool) -> i32 {
@@ -1028,7 +1323,7 @@ pub fn run_check(fix: bool, abi_only: bool) -> i32 {
     if !abi_only {
         check_shadowing(&home, fix, &mut counters);
         check_config_bridges(&cfg_dir, fix, &mut counters);
-        check_systemd_units(fix, &mut counters);
+        check_systemd_units(&home, fix, &mut counters);
 
         let state_dir = super::init::state_dir();
         match super::init::read_state_version(&state_dir) {
@@ -1267,5 +1562,137 @@ hl.exec_once(\"waybar\")
         assert!(patched.contains("hl.exec_cmd(\"echo \\\"quoted\\\" -- inerium-settings\") -- comment inerium-setup"));
         assert!(patched.contains("hl.exec_once(\"waybar\")"));
         assert!(patched.ends_with('\n'));
+    }
+
+    #[test]
+    fn test_keybinds_lua_swayosd_migration() {
+        let sample = "\
+-- swayosd-client --output-volume raise
+hl.bind(\"\", \"XF86AudioRaiseVolume\", \"exec\", \"swayosd-client --output-volume raise\") -- swayosd-client --output-volume raise
+hl.bind(\"\", \"XF86AudioLowerVolume\", \"exec\", \"swayosd-client --output-volume lower\")
+hl.bind(\"\", \"XF86AudioMute\", \"exec\", \"swayosd-client --output-volume mute-toggle\")
+hl.bind(\"\", \"XF86AudioMicMute\", \"exec\", \"swayosd-client --input-volume mute-toggle\")
+hl.bind(\"\", \"XF86MonBrightnessUp\", \"exec\", \"swayosd-client --brightness raise\")
+hl.bind(\"\", \"XF86MonBrightnessDown\", \"exec\", \"swayosd-client --brightness lower\")
+";
+        assert!(keybinds_lua_has_swayosd(sample));
+
+        let patched = patch_keybinds_lua_swayosd(sample);
+        assert!(!keybinds_lua_has_swayosd(&patched));
+        assert!(patched.contains("-- swayosd-client --output-volume raise\n"));
+        assert!(patched.contains("\"inerium-ctl osd volume-up\") -- swayosd-client --output-volume raise"));
+        assert!(patched.contains("\"inerium-ctl osd volume-down\")"));
+        assert!(patched.contains("\"inerium-ctl osd volume-mute\")"));
+        assert!(patched.contains("\"inerium-ctl osd mic-mute\")"));
+        assert!(patched.contains("\"inerium-ctl osd brightness-up\")"));
+        assert!(patched.contains("\"inerium-ctl osd brightness-down\")"));
+        assert!(patched.ends_with('\n'));
+
+        // Idempotent on second call
+        assert_eq!(patch_keybinds_lua_swayosd(&patched), patched);
+    }
+
+    #[test]
+    fn test_waybar_config_swayosd_migration() {
+        let sample = r#"{
+  // swayosd-client --output-volume mute-toggle
+  "pulseaudio": {
+    "on-click": "swayosd-client --output-volume mute-toggle", // swayosd-client --output-volume mute-toggle
+    "on-scroll-up": "swayosd-client --output-volume +2",
+    "on-scroll-down": "swayosd-client --output-volume -2"
+  }
+}
+"#;
+        assert!(waybar_config_has_swayosd(sample));
+
+        let patched = patch_waybar_config_swayosd(sample);
+        assert!(!waybar_config_has_swayosd(&patched));
+        assert!(patched.contains("// swayosd-client --output-volume mute-toggle\n"));
+        assert!(patched.contains(r#""on-click": "inerium-ctl osd volume-mute", // swayosd-client --output-volume mute-toggle"#));
+        assert!(patched.contains(r#""on-scroll-up": "inerium-ctl osd volume-up 2","#));
+        assert!(patched.contains(r#""on-scroll-down": "inerium-ctl osd volume-down 2""#));
+        assert!(patched.ends_with('\n'));
+
+        // Idempotent on second call
+        assert_eq!(patch_waybar_config_swayosd(&patched), patched);
+    }
+
+    #[test]
+    fn test_migrate_swayosd_config_symlink_and_unmatched() {
+        let base = std::env::temp_dir().join(format!("inerium-migrate-swayosd-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+
+        // 1. Symlinked file: warn, target untouched, no .bak created
+        let target = base.join("target.lua");
+        let symlink = base.join("keybinds.lua");
+        let std_content = "hl.bind(\"\", \"XF86AudioRaiseVolume\", \"exec\", \"swayosd-client --output-volume raise\")\n";
+        fs::write(&target, std_content).unwrap();
+        std::os::unix::fs::symlink(&target, &symlink).unwrap();
+
+        let mut counters = CheckCounters::default();
+        migrate_swayosd_config(
+            &symlink,
+            true,
+            &mut counters,
+            keybinds_lua_has_swayosd,
+            patch_keybinds_lua_swayosd,
+        );
+        assert_eq!(counters.warn, 1);
+        assert_eq!(counters.ok, 0);
+        assert_eq!(fs::read_to_string(&target).unwrap(), std_content);
+        let has_bak = fs::read_dir(&base)
+            .unwrap()
+            .flatten()
+            .any(|e| e.file_name().to_string_lossy().contains(".bak"));
+        assert!(!has_bak, "no .bak should be created for symlink");
+
+        // 2. Regular file with custom unmatched call: warn, untouched, no .bak
+        let custom_file = base.join("custom.lua");
+        let custom_content = "hl.bind(\"\", \"Caps_Lock\", \"exec\", \"swayosd-client --caps-lock\")\n";
+        fs::write(&custom_file, custom_content).unwrap();
+
+        let mut counters = CheckCounters::default();
+        migrate_swayosd_config(
+            &custom_file,
+            true,
+            &mut counters,
+            keybinds_lua_has_swayosd,
+            patch_keybinds_lua_swayosd,
+        );
+        assert_eq!(counters.warn, 1);
+        assert_eq!(counters.ok, 0);
+        assert_eq!(fs::read_to_string(&custom_file).unwrap(), custom_content);
+        let has_bak = fs::read_dir(&base)
+            .unwrap()
+            .flatten()
+            .any(|e| e.file_name().to_string_lossy().contains(".bak"));
+        assert!(!has_bak, "no .bak should be created for unmatched call");
+
+        // 3. Regular file with standard call: ok, patched, .bak created
+        let std_file = base.join("std.lua");
+        fs::write(&std_file, std_content).unwrap();
+
+        let mut counters = CheckCounters::default();
+        migrate_swayosd_config(
+            &std_file,
+            true,
+            &mut counters,
+            keybinds_lua_has_swayosd,
+            patch_keybinds_lua_swayosd,
+        );
+        assert_eq!(counters.ok, 1);
+        assert_eq!(counters.warn, 0);
+        assert_eq!(
+            fs::read_to_string(&std_file).unwrap(),
+            "hl.bind(\"\", \"XF86AudioRaiseVolume\", \"exec\", \"inerium-ctl osd volume-up\")\n"
+        );
+        let has_bak = fs::read_dir(&base)
+            .unwrap()
+            .flatten()
+            .any(|e| e.file_name().to_string_lossy().starts_with("std.lua.bak."));
+        assert!(has_bak, ".bak should be created when migrating regular file");
+
+        let _ = fs::remove_dir_all(&base);
     }
 }
