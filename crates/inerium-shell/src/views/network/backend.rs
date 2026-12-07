@@ -1,3 +1,13 @@
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing
+    )
+)]
+
 use std::collections::HashMap;
 
 use crate::hw;
@@ -27,11 +37,14 @@ pub fn query_saved_wifi_connections() -> HashMap<String, SavedConn> {
         let text = String::from_utf8_lossy(&out.stdout);
         for line in text.lines() {
             let parts = hw::split_nmcli_escaped(line);
-            if parts.len() >= 4 {
-                let uuid = parts[0].trim().to_string();
-                let ctype = parts[1].trim();
-                let autoconnect = parts[2].trim().eq_ignore_ascii_case("yes");
-                let name = parts[3].trim().to_string();
+            let mut it = parts.into_iter();
+            if let (Some(p0), Some(p1), Some(p2), Some(p3)) =
+                (it.next(), it.next(), it.next(), it.next())
+            {
+                let uuid = p0.trim().to_string();
+                let ctype = p1.trim();
+                let autoconnect = p2.trim().eq_ignore_ascii_case("yes");
+                let name = p3.trim().to_string();
                 if !uuid.is_empty() && (ctype == "802-11-wireless" || ctype == "wifi") {
                     let (is_ap, real_ssid) = hw::network::get_wifi_connection_meta(&uuid);
                     if is_ap {
@@ -83,14 +96,15 @@ pub fn query_wifi_networks_with_state(
 
         for line in text.lines() {
             let parts = hw::split_nmcli_escaped(line);
-            if parts.len() >= 4 {
-                let _in_use = parts[0] == "*";
-                let ssid = parts[1].clone();
+            let mut it = parts.into_iter();
+            if let (Some(in_use_raw), Some(ssid), Some(signal_raw), Some(security)) =
+                (it.next(), it.next(), it.next(), it.next())
+            {
+                let _in_use = in_use_raw == "*";
                 if ssid.trim().is_empty() {
                     continue;
                 }
-                let signal: u32 = parts[2].parse().unwrap_or(50);
-                let security = parts[3].clone();
+                let signal: u32 = signal_raw.parse().unwrap_or(50);
                 let is_saved = saved_map.contains_key(&ssid);
                 let is_active = active_ssid == Some(ssid.as_str());
 
