@@ -922,6 +922,74 @@ switch slider {
 switch:checked slider {
     background-color: @cc_fg_bright;
 }
+
+/* Built-in Layer-Shell OSD */
+window.osd-window,
+window.osd-window.background,
+window.osd-window decoration {
+    background: transparent;
+    background-color: transparent;
+    border: none;
+    box-shadow: none;
+}
+
+.osd-container {
+    background-color: @cc_bg;
+    border: 1px solid @cc_line;
+    border-radius: 16px;
+    padding: 12px 18px;
+    min-width: 240px;
+    font-family: "Inter", "JetBrainsMono Nerd Font", sans-serif, monospace;
+}
+
+.osd-icon {
+    font-family: "JetBrainsMono Nerd Font", monospace;
+    font-size: 20px;
+    color: @cc_fg;
+}
+
+.osd-label {
+    color: @cc_fg;
+    font-size: 13px;
+    font-weight: 600;
+}
+
+.osd-value {
+    color: @cc_fg_subtle;
+    min-width: 40px;
+    font-size: 12px;
+    font-weight: 700;
+}
+
+.osd-progress {
+    min-width: 140px;
+}
+
+.osd-progress trough {
+    min-height: 7px;
+    border-radius: 99px;
+    background-color: @cc_slider_trough;
+}
+
+.osd-progress progress {
+    min-height: 7px;
+    border-radius: 99px;
+    background-color: @cc_slider_fill;
+}
+
+.osd-overdrive .osd-progress progress {
+    background-color: @cc_slider_fill_secondary;
+}
+
+.osd-muted .osd-icon,
+.osd-muted .osd-label,
+.osd-muted .osd-value {
+    color: @cc_fg_muted;
+}
+
+.osd-muted .osd-progress progress {
+    background-color: @cc_fg_muted;
+}
 "#;
 
 #[allow(dead_code)]

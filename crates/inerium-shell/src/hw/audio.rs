@@ -107,19 +107,11 @@ pub fn set_volume(pct: u32) {
 }
 
 pub fn toggle_volume_mute_sync() {
-    let ok = Command::new("timeout")
-        .args(["2", "swayosd-client", "--output-volume", "mute-toggle"])
+    let _ = Command::new("timeout")
+        .args(["2", "wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"])
         .env("LC_ALL", "C.UTF-8")
         .stdin(Stdio::null())
-        .output()
-        .is_ok_and(|o| o.status.success());
-    if !ok {
-        let _ = Command::new("timeout")
-            .args(["2", "wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"])
-            .env("LC_ALL", "C.UTF-8")
-            .stdin(Stdio::null())
-            .output();
-    }
+        .output();
 }
 
 pub fn toggle_volume_mute() {
@@ -152,19 +144,11 @@ pub fn set_mic_volume(pct: u32) {
 }
 
 pub fn toggle_mic_mute_sync() {
-    let ok = Command::new("timeout")
-        .args(["2", "swayosd-client", "--input-volume", "mute-toggle"])
+    let _ = Command::new("timeout")
+        .args(["2", "wpctl", "set-mute", "@DEFAULT_AUDIO_SOURCE@", "toggle"])
         .env("LC_ALL", "C.UTF-8")
         .stdin(Stdio::null())
-        .output()
-        .is_ok_and(|o| o.status.success());
-    if !ok {
-        let _ = Command::new("timeout")
-            .args(["2", "wpctl", "set-mute", "@DEFAULT_AUDIO_SOURCE@", "toggle"])
-            .env("LC_ALL", "C.UTF-8")
-            .stdin(Stdio::null())
-            .output();
-    }
+        .output();
 }
 
 pub fn toggle_mic_mute() {

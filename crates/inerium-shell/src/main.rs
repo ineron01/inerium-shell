@@ -69,6 +69,8 @@ struct SafeZone {
 struct AppState {
     app: Option<Application>,
     window: Option<ApplicationWindow>,
+    osd: Option<views::osd::OsdSlot>,
+    osd_gen: u64,
     cc_tx: Option<async_channel::Sender<views::control_center::ControlCenterMsg>>,
     current_view: String,
     is_visible: bool,
@@ -82,6 +84,8 @@ thread_local! {
     static STATE: RefCell<AppState> = const { RefCell::new(AppState {
         app: None,
         window: None,
+        osd: None,
+        osd_gen: 0,
         cc_tx: None,
         current_view: String::new(),
         is_visible: false,
@@ -209,6 +213,12 @@ fn main() {
         // Initialize Night Light state/schedule and sync every 5s (fast minute-boundary response)
         hw::night_light::init_on_startup();
         views::control_center::warmup_cli_state();
+        let osd_rx = views::osd::init_osd_worker();
+        glib::spawn_future_local(async move {
+            while let Ok(payload) = osd_rx.recv().await {
+                show_or_update_osd(payload);
+            }
+        });
         glib::timeout_add_seconds_local(5, || {
             if let Some(cfg) = hw::night_light::sync_schedule_tick() {
                 notify_control_center(
@@ -367,9 +377,53 @@ fn show_view_and_cleanup(view_name: &str, preserve_position: bool) {
     cleanup_displaced(w);
 }
 
+fn show_or_update_osd(payload: views::osd::OsdPayload) {
+    let (current_gen, displaced_osd) = STATE.with(|s| {
+        let mut st = s.borrow_mut();
+        st.osd_gen = st.osd_gen.wrapping_add(1);
+        let current_gen = st.osd_gen;
+
+        if let Some(ref slot) = st.osd
+            && slot.matches_monitor(&payload.monitor_name)
+        {
+            slot.update(&payload);
+            return (current_gen, None);
+        }
+
+        let old_osd = st.osd.take().map(views::osd::OsdSlot::into_window);
+        if let Some(ref app) = st.app {
+            let slot = views::osd::OsdSlot::create(app, &payload);
+            st.osd = Some(slot);
+        }
+        (current_gen, old_osd)
+    });
+
+    cleanup_displaced(displaced_osd);
+
+    glib::timeout_add_local_once(Duration::from_millis(1200), move || {
+        let win_to_close = STATE.with(|s| {
+            let mut st = s.borrow_mut();
+            if st.osd_gen == current_gen {
+                st.osd.take().map(views::osd::OsdSlot::into_window)
+            } else {
+                None
+            }
+        });
+        cleanup_displaced(win_to_close);
+    });
+}
+
 fn handle_command(cmd: &str) {
     let parts: Vec<&str> = cmd.split_whitespace().collect();
     let target = parts.first().copied().unwrap_or("control").to_lowercase();
+
+    if target == "osd" {
+        match inerium_tools::tools::osd::parse_osd_socket_line(cmd) {
+            Ok(osd_cmd) => views::osd::dispatch_command(osd_cmd),
+            Err(e) => log_debug!("invalid osd command '{cmd}': {e}"),
+        }
+        return;
+    }
 
     if target == "close" {
         hide_window_and_cleanup();
