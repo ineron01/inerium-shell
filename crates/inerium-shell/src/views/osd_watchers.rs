@@ -265,7 +265,7 @@ mod tests {
         let mut name_bytes = name.as_bytes().to_vec();
         name_bytes.push(0);
         // Align to 4 bytes like kernel inotify_event
-        while name_bytes.len() % 4 != 0 {
+        while !name_bytes.len().is_multiple_of(4) {
             name_bytes.push(0);
         }
         let len = name_bytes.len() as u32;
