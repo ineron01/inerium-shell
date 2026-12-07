@@ -1,3 +1,4 @@
+pub mod apps;
 pub mod hardware;
 pub mod locale;
 pub mod monitors;
@@ -7,6 +8,7 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+pub use apps::*;
 pub use hardware::*;
 pub use locale::*;
 pub use monitors::*;
@@ -66,6 +68,10 @@ impl SetupPaths {
 
     pub fn keybinds_lua_path(&self) -> PathBuf {
         self.hypr_dir().join("config/keybinds.lua")
+    }
+
+    pub fn variables_lua_path(&self) -> PathBuf {
+        self.hypr_dir().join("config/variables.lua")
     }
 
     pub fn hypridle_local_conf_path(&self) -> PathBuf {

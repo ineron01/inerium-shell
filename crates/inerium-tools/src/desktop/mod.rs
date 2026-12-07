@@ -55,15 +55,99 @@ pub fn command_in_path(name: &str) -> bool {
     std::env::split_paths(&path_var).any(|dir| is_executable_file(&dir.join(name)))
 }
 
-/// Resolves the preferred terminal emulator using an explicit `$TERMINAL` value and existence predicate.
-pub fn resolve_terminal_from(
+/// Strips a `--` Lua line comment outside single- or double-quoted string literals.
+fn strip_lua_comment(line: &str) -> &str {
+    let mut in_quote: Option<char> = None;
+    let mut escaped = false;
+    let bytes = line.as_bytes();
+    for (pos, ch) in line.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if let Some(q) = in_quote {
+            if ch == '\\' {
+                escaped = true;
+            } else if ch == q {
+                in_quote = None;
+            }
+            continue;
+        }
+        if ch == '"' || ch == '\'' {
+            in_quote = Some(ch);
+        } else if ch == '-' && bytes.get(pos.saturating_add(1)) == Some(&b'-') {
+            return line.get(..pos).unwrap_or("");
+        }
+    }
+    line
+}
+
+/// Parses a top-level Lua string variable assignment (e.g. `TERMINAL = "kitty"`).
+pub fn parse_lua_string_var(content: &str, key: &str) -> Option<String> {
+    let mut result = None;
+    for line in content.lines() {
+        let code = strip_lua_comment(line).trim();
+        let Some((lhs, rhs)) = code.split_once('=') else {
+            continue;
+        };
+        if lhs.trim() != key {
+            continue;
+        }
+        let val = rhs.trim();
+        let mut chars = val.chars();
+        let Some(quote) = chars.next().filter(|&c| c == '"' || c == '\'') else {
+            continue;
+        };
+        let mut out = String::new();
+        let mut escaped = false;
+        let mut closed = false;
+        for ch in chars {
+            if escaped {
+                match ch {
+                    '\\' => out.push('\\'),
+                    '"' => out.push('"'),
+                    '\'' => out.push('\''),
+                    other => {
+                        out.push('\\');
+                        out.push(other);
+                    }
+                }
+                escaped = false;
+                continue;
+            }
+            if ch == '\\' {
+                escaped = true;
+            } else if ch == quote {
+                closed = true;
+                break;
+            } else {
+                out.push(ch);
+            }
+        }
+        if closed {
+            result = Some(out);
+        }
+    }
+    result
+}
+
+/// Resolves the preferred terminal emulator using `$TERMINAL`, `variables.lua`, and fallbacks.
+pub fn resolve_terminal_with_vars(
     env_terminal: Option<&str>,
+    vars_terminal: Option<&str>,
     exists: impl Fn(&str) -> bool,
 ) -> Option<String> {
     if let Some(term) = env_terminal.map(str::trim).filter(|s| !s.is_empty())
         && exists(term)
     {
         return Some(term.to_string());
+    }
+    if let Some(vars_bin) = vars_terminal
+        .and_then(|s| s.split_whitespace().next())
+        .filter(|s| !s.is_empty())
+        && exists(vars_bin)
+    {
+        return Some(vars_bin.to_string());
     }
     for candidate in ["kitty", "xdg-terminal-exec"] {
         if exists(candidate) {
@@ -73,10 +157,22 @@ pub fn resolve_terminal_from(
     None
 }
 
-/// Resolves the preferred terminal emulator from `$TERMINAL`, falling back to `kitty` or `xdg-terminal-exec`.
+/// Resolves the preferred terminal emulator using an explicit `$TERMINAL` value and existence predicate.
+pub fn resolve_terminal_from(
+    env_terminal: Option<&str>,
+    exists: impl Fn(&str) -> bool,
+) -> Option<String> {
+    resolve_terminal_with_vars(env_terminal, None, exists)
+}
+
+/// Resolves the preferred terminal emulator from `$TERMINAL` or `variables.lua`, falling back to `kitty` or `xdg-terminal-exec`.
 pub fn resolve_terminal() -> Option<String> {
     let env_term = std::env::var("TERMINAL").ok();
-    resolve_terminal_from(env_term.as_deref(), command_in_path)
+    let vars_path = inerium_hw::sysfs::config_dir().join("hypr/config/variables.lua");
+    let vars_term = std::fs::read_to_string(vars_path)
+        .ok()
+        .and_then(|content| parse_lua_string_var(&content, "TERMINAL"));
+    resolve_terminal_with_vars(env_term.as_deref(), vars_term.as_deref(), command_in_path)
 }
 
 /// Builds terminal-specific CLI arguments to execute `exec_args` with an optional window title.
@@ -136,6 +232,65 @@ mod tests {
             Some("xdg-terminal-exec".to_string())
         );
         assert_eq!(resolve_terminal_from(None, |_| false), None);
+    }
+
+    #[test]
+    fn test_parse_lua_string_var() {
+        let src = r#"
+-- TERMINAL = "foot"
+TERMINAL     = "alacritty" -- inline comment
+EDITOR       = 'gnome-text-editor --new-window'
+QUOTED       = "foo \"bar\" \\ baz"
+"#;
+        assert_eq!(
+            parse_lua_string_var(src, "TERMINAL"),
+            Some("alacritty".to_string())
+        );
+        assert_eq!(
+            parse_lua_string_var(src, "EDITOR"),
+            Some("gnome-text-editor --new-window".to_string())
+        );
+        assert_eq!(
+            parse_lua_string_var(src, "QUOTED"),
+            Some(r#"foo "bar" \ baz"#.to_string())
+        );
+        assert_eq!(parse_lua_string_var(src, "MISSING"), None);
+    }
+
+    #[test]
+    fn test_resolve_terminal_with_vars_priority() {
+        assert_eq!(
+            resolve_terminal_with_vars(
+                Some("wezterm"),
+                Some("alacritty"),
+                |t| matches!(t, "wezterm" | "alacritty" | "kitty" | "xdg-terminal-exec"),
+            ),
+            Some("wezterm".to_string())
+        );
+        assert_eq!(
+            resolve_terminal_with_vars(
+                None,
+                Some("alacritty --working-directory ~"),
+                |t| matches!(t, "alacritty" | "kitty" | "xdg-terminal-exec"),
+            ),
+            Some("alacritty".to_string())
+        );
+        assert_eq!(
+            resolve_terminal_with_vars(
+                Some("missing-env"),
+                Some("missing-vars"),
+                |t| matches!(t, "kitty" | "xdg-terminal-exec"),
+            ),
+            Some("kitty".to_string())
+        );
+        assert_eq!(
+            resolve_terminal_with_vars(
+                None,
+                Some("missing-vars"),
+                |t| t == "xdg-terminal-exec",
+            ),
+            Some("xdg-terminal-exec".to_string())
+        );
     }
 
     #[test]
