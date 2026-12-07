@@ -1,3 +1,5 @@
+#![cfg_attr(not(test), deny(clippy::indexing_slicing))]
+
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::net::{SocketAddr, TcpStream};
@@ -196,10 +198,12 @@ pub fn get_wifi_connection_status() -> WifiConnStatus {
         let text = String::from_utf8_lossy(&out.stdout);
         for line in text.lines() {
             let parts = split_nmcli_escaped(line);
-            if parts.len() >= 4 && (parts[1] == "802-11-wireless" || parts[1] == "wifi") {
-                let uuid = parts[0].trim();
-                let state = parts[2].trim();
-                let fallback_name = parts[3].trim();
+            if let [uuid, kind, state, fallback_name, ..] = parts.as_slice()
+                && (kind == "802-11-wireless" || kind == "wifi")
+            {
+                let uuid = uuid.trim();
+                let state = state.trim();
+                let fallback_name = fallback_name.trim();
                 if uuid.is_empty() {
                     continue;
                 }
@@ -324,8 +328,10 @@ pub fn is_wifi_device_ready() -> bool {
         let text = String::from_utf8_lossy(&out.stdout);
         for line in text.lines() {
             let parts = split_nmcli_escaped(line);
-            if parts.len() >= 2 && parts[0] == "wifi" {
-                let state = parts[1].trim();
+            if let [kind, state, ..] = parts.as_slice()
+                && kind == "wifi"
+            {
+                let state = state.trim();
                 if state != "unavailable" && state != "unmanaged" {
                     return true;
                 }
@@ -364,8 +370,10 @@ pub fn is_hotspot_active() -> bool {
         let text = String::from_utf8_lossy(&out.stdout);
         for line in text.lines() {
             let parts = split_nmcli_escaped(line);
-            if parts.len() >= 2 && (parts[1] == "802-11-wireless" || parts[1] == "wifi") {
-                let uuid = parts[0].trim();
+            if let [uuid, kind, ..] = parts.as_slice()
+                && (kind == "802-11-wireless" || kind == "wifi")
+            {
+                let uuid = uuid.trim();
                 if !uuid.is_empty() && get_wifi_connection_meta(uuid).0 {
                     return true;
                 }
@@ -675,9 +683,11 @@ pub fn find_wifi_connection_uuid_by_ssid(ssid: &str) -> Option<String> {
     let mut name_fallback = None;
     for line in text.lines() {
         let parts = split_nmcli_escaped(line);
-        if parts.len() >= 3 && (parts[1] == "802-11-wireless" || parts[1] == "wifi") {
-            let uuid = parts[0].trim();
-            let name = parts[2].trim();
+        if let [uuid, kind, name, ..] = parts.as_slice()
+            && (kind == "802-11-wireless" || kind == "wifi")
+        {
+            let uuid = uuid.trim();
+            let name = name.trim();
             if uuid.is_empty() {
                 continue;
             }

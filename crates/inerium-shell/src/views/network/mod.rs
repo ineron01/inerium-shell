@@ -960,13 +960,7 @@ fn handle_network_msg(
                 let scan_gen = state.scan_gen;
                 let tx_fin = tx.clone();
                 thread::spawn(move || {
-                    let bin = hw::home_dir().join(".local/bin/inerium-hotspot");
-                    let mut cmd = if bin.exists() {
-                        Command::new(bin)
-                    } else {
-                        Command::new("inerium-hotspot")
-                    };
-                    let _ = cmd
+                    let _ = Command::new("inerium-hotspot")
                         .arg("stop")
                         .stdin(std::process::Stdio::null())
                         .output();

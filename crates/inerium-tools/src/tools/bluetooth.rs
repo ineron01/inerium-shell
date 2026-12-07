@@ -191,15 +191,17 @@ fn format_tooltip() -> String {
 }
 
 fn format_json_for(state: &BtState) -> String {
-    if matches!(state, BtState::NoAdapter) {
-        return "{\"text\":\"\",\"tooltip\":\"\",\"class\":\"none\"}".to_string();
-    }
     let (class, text) = match state {
-        BtState::NoAdapter => unreachable!(),
+        BtState::NoAdapter => {
+            return "{\"text\":\"\",\"tooltip\":\"\",\"class\":\"none\"}".to_string();
+        }
         BtState::PoweredOff => ("off", "󰂲".to_string()),
         BtState::PoweredOnNoDev => ("on", "󰂯".to_string()),
         BtState::Connected(devices) => {
-            let short = short_device_name(&devices[0]);
+            let short = devices
+                .first()
+                .map(|d| short_device_name(d))
+                .unwrap_or_default();
             let label = if devices.len() > 1 {
                 format!("󰂱 {} +{}", escape_pango(&short), devices.len() - 1)
             } else {

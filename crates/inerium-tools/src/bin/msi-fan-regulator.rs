@@ -19,6 +19,8 @@
 //! - Sensor-aware dT/dt derivative anticipation decoupled from acoustic ramp smoothing.
 //! - Resilient across sleep/resume using CLOCK_BOOTTIME without 18s spool-down lag or false derivative spikes.
 
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
+
 use std::env;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
@@ -418,7 +420,10 @@ impl HardwareController {
         }
         // Reopen on error or after suspend/resume
         self.init_ec()?;
-        let file = self.ec_file.as_ref().unwrap();
+        let file = self
+            .ec_file
+            .as_ref()
+            .ok_or_else(|| io::Error::other("EC handle not initialized"))?;
         file.read_exact_at(buf, offset)?;
         Ok(())
     }
@@ -442,7 +447,10 @@ impl HardwareController {
             }
         }
         self.init_ec()?;
-        let file = self.ec_file.as_ref().unwrap();
+        let file = self
+            .ec_file
+            .as_ref()
+            .ok_or_else(|| io::Error::other("EC handle not initialized"))?;
         file.write_all_at(&buf, base_offset)?;
         Ok(())
     }
@@ -459,7 +467,10 @@ impl HardwareController {
             }
         }
         self.init_ec()?;
-        let file = self.ec_file.as_ref().unwrap();
+        let file = self
+            .ec_file
+            .as_ref()
+            .ok_or_else(|| io::Error::other("EC handle not initialized"))?;
         file.write_all_at(&buf, offset)?;
         Ok(())
     }
