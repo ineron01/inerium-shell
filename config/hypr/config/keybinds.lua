@@ -110,11 +110,11 @@ hl.bind(mainMod .. " + S",         hl.dsp.workspace.toggle_special(), { descript
 ---- 5. HARDWARE CONTROLS (AUDIO/DISPLAY) ---
 ---------------------------------------------
 
--- Audio Volume & Mute (SwayOSD)
-hl.bind("XF86AudioRaiseVolume", hl.dsp.exec_cmd("swayosd-client --output-volume raise"), { locked = true, repeating = true, description = "Raise audio volume" })
-hl.bind("XF86AudioLowerVolume", hl.dsp.exec_cmd("swayosd-client --output-volume lower"), { locked = true, repeating = true, description = "Lower audio volume" })
-hl.bind("XF86AudioMute",        hl.dsp.exec_cmd("swayosd-client --output-volume mute-toggle"), { locked = true, description = "Toggle audio mute" })
-hl.bind("XF86AudioMicMute",     hl.dsp.exec_cmd("swayosd-client --input-volume mute-toggle"),  { locked = true, description = "Toggle microphone mute" })
+-- Audio Volume & Mute (Built-in OSD)
+hl.bind("XF86AudioRaiseVolume", hl.dsp.exec_cmd("inerium-ctl osd volume-up"), { locked = true, repeating = true, description = "Raise audio volume" })
+hl.bind("XF86AudioLowerVolume", hl.dsp.exec_cmd("inerium-ctl osd volume-down"), { locked = true, repeating = true, description = "Lower audio volume" })
+hl.bind("XF86AudioMute",        hl.dsp.exec_cmd("inerium-ctl osd volume-mute"), { locked = true, description = "Toggle audio mute" })
+hl.bind("XF86AudioMicMute",     hl.dsp.exec_cmd("inerium-ctl osd mic-mute"),  { locked = true, description = "Toggle microphone mute" })
 
 -- Media Player Controls
 hl.bind("XF86AudioPlay",  hl.dsp.exec_cmd("playerctl play-pause"), { locked = true, description = "Play or pause media" })
@@ -122,9 +122,9 @@ hl.bind("XF86AudioPause", hl.dsp.exec_cmd("playerctl play-pause"), { locked = tr
 hl.bind("XF86AudioNext",  hl.dsp.exec_cmd("playerctl next"),       { locked = true, description = "Next media track" })
 hl.bind("XF86AudioPrev",  hl.dsp.exec_cmd("playerctl previous"),   { locked = true, description = "Previous media track" })
 
--- Display Brightness (SwayOSD)
-hl.bind("XF86MonBrightnessUp",   hl.dsp.exec_cmd("swayosd-client --brightness raise"), { locked = true, repeating = true, description = "Increase display brightness" })
-hl.bind("XF86MonBrightnessDown", hl.dsp.exec_cmd("swayosd-client --brightness lower"), { locked = true, repeating = true, description = "Decrease display brightness" })
+-- Display Brightness (Built-in OSD)
+hl.bind("XF86MonBrightnessUp",   hl.dsp.exec_cmd("inerium-ctl osd brightness-up"), { locked = true, repeating = true, description = "Increase display brightness" })
+hl.bind("XF86MonBrightnessDown", hl.dsp.exec_cmd("inerium-ctl osd brightness-down"), { locked = true, repeating = true, description = "Decrease display brightness" })
 
 -----------------------------------
 ---- 6. UTILITIES & SCREENSHOTS ---

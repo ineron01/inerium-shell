@@ -15,7 +15,6 @@ pub mod init;
 pub mod layout;
 pub mod network;
 pub mod osd;
-pub mod osd_watcher;
 pub mod popup;
 pub mod rofi;
 pub mod theme;
@@ -38,7 +37,6 @@ pub fn run_tool(name: &str, args: &[String]) -> Result<(), String> {
         "inerium-clipboard" | "clipboard" => clipboard::run(args),
         "inerium-popup" | "popup" => popup::run(args),
         "hypr-ipc-bridge" | "ipc-bridge" => hypr_ipc_bridge::run(args),
-        "inerium-osd-watcher" | "osd-watcher" => osd_watcher::run(args),
         "inerium-theme" | "theme" => theme::run(args),
         "inerium-wallpaper" | "wallpaper" => wallpaper::run(args),
         _ => return Err(format!("Unknown tool: {}", name)),

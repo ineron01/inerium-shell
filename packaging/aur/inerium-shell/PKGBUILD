@@ -91,7 +91,6 @@ package_inerium-shell() {
         'rofi'
         'satty'
         'slurp'
-        'swayosd'
         'ttf-jetbrains-mono-nerd'
         'upower'
         'uwsm'
@@ -148,7 +147,6 @@ package_inerium-shell() {
         inerium-hwmon \
         inerium-layout \
         inerium-network \
-        inerium-osd-watcher \
         inerium-popup \
         inerium-updates \
         inerium-wallpaper \

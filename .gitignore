@@ -14,7 +14,6 @@ config/hypr/config/inputs_local.lua
 config/hypr/config/binds_local.lua
 config/hypr/hypridle_local.conf
 config/systemd/user/hypridle.service.d/local.conf
-config/swayosd/config.toml
 config/qt5ct/qt5ct.conf
 config/qt6ct/qt6ct.conf
 config/fish/fish_variables

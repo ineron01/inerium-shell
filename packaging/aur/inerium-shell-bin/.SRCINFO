@@ -55,7 +55,6 @@ pkgname = inerium-shell-bin
 	depends = rofi
 	depends = satty
 	depends = slurp
-	depends = swayosd
 	depends = ttf-jetbrains-mono-nerd
 	depends = upower
 	depends = uwsm

@@ -713,13 +713,6 @@ pub fn apply_theme_raw(theme: &ThemeConfig) {
         .stderr(Stdio::null())
         .status();
 
-    // 10. SwayOSD
-    let _ = Command::new("systemctl")
-        .args(["--user", "try-restart", "--no-block", "swayosd-server.service"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-
     // 11. Hyprlock & Greeter
     let hyprlock_colors = home.join(".config/hypr/hyprlock-colors.conf");
     let _ = atomic_write(&hyprlock_colors, &emit_hyprlock_conf(theme));

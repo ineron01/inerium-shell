@@ -158,10 +158,10 @@
         "scroll-step": 2,
         "tooltip-format": "{desc}: {volume}%\n\nLMB: Audio · RMB: Mute · MMB: pavucontrol",
         "on-click": "inerium-popup audio",
-        "on-click-right": "swayosd-client --output-volume mute-toggle",
+        "on-click-right": "inerium-ctl osd volume-mute",
         "on-click-middle": "uwsm app -- pavucontrol",
-        "on-scroll-up": "swayosd-client --output-volume +2",
-        "on-scroll-down": "swayosd-client --output-volume -2"
+        "on-scroll-up": "inerium-ctl osd volume-up 2",
+        "on-scroll-down": "inerium-ctl osd volume-down 2"
     },
 
     // Сеть (Rust inerium-network): мгновенная проверка sysfs, без fork

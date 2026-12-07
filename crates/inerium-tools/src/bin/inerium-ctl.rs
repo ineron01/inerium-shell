@@ -23,7 +23,6 @@ const TOOLS: &[&str] = &[
     "inerium-clipboard",
     "inerium-popup",
     "hypr-ipc-bridge",
-    "inerium-osd-watcher",
     "inerium-theme",
     "inerium-wallpaper",
 ];
