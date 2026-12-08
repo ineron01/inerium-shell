@@ -1,4 +1,6 @@
 pub mod audio;
+pub mod battery;
+pub mod hwmon;
 pub mod mpris;
 
 use std::cell::RefCell;
@@ -317,6 +319,8 @@ pub struct BarModules {
     dnd: Rc<DndController>,
     audio: Rc<audio::AudioController>,
     mpris: Rc<mpris::MprisController>,
+    hwmon: Rc<hwmon::HwmonController>,
+    battery: Rc<battery::BatteryController>,
     static_tooltips: RefCell<Vec<(glib::WeakRef<Widget>, StaticTooltipKind)>>,
     distro_glyph: RefCell<Option<(String, &'static str)>>,
 }
@@ -331,6 +335,8 @@ impl BarModules {
             dnd: DndController::new(),
             audio: audio::AudioController::new(),
             mpris: mpris::MprisController::new(),
+            hwmon: hwmon::HwmonController::new(),
+            battery: battery::BatteryController::new(),
             static_tooltips: RefCell::new(Vec::new()),
             distro_glyph: RefCell::new(None),
         })
@@ -364,6 +370,8 @@ impl BarModules {
         self.dnd.refresh_locale();
         self.audio.refresh_locale();
         self.mpris.refresh_locale();
+        self.hwmon.refresh_locale();
+        self.battery.refresh_locale();
         self.clock.refresh_locale();
     }
 
@@ -373,6 +381,8 @@ impl BarModules {
             "dnd" => self.dnd.trigger_refresh(),
             "audio" => self.audio.trigger_refresh(),
             "mpris" => self.mpris.trigger_refresh(),
+            "hwmon" => self.hwmon.trigger_refresh(),
+            "battery" => self.battery.trigger_refresh(),
             _ => {}
         }
     }
@@ -449,6 +459,14 @@ impl BarModules {
             }
             "mpris" => {
                 self.mpris.attach(ctx, container, in_group);
+                true
+            }
+            "hwmon" => {
+                self.hwmon.attach(ctx, container, in_group);
+                true
+            }
+            "battery" => {
+                self.battery.attach(ctx, container, in_group);
                 true
             }
             "control" => {

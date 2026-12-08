@@ -301,6 +301,8 @@ window.bar-window decoration {
 .bar-island.launcher-btn,
 .bar-island.dnd-btn,
 .bar-island.audio-btn,
+.bar-island.hwmon-btn,
+.bar-island.battery-btn,
 .bar-island.control-btn,
 .bar-island.power-btn {
     min-height: 0;
@@ -311,6 +313,10 @@ window.bar-window decoration {
 
 .bar-island.audio-btn {
     padding: 0 10px;
+}
+
+.bar-island.hwmon-btn {
+    padding: 0 11px;
 }
 
 .audio-btn {
@@ -324,6 +330,50 @@ window.bar-window decoration {
 
 .audio-btn.muted {
     color: @cc_fg_muted;
+}
+
+.hwmon-btn {
+    color: @cc_fg;
+}
+
+.hwmon-btn:hover {
+    background-color: @cc_surface_hover;
+    color: @cc_fg_bright;
+}
+
+.hwmon-muted {
+    color: @cc_fg_muted;
+}
+
+.hwmon-btn.warning {
+    color: @cc_amber;
+}
+
+.hwmon-btn.critical {
+    color: @cc_red;
+}
+
+.battery-btn {
+    color: @cc_fg;
+}
+
+.battery-btn:hover {
+    background-color: @cc_surface_hover;
+    color: @cc_fg_bright;
+}
+
+.battery-btn.charging,
+.battery-btn.plugged {
+    color: @cc_green;
+}
+
+.battery-btn.warning {
+    color: @cc_amber;
+}
+
+.battery-btn.critical {
+    color: @cc_red;
+    font-weight: 700;
 }
 
 .bar-island.mpris-btn {
