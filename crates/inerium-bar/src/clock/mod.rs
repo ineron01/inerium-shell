@@ -3,20 +3,46 @@ pub mod model;
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gdk4::Key;
 use gio::prelude::*;
 use gtk4::prelude::*;
 use gtk4::{
     Align, Application, ApplicationWindow, Box as GtkBox, Button, EventControllerKey,
-    EventControllerScroll, EventControllerScrollFlags, GestureClick, Grid, Label, Orientation,
-    PropagationPhase,
+    EventControllerMotion, EventControllerScroll, EventControllerScrollFlags, GestureClick, Grid,
+    Label, Orientation, PropagationPhase,
 };
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use inerium_i18n::Lang;
 
 use crate::monitors::{BAR_HEIGHT, BAR_MARGIN_TOP};
+
+const SAFE_ZONE_PAD: f64 = 65.0;
+const SAFE_ZONE_OPEN_GRACE: Duration = Duration::from_millis(250);
+const SAFE_ZONE_LEAVE_DELAY: Duration = Duration::from_millis(180);
+
+/// Accumulates vertical scroll deltas (normalizing touchpad surface pixels) and returns whole steps.
+pub fn accumulate_scroll_steps(acc: &mut f64, dy: f64, is_surface_unit: bool) -> i32 {
+    let delta = if is_surface_unit { dy / 40.0 } else { dy };
+    *acc += delta;
+    let steps = (*acc).trunc() as i32;
+    *acc -= f64::from(steps);
+    steps
+}
+
+/// Checks whether `(x, y)` lies within the card's SafeZone (including the clock area above the card).
+pub fn is_point_in_safe_zone(
+    x: f64,
+    y: f64,
+    rx: f64,
+    ry: f64,
+    rw: f64,
+    rh: f64,
+    pad: f64,
+) -> bool {
+    x >= rx - pad && x <= rx + rw + pad && y >= 0.0 && y <= ry + rh + pad
+}
 
 struct ClockWidgetSlot {
     container: glib::WeakRef<GtkBox>,
@@ -30,6 +56,7 @@ struct CalendarPopupSlot {
     weekday_labels: Vec<Label>,
     day_cells: Vec<Label>,
     hint_label: Label,
+    close_timer: Option<glib::SourceId>,
 }
 
 struct ClockInner {
@@ -67,6 +94,9 @@ impl Drop for ClockController {
             monitor.cancel();
         }
         if let Some(p) = popup {
+            if let Some(timer_id) = p.close_timer {
+                timer_id.remove();
+            }
             p.window.close();
         }
     }
@@ -264,7 +294,56 @@ fn refresh_calendar_popup(inner: &Rc<RefCell<ClockInner>>) {
 fn close_calendar_popup(inner: &Rc<RefCell<ClockInner>>) {
     let popup = inner.borrow_mut().calendar_popup.take();
     if let Some(p) = popup {
+        if let Some(timer_id) = p.close_timer {
+            timer_id.remove();
+        }
         p.window.close();
+    }
+}
+
+fn cancel_safe_zone_timer(inner: &Rc<RefCell<ClockInner>>) {
+    let timer = {
+        let mut st = inner.borrow_mut();
+        st.calendar_popup
+            .as_mut()
+            .and_then(|p| p.close_timer.take())
+    };
+    if let Some(timer_id) = timer {
+        timer_id.remove();
+    }
+}
+
+fn schedule_safe_zone_close(inner: &Rc<RefCell<ClockInner>>) {
+    let already_scheduled = {
+        let st = inner.borrow();
+        let Some(popup) = st.calendar_popup.as_ref() else {
+            return;
+        };
+        popup.close_timer.is_some()
+    };
+    if already_scheduled {
+        return;
+    }
+
+    let weak = Rc::downgrade(inner);
+    let source_id = glib::timeout_add_local_once(SAFE_ZONE_LEAVE_DELAY, move || {
+        if let Some(strong) = weak.upgrade() {
+            {
+                let mut st = strong.borrow_mut();
+                if let Some(p) = st.calendar_popup.as_mut() {
+                    p.close_timer = None;
+                }
+            }
+            close_calendar_popup(&strong);
+        }
+    });
+
+    let mut st = inner.borrow_mut();
+    if let Some(p) = st.calendar_popup.as_mut() {
+        p.close_timer = Some(source_id);
+    } else {
+        drop(st);
+        source_id.remove();
     }
 }
 
@@ -409,27 +488,104 @@ fn toggle_calendar_popup(inner: &Rc<RefCell<ClockInner>>, target_monitor: &gdk4:
         .build();
     card.append(&hint_label);
 
-    // Scroll wheel on calendar card shifts months
-    let scroll = EventControllerScroll::new(
-        EventControllerScrollFlags::VERTICAL | EventControllerScrollFlags::DISCRETE,
-    );
+    root.append(&card);
+    window.set_child(Some(&root));
+
+    // Scroll wheel and touchpad on calendar window shift months
+    let scroll = EventControllerScroll::builder()
+        .flags(EventControllerScrollFlags::VERTICAL)
+        .propagation_phase(PropagationPhase::Capture)
+        .build();
+    let scroll_acc = Rc::new(Cell::new(0.0_f64));
+    let scroll_acc_move = Rc::clone(&scroll_acc);
     let weak_scroll = Rc::downgrade(inner);
-    scroll.connect_scroll(move |_, _, dy| {
-        if let Some(strong) = weak_scroll.upgrade() {
-            if dy > 0.0 {
-                strong.borrow_mut().month_offset += 1;
-                refresh_calendar_popup(&strong);
-            } else if dy < 0.0 {
-                strong.borrow_mut().month_offset -= 1;
-                refresh_calendar_popup(&strong);
-            }
+    scroll.connect_scroll(move |ctrl, _, dy| {
+        let mut acc = scroll_acc_move.get();
+        let steps = accumulate_scroll_steps(
+            &mut acc,
+            dy,
+            ctrl.unit() == gdk4::ScrollUnit::Surface,
+        );
+        scroll_acc_move.set(acc);
+        if steps != 0
+            && let Some(strong) = weak_scroll.upgrade()
+        {
+            strong.borrow_mut().month_offset += steps;
+            refresh_calendar_popup(&strong);
         }
         glib::Propagation::Stop
     });
-    card.add_controller(scroll);
+    let scroll_acc_end = Rc::clone(&scroll_acc);
+    scroll.connect_scroll_end(move |_| {
+        scroll_acc_end.set(0.0);
+    });
+    window.add_controller(scroll);
 
-    root.append(&card);
-    window.set_child(Some(&root));
+    // SafeZone auto-close on pointer leave
+    let opened_at = Instant::now();
+    let motion = EventControllerMotion::new();
+
+    let card_enter = card.downgrade();
+    let root_enter = root.downgrade();
+    let weak_enter = Rc::downgrade(inner);
+    motion.connect_enter(move |_, x, y| {
+        let Some(strong) = weak_enter.upgrade() else {
+            return;
+        };
+        if let (Some(c), Some(r)) = (card_enter.upgrade(), root_enter.upgrade())
+            && let Some(rect) = c.compute_bounds(&r)
+        {
+            if is_point_in_safe_zone(
+                x,
+                y,
+                f64::from(rect.x()),
+                f64::from(rect.y()),
+                f64::from(rect.width()),
+                f64::from(rect.height()),
+                SAFE_ZONE_PAD,
+            ) {
+                cancel_safe_zone_timer(&strong);
+            } else if opened_at.elapsed() >= SAFE_ZONE_OPEN_GRACE {
+                schedule_safe_zone_close(&strong);
+            }
+        }
+    });
+
+    let card_motion = card.downgrade();
+    let root_motion = root.downgrade();
+    let weak_motion = Rc::downgrade(inner);
+    motion.connect_motion(move |_, x, y| {
+        let Some(strong) = weak_motion.upgrade() else {
+            return;
+        };
+        if let (Some(c), Some(r)) = (card_motion.upgrade(), root_motion.upgrade())
+            && let Some(rect) = c.compute_bounds(&r)
+        {
+            if is_point_in_safe_zone(
+                x,
+                y,
+                f64::from(rect.x()),
+                f64::from(rect.y()),
+                f64::from(rect.width()),
+                f64::from(rect.height()),
+                SAFE_ZONE_PAD,
+            ) {
+                cancel_safe_zone_timer(&strong);
+            } else if opened_at.elapsed() >= SAFE_ZONE_OPEN_GRACE {
+                schedule_safe_zone_close(&strong);
+            }
+        }
+    });
+
+    let weak_leave = Rc::downgrade(inner);
+    motion.connect_leave(move |_| {
+        if opened_at.elapsed() >= SAFE_ZONE_OPEN_GRACE
+            && let Some(strong) = weak_leave.upgrade()
+        {
+            schedule_safe_zone_close(&strong);
+        }
+    });
+    root.add_controller(motion);
 
     // Keyboard navigation (Esc / Left / Right / Home)
     let key_ctrl = EventControllerKey::builder()
@@ -504,11 +660,16 @@ fn toggle_calendar_popup(inner: &Rc<RefCell<ClockInner>>, target_monitor: &gdk4:
     // Clear slot if window is destroyed externally
     let weak_destroy = Rc::downgrade(inner);
     window.connect_destroy(move |win| {
-        if let Some(strong) = weak_destroy.upgrade()
+        let timer = if let Some(strong) = weak_destroy.upgrade()
             && let Ok(mut st) = strong.try_borrow_mut()
             && st.calendar_popup.as_ref().is_some_and(|p| p.window == *win)
         {
-            st.calendar_popup = None;
+            st.calendar_popup.take().and_then(|p| p.close_timer)
+        } else {
+            None
+        };
+        if let Some(timer_id) = timer {
+            timer_id.remove();
         }
     });
 
@@ -521,6 +682,7 @@ fn toggle_calendar_popup(inner: &Rc<RefCell<ClockInner>>, target_monitor: &gdk4:
             weekday_labels,
             day_cells,
             hint_label,
+            close_timer: None,
         });
     }
 
@@ -569,4 +731,40 @@ fn start_locale_watcher(inner: &Rc<RefCell<ClockInner>>) -> Option<gio::FileMoni
     });
 
     Some(monitor)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accumulate_scroll_steps_discrete_and_surface() {
+        let mut acc = 0.0;
+        assert_eq!(accumulate_scroll_steps(&mut acc, 1.0, false), 1);
+        assert_eq!(acc, 0.0);
+        assert_eq!(accumulate_scroll_steps(&mut acc, -1.0, false), -1);
+        assert_eq!(acc, 0.0);
+
+        // Surface pixel deltas: 40.0 px per step
+        assert_eq!(accumulate_scroll_steps(&mut acc, 20.0, true), 0);
+        assert_eq!(accumulate_scroll_steps(&mut acc, 20.0, true), 1);
+        assert_eq!(acc, 0.0);
+
+        assert_eq!(accumulate_scroll_steps(&mut acc, -50.0, true), -1);
+        assert!((acc - (-0.25)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn is_point_in_safe_zone_checks_card_pad_and_top_clock_area() {
+        // Card at (100, 40) size 200x220, pad 65 -> x in [35, 365], y in [0, 325]
+        assert!(is_point_in_safe_zone(150.0, 100.0, 100.0, 40.0, 200.0, 220.0, 65.0));
+        // Clock area above card (y = 0..40)
+        assert!(is_point_in_safe_zone(200.0, 10.0, 100.0, 40.0, 200.0, 220.0, 65.0));
+        // Left/right pad
+        assert!(is_point_in_safe_zone(35.0, 40.0, 100.0, 40.0, 200.0, 220.0, 65.0));
+        assert!(!is_point_in_safe_zone(34.9, 40.0, 100.0, 40.0, 200.0, 220.0, 65.0));
+        // Bottom pad
+        assert!(is_point_in_safe_zone(200.0, 325.0, 100.0, 40.0, 200.0, 220.0, 65.0));
+        assert!(!is_point_in_safe_zone(200.0, 325.1, 100.0, 40.0, 200.0, 220.0, 65.0));
+    }
 }
