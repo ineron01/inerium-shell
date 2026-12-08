@@ -98,6 +98,7 @@ fn main() -> glib::ExitCode {
             .and_then(|p| theme::start_theme_watcher(p.clone(), ipc_tx));
 
         let bar_modules = modules::BarModules::new(app.clone());
+        bar_modules.sync_config(&bar_cfg);
         let modules_attach = Rc::clone(&bar_modules);
         let manager = monitors::MonitorManager::new(app.clone(), bar_cfg, move |ctx| {
             modules_attach.attach_window(ctx);
@@ -120,6 +121,9 @@ fn main() -> glib::ExitCode {
                             if let Some(err) = err_opt {
                                 ipc::notify_bar_error("Inerium Bar Config Error", &err);
                             }
+                            if let Some(mods) = modules_for_ipc.upgrade() {
+                                mods.sync_config(&new_cfg);
+                            }
                             if let Some(mgr) = manager_for_ipc.as_ref().and_then(Weak::upgrade) {
                                 mgr.reload_config(new_cfg);
                             }
@@ -136,8 +140,10 @@ fn main() -> glib::ExitCode {
                             mods.refresh_locale();
                         }
                     }
-                    ipc::BarIpcCommand::Signal(_) => {
-                        // Handled by custom module registry in 3B.6.
+                    ipc::BarIpcCommand::Signal(sig) => {
+                        if let Some(mods) = modules_for_ipc.upgrade() {
+                            mods.handle_signal(&sig);
+                        }
                     }
                     ipc::BarIpcCommand::Refresh(module) => {
                         if let Some(mods) = modules_for_ipc.upgrade() {

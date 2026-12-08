@@ -1,6 +1,7 @@
 pub mod audio;
 pub mod battery;
 pub mod bluetooth;
+pub mod custom;
 pub mod hotspot;
 pub mod hwmon;
 pub mod layout;
@@ -329,6 +330,7 @@ pub struct BarModules {
     layout: Rc<layout::LayoutController>,
     network: Rc<network::NetworkController>,
     hotspot: Rc<hotspot::HotspotController>,
+    custom: Rc<custom::CustomModulesController>,
     static_tooltips: RefCell<Vec<(glib::WeakRef<Widget>, StaticTooltipKind)>>,
     distro_glyph: RefCell<Option<(String, &'static str)>>,
 }
@@ -355,6 +357,7 @@ impl BarModules {
             layout,
             network,
             hotspot,
+            custom: custom::CustomModulesController::new(),
             static_tooltips: RefCell::new(Vec::new()),
             distro_glyph: RefCell::new(None),
         })
@@ -399,6 +402,10 @@ impl BarModules {
 
     /// Handles `BarIpcCommand::Refresh(module)` requests.
     pub fn handle_refresh(&self, module: &str) {
+        if let Some(id) = module.strip_prefix("custom/") {
+            self.custom.trigger_refresh(id);
+            return;
+        }
         match module {
             "dnd" => self.dnd.trigger_refresh(),
             "audio" => self.audio.trigger_refresh(),
@@ -411,6 +418,16 @@ impl BarModules {
             "hotspot" => self.hotspot.trigger_refresh(),
             _ => {}
         }
+    }
+
+    /// Reconciles `[custom.<id>]` runners with the active bar configuration.
+    pub fn sync_config(&self, config: &inerium_tools::bar::BarConfig) {
+        self.custom.sync_config(&config.custom);
+    }
+
+    /// Triggers matching `[custom.<id>]` runners on `BarIpcCommand::Signal`.
+    pub fn handle_signal(&self, sig: &str) {
+        self.custom.handle_signal(sig);
     }
 
     fn attach_zone(&self, ctx: &BarWindowContext, tokens: &[String], zone_box: &GtkBox) {
@@ -519,7 +536,14 @@ impl BarModules {
                 self.attach_power(ctx, container, in_group);
                 true
             }
-            // Remaining builtin and custom/* modules will be wired in phases 3B.4–3B.6.
+            id if id.starts_with("custom/") => {
+                let custom_id = id.strip_prefix("custom/").unwrap_or("");
+                if custom_id.is_empty() {
+                    false
+                } else {
+                    self.custom.attach(custom_id, ctx, container, in_group)
+                }
+            }
             _ => false,
         }
     }
