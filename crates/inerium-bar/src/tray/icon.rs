@@ -163,7 +163,18 @@ fn try_apply_icon_pair(
         return true;
     }
 
-    // c) ARGB32 pixmap via gdk4::MemoryTexture.
+    // c) System gtk4::IconTheme::for_display lookup.
+    if let Some(name) = trimmed_name
+        && let Some(display) = gdk4::Display::default()
+    {
+        let icon_theme = gtk4::IconTheme::for_display(&display);
+        if icon_theme.has_icon(name) {
+            image.set_icon_name(Some(name));
+            return true;
+        }
+    }
+
+    // d) ARGB32 pixmap via gdk4::MemoryTexture.
     if let Some(pixmaps) = icon_pixmap
         && let Some(best) = select_best_pixmap(pixmaps, target_px)
         && let Some(rgba) = argb32_be_to_rgba8888(&best.pixels)
@@ -179,17 +190,6 @@ fn try_apply_icon_pair(
         );
         image.set_paintable(Some(&texture));
         return true;
-    }
-
-    // d) System gtk4::IconTheme::for_display lookup.
-    if let Some(name) = trimmed_name
-        && let Some(display) = gdk4::Display::default()
-    {
-        let icon_theme = gtk4::IconTheme::for_display(&display);
-        if icon_theme.has_icon(name) {
-            image.set_icon_name(Some(name));
-            return true;
-        }
     }
 
     false

@@ -348,11 +348,11 @@ fn create_bar_window(
 
     window.set_exclusive_zone(BAR_HEIGHT + BAR_MARGIN_TOP);
     window.set_default_size(-1, BAR_HEIGHT);
-    window.set_resizable(false);
 
     let root = CenterBox::builder()
         .css_classes(["bar-root"])
         .height_request(BAR_HEIGHT)
+        .hexpand(true)
         .build();
 
     let left_box = GtkBox::builder()
