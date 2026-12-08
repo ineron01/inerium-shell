@@ -510,7 +510,7 @@ fn toggle_calendar_popup(inner: &Rc<RefCell<ClockInner>>, target_monitor: &gdk4:
         if steps != 0
             && let Some(strong) = weak_scroll.upgrade()
         {
-            strong.borrow_mut().month_offset += steps;
+            strong.borrow_mut().month_offset -= steps;
             refresh_calendar_popup(&strong);
         }
         glib::Propagation::Stop

@@ -1,5 +1,6 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::time::Duration;
 
 use gio::prelude::*;
 use gtk4::prelude::*;
@@ -182,11 +183,15 @@ fn populate_sections(
     }
 }
 
+const POPOVER_LEAVE_DELAY: Duration = Duration::from_millis(220);
+
 /// Manages a `PopoverMenu` attached to a tray button, including `KeyboardMode` ref-counting.
 #[derive(Clone)]
 pub struct TrayPopoverSlot {
     popover: PopoverMenu,
     is_open: Rc<Cell<bool>>,
+    entered: Rc<Cell<bool>>,
+    close_timer: Rc<RefCell<Option<glib::SourceId>>>,
     open_count: Rc<Cell<u32>>,
     window: glib::WeakRef<ApplicationWindow>,
 }
@@ -205,11 +210,45 @@ impl TrayPopoverSlot {
         popover.set_parent(parent);
 
         let is_open = Rc::new(Cell::new(false));
+        let entered = Rc::new(Cell::new(false));
+        let close_timer: Rc<RefCell<Option<glib::SourceId>>> = Rc::new(RefCell::new(None));
+
+        let motion = gtk4::EventControllerMotion::new();
+        let entered_enter = Rc::clone(&entered);
+        let timer_enter = Rc::clone(&close_timer);
+        motion.connect_enter(move |_, _, _| {
+            entered_enter.set(true);
+            cancel_close_timer(&timer_enter);
+        });
+
+        let entered_leave = Rc::clone(&entered);
+        let is_open_leave = Rc::clone(&is_open);
+        let timer_leave = Rc::clone(&close_timer);
+        let weak_popover = popover.downgrade();
+        motion.connect_leave(move |_| {
+            if entered_leave.get() && is_open_leave.get() && timer_leave.borrow().is_none() {
+                let timer_fire = Rc::clone(&timer_leave);
+                let weak_fire = weak_popover.clone();
+                let source_id = glib::timeout_add_local_once(POPOVER_LEAVE_DELAY, move || {
+                    *timer_fire.borrow_mut() = None;
+                    if let Some(pop) = weak_fire.upgrade() {
+                        pop.popdown();
+                    }
+                });
+                *timer_leave.borrow_mut() = Some(source_id);
+            }
+        });
+        popover.add_controller(motion);
+
         let is_open_closed = Rc::clone(&is_open);
+        let entered_closed = Rc::clone(&entered);
+        let timer_closed = Rc::clone(&close_timer);
         let count_closed = Rc::clone(open_count);
         let win_closed = window.clone();
 
         popover.connect_closed(move |_| {
+            cancel_close_timer(&timer_closed);
+            entered_closed.set(false);
             if is_open_closed.replace(false) {
                 decrement_keyboard_mode(&win_closed, &count_closed);
             }
@@ -218,6 +257,8 @@ impl TrayPopoverSlot {
         Self {
             popover,
             is_open,
+            entered,
+            close_timer,
             open_count: Rc::clone(open_count),
             window: window.clone(),
         }
@@ -230,6 +271,8 @@ impl TrayPopoverSlot {
 
     /// Opens the popover and sets `KeyboardMode::OnDemand` on the bar window.
     pub fn popup(&self) {
+        self.entered.set(false);
+        cancel_close_timer(&self.close_timer);
         if !self.is_open.replace(true) {
             let next = self.open_count.get().saturating_add(1);
             self.open_count.set(next);
@@ -242,6 +285,8 @@ impl TrayPopoverSlot {
 
     /// Closes if open and detaches the popover from its parent widget.
     pub fn teardown(&self) {
+        cancel_close_timer(&self.close_timer);
+        self.entered.set(false);
         if self.is_open.replace(false) {
             self.popover.popdown();
             decrement_keyboard_mode(&self.window, &self.open_count);
@@ -249,6 +294,13 @@ impl TrayPopoverSlot {
         if self.popover.parent().is_some() {
             self.popover.unparent();
         }
+    }
+}
+
+fn cancel_close_timer(timer_cell: &Rc<RefCell<Option<glib::SourceId>>>) {
+    let source_id = timer_cell.borrow_mut().take();
+    if let Some(id) = source_id {
+        id.remove();
     }
 }
 

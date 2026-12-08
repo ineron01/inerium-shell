@@ -33,10 +33,14 @@ struct BarState {
 }
 
 fn main() -> glib::ExitCode {
-    // Isolate bar styling from external GTK_THEME overrides.
+    // Isolate bar styling from external GTK_THEME overrides, and default to Cairo renderer
+    // to keep PSS/RSS low unless the user explicitly overrides GSK_RENDERER.
     // SAFETY: Called on the main thread before spawning any threads or initializing GTK.
     unsafe {
         std::env::remove_var("GTK_THEME");
+        if std::env::var_os("GSK_RENDERER").is_none() {
+            std::env::set_var("GSK_RENDERER", "cairo");
+        }
     }
 
     let app = Application::builder()
