@@ -1,3 +1,5 @@
+pub mod audio;
+
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -312,6 +314,7 @@ pub struct BarModules {
     clock: Rc<ClockController>,
     tray: Rc<TrayController>,
     dnd: Rc<DndController>,
+    audio: Rc<audio::AudioController>,
     static_tooltips: RefCell<Vec<(glib::WeakRef<Widget>, StaticTooltipKind)>>,
     distro_glyph: RefCell<Option<(String, &'static str)>>,
 }
@@ -324,6 +327,7 @@ impl BarModules {
             clock: ClockController::new(app),
             tray: TrayController::new(),
             dnd: DndController::new(),
+            audio: audio::AudioController::new(),
             static_tooltips: RefCell::new(Vec::new()),
             distro_glyph: RefCell::new(None),
         })
@@ -355,13 +359,16 @@ impl BarModules {
             widget.set_tooltip_text(Some(kind.text(lang)));
         }
         self.dnd.refresh_locale();
+        self.audio.refresh_locale();
         self.clock.refresh_locale();
     }
 
     /// Handles `BarIpcCommand::Refresh(module)` requests.
     pub fn handle_refresh(&self, module: &str) {
-        if module == "dnd" {
-            self.dnd.trigger_refresh();
+        match module {
+            "dnd" => self.dnd.trigger_refresh(),
+            "audio" => self.audio.trigger_refresh(),
+            _ => {}
         }
     }
 
@@ -429,6 +436,10 @@ impl BarModules {
             }
             "dnd" => {
                 self.attach_dnd(ctx, container, in_group);
+                true
+            }
+            "audio" => {
+                self.audio.attach(ctx, container, in_group);
                 true
             }
             "control" => {

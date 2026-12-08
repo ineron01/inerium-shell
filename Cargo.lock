@@ -991,18 +991,22 @@ name = "inerium-bar"
 version = "0.3.0"
 dependencies = [
  "async-channel",
+ "futures-lite",
  "gdk4",
  "gio",
  "glib",
  "gtk4",
  "gtk4-layer-shell",
+ "inerium-hw",
  "inerium-i18n",
  "inerium-theme",
  "inerium-tools",
+ "libc",
  "serde",
  "serde_json",
  "system-tray",
  "tokio",
+ "zbus",
 ]
 
 [[package]]

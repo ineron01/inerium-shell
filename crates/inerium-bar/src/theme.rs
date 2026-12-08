@@ -281,6 +281,10 @@ window.bar-window decoration {
     margin-right: 0;
 }
 
+.group-status .bar-item {
+    padding: 0 8px;
+}
+
 .bar-item {
     min-width: 0;
     min-height: 0;
@@ -296,12 +300,30 @@ window.bar-window decoration {
 
 .bar-island.launcher-btn,
 .bar-island.dnd-btn,
+.bar-island.audio-btn,
 .bar-island.control-btn,
 .bar-island.power-btn {
     min-height: 0;
     min-width: 0;
     background-image: none;
     box-shadow: none;
+}
+
+.bar-island.audio-btn {
+    padding: 0 10px;
+}
+
+.audio-btn {
+    color: @cc_fg;
+}
+
+.audio-btn:hover {
+    background-color: @cc_surface_hover;
+    color: @cc_fg_bright;
+}
+
+.audio-btn.muted {
+    color: @cc_fg_muted;
 }
 
 .launcher-btn {
