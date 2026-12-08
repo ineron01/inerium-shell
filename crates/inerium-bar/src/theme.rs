@@ -306,6 +306,7 @@ window.bar-window decoration {
 .bar-island.layout-btn,
 .bar-island.network-btn,
 .bar-island.hotspot-btn,
+.bar-island.bluetooth-btn,
 .bar-island.control-btn,
 .bar-island.power-btn {
     min-height: 0;
@@ -338,7 +339,8 @@ window.bar-window decoration {
 }
 
 .bar-island.network-btn,
-.bar-island.hotspot-btn {
+.bar-island.hotspot-btn,
+.bar-island.bluetooth-btn {
     padding: 0 10px;
 }
 
@@ -376,6 +378,23 @@ window.bar-window decoration {
 .hotspot-btn.starting,
 .hotspot-btn.stopping {
     color: @cc_amber;
+}
+
+.bluetooth-btn {
+    color: @cc_fg;
+}
+
+.bluetooth-btn:hover {
+    background-color: @cc_surface_hover;
+    color: @cc_fg_bright;
+}
+
+.bluetooth-btn.off {
+    color: @cc_fg_muted;
+}
+
+.bluetooth-btn.connected {
+    color: @cc_blue;
 }
 
 .audio-btn {

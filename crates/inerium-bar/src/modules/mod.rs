@@ -1,5 +1,6 @@
 pub mod audio;
 pub mod battery;
+pub mod bluetooth;
 pub mod hotspot;
 pub mod hwmon;
 pub mod layout;
@@ -324,6 +325,7 @@ pub struct BarModules {
     mpris: Rc<mpris::MprisController>,
     hwmon: Rc<hwmon::HwmonController>,
     battery: Rc<battery::BatteryController>,
+    bluetooth: Rc<bluetooth::BluetoothController>,
     layout: Rc<layout::LayoutController>,
     network: Rc<network::NetworkController>,
     hotspot: Rc<hotspot::HotspotController>,
@@ -349,6 +351,7 @@ impl BarModules {
             mpris: mpris::MprisController::new(),
             hwmon: hwmon::HwmonController::new(),
             battery: battery::BatteryController::new(),
+            bluetooth: bluetooth::BluetoothController::new(),
             layout,
             network,
             hotspot,
@@ -387,6 +390,7 @@ impl BarModules {
         self.mpris.refresh_locale();
         self.hwmon.refresh_locale();
         self.battery.refresh_locale();
+        self.bluetooth.refresh_locale();
         self.layout.refresh_locale();
         self.network.refresh_locale();
         self.hotspot.refresh_locale();
@@ -401,6 +405,7 @@ impl BarModules {
             "mpris" => self.mpris.trigger_refresh(),
             "hwmon" => self.hwmon.trigger_refresh(),
             "battery" => self.battery.trigger_refresh(),
+            "bluetooth" => self.bluetooth.trigger_refresh(),
             "layout" => self.layout.trigger_refresh(),
             "network" => self.network.trigger_refresh(),
             "hotspot" => self.hotspot.trigger_refresh(),
@@ -488,6 +493,10 @@ impl BarModules {
             }
             "battery" => {
                 self.battery.attach(ctx, container, in_group);
+                true
+            }
+            "bluetooth" => {
+                self.bluetooth.attach(ctx, container, in_group);
                 true
             }
             "layout" => {
