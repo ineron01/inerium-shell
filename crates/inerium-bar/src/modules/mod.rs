@@ -1,4 +1,5 @@
 pub mod audio;
+pub mod mpris;
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -315,6 +316,7 @@ pub struct BarModules {
     tray: Rc<TrayController>,
     dnd: Rc<DndController>,
     audio: Rc<audio::AudioController>,
+    mpris: Rc<mpris::MprisController>,
     static_tooltips: RefCell<Vec<(glib::WeakRef<Widget>, StaticTooltipKind)>>,
     distro_glyph: RefCell<Option<(String, &'static str)>>,
 }
@@ -328,6 +330,7 @@ impl BarModules {
             tray: TrayController::new(),
             dnd: DndController::new(),
             audio: audio::AudioController::new(),
+            mpris: mpris::MprisController::new(),
             static_tooltips: RefCell::new(Vec::new()),
             distro_glyph: RefCell::new(None),
         })
@@ -360,6 +363,7 @@ impl BarModules {
         }
         self.dnd.refresh_locale();
         self.audio.refresh_locale();
+        self.mpris.refresh_locale();
         self.clock.refresh_locale();
     }
 
@@ -368,6 +372,7 @@ impl BarModules {
         match module {
             "dnd" => self.dnd.trigger_refresh(),
             "audio" => self.audio.trigger_refresh(),
+            "mpris" => self.mpris.trigger_refresh(),
             _ => {}
         }
     }
@@ -440,6 +445,10 @@ impl BarModules {
             }
             "audio" => {
                 self.audio.attach(ctx, container, in_group);
+                true
+            }
+            "mpris" => {
+                self.mpris.attach(ctx, container, in_group);
                 true
             }
             "control" => {

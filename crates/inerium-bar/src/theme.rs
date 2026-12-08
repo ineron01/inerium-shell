@@ -326,6 +326,32 @@ window.bar-window decoration {
     color: @cc_fg_muted;
 }
 
+.bar-island.mpris-btn {
+    min-height: 0;
+    min-width: 0;
+    background-image: none;
+    box-shadow: none;
+    padding: 0 12px;
+}
+
+.mpris-btn.playing {
+    color: @cc_primary;
+}
+
+.mpris-btn.paused {
+    color: @cc_fg_muted;
+}
+
+.mpris-btn.paused .mpris-title {
+    font-style: italic;
+}
+
+.mpris-btn:hover {
+    background-color: @cc_surface_hover;
+    border-color: alpha(@cc_primary, 0.38);
+    color: @cc_fg_bright;
+}
+
 .launcher-btn {
     padding: 0 11px;
     font-size: 1.12em;
