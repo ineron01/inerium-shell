@@ -303,6 +303,7 @@ window.bar-window decoration {
 .bar-island.audio-btn,
 .bar-island.hwmon-btn,
 .bar-island.battery-btn,
+.bar-island.layout-btn,
 .bar-island.control-btn,
 .bar-island.power-btn {
     min-height: 0;
@@ -317,6 +318,21 @@ window.bar-window decoration {
 
 .bar-island.hwmon-btn {
     padding: 0 11px;
+}
+
+.bar-island.layout-btn {
+    padding: 0 10px;
+}
+
+.layout-btn {
+    color: @cc_fg;
+    font-size: 0.95em;
+    font-weight: 700;
+}
+
+.layout-btn:hover {
+    background-color: @cc_surface_hover;
+    color: @cc_fg_bright;
 }
 
 .audio-btn {

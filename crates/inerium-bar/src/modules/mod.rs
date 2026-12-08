@@ -1,6 +1,7 @@
 pub mod audio;
 pub mod battery;
 pub mod hwmon;
+pub mod layout;
 pub mod mpris;
 
 use std::cell::RefCell;
@@ -321,6 +322,7 @@ pub struct BarModules {
     mpris: Rc<mpris::MprisController>,
     hwmon: Rc<hwmon::HwmonController>,
     battery: Rc<battery::BatteryController>,
+    layout: Rc<layout::LayoutController>,
     static_tooltips: RefCell<Vec<(glib::WeakRef<Widget>, StaticTooltipKind)>>,
     distro_glyph: RefCell<Option<(String, &'static str)>>,
 }
@@ -328,8 +330,12 @@ pub struct BarModules {
 impl BarModules {
     /// Initializes shared controllers for all bar modules.
     pub fn new(app: Application) -> Rc<Self> {
+        let (layout_tx, layout_rx) = async_channel::unbounded();
+        let workspaces = Rc::new(WorkspacesController::new(layout_tx.clone()));
+        let layout = layout::LayoutController::new(layout_rx, layout_tx, workspaces.cmd_sender());
+
         Rc::new(Self {
-            workspaces: Rc::new(WorkspacesController::new()),
+            workspaces,
             clock: ClockController::new(app),
             tray: TrayController::new(),
             dnd: DndController::new(),
@@ -337,6 +343,7 @@ impl BarModules {
             mpris: mpris::MprisController::new(),
             hwmon: hwmon::HwmonController::new(),
             battery: battery::BatteryController::new(),
+            layout,
             static_tooltips: RefCell::new(Vec::new()),
             distro_glyph: RefCell::new(None),
         })
@@ -372,6 +379,7 @@ impl BarModules {
         self.mpris.refresh_locale();
         self.hwmon.refresh_locale();
         self.battery.refresh_locale();
+        self.layout.refresh_locale();
         self.clock.refresh_locale();
     }
 
@@ -383,6 +391,7 @@ impl BarModules {
             "mpris" => self.mpris.trigger_refresh(),
             "hwmon" => self.hwmon.trigger_refresh(),
             "battery" => self.battery.trigger_refresh(),
+            "layout" => self.layout.trigger_refresh(),
             _ => {}
         }
     }
@@ -467,6 +476,10 @@ impl BarModules {
             }
             "battery" => {
                 self.battery.attach(ctx, container, in_group);
+                true
+            }
+            "layout" => {
+                self.layout.attach(ctx, container, in_group);
                 true
             }
             "control" => {
