@@ -84,9 +84,7 @@ pub struct BarWindowContext {
     pub left_box: GtkBox,
     pub center_box: GtkBox,
     pub right_box: GtkBox,
-    #[allow(dead_code)]
     pub resolved: ResolvedOutputBar,
-    #[allow(dead_code)]
     pub config: BarConfig,
 }
 

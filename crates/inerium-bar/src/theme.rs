@@ -273,6 +273,92 @@ window.bar-window decoration {
     transition: background-color 200ms ease, border-color 200ms ease, color 200ms ease;
 }
 
+.group-island {
+    padding: 0 3px;
+}
+
+.group-session {
+    margin-right: 0;
+}
+
+.bar-item {
+    min-width: 0;
+    min-height: 0;
+    padding: 0 9px;
+    margin: 2px 0;
+    border-radius: 7px;
+    border: none;
+    background-color: transparent;
+    background-image: none;
+    box-shadow: none;
+    transition: background-color 200ms ease, color 200ms ease;
+}
+
+.bar-island.launcher-btn,
+.bar-island.dnd-btn,
+.bar-island.control-btn,
+.bar-island.power-btn {
+    min-height: 0;
+    min-width: 0;
+    background-image: none;
+    box-shadow: none;
+}
+
+.launcher-btn {
+    padding: 0 11px;
+    font-size: 1.12em;
+    color: @cc_primary;
+}
+
+.bar-island.launcher-btn {
+    margin-left: 0;
+}
+
+.launcher-btn:hover {
+    background-color: alpha(@cc_primary, 0.18);
+    border-color: alpha(@cc_primary, 0.45);
+    color: @cc_fg_bright;
+}
+
+.dnd-btn {
+    font-size: 1.1em;
+    color: @cc_fg_subtle;
+}
+
+.dnd-btn.on {
+    color: @cc_amber;
+}
+
+.dnd-btn:hover {
+    background-color: alpha(@cc_amber, 0.18);
+    color: @cc_fg_bright;
+}
+
+.control-btn {
+    font-size: 1.1em;
+    color: @cc_primary;
+}
+
+.control-btn:hover {
+    background-color: alpha(@cc_primary, 0.18);
+    color: @cc_fg_bright;
+}
+
+.power-btn {
+    font-size: 1.1em;
+    color: @cc_red;
+}
+
+.power-btn:hover {
+    background-color: alpha(@cc_red, 0.20);
+    color: @cc_fg_bright;
+}
+
+.bar-spacer {
+    background: transparent;
+    min-width: 1px;
+}
+
 .workspaces-island {
     padding: 0 3px;
 }

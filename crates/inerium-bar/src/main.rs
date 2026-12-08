@@ -17,6 +17,7 @@ use gtk4::Application;
 
 mod clock;
 mod ipc;
+mod modules;
 mod monitors;
 mod theme;
 mod tray;
@@ -28,9 +29,7 @@ struct BarState {
     theme_providers: Option<theme::ThemeProviders>,
     theme_watcher: Option<theme::ThemeWatcher>,
     ipc_server: Option<ipc::BarIpcServer>,
-    workspaces: Option<Rc<workspaces::WorkspacesController>>,
-    clock: Option<Rc<clock::ClockController>>,
-    tray: Option<Rc<tray::TrayController>>,
+    modules: Option<Rc<modules::BarModules>>,
     monitor_manager: Option<Rc<monitors::MonitorManager>>,
 }
 
@@ -98,20 +97,15 @@ fn main() -> glib::ExitCode {
             .as_ref()
             .and_then(|p| theme::start_theme_watcher(p.clone(), ipc_tx));
 
-        let ws_controller = Rc::new(workspaces::WorkspacesController::new());
-        let ws_attach = Rc::clone(&ws_controller);
-        let clock_controller = clock::ClockController::new(app.clone());
-        let clock_attach = Rc::clone(&clock_controller);
-        let tray_controller = tray::TrayController::new();
-        let tray_attach = Rc::clone(&tray_controller);
+        let bar_modules = modules::BarModules::new(app.clone());
+        let modules_attach = Rc::clone(&bar_modules);
         let manager = monitors::MonitorManager::new(app.clone(), bar_cfg, move |ctx| {
-            ws_attach.attach(&ctx.connector, &ctx.left_box);
-            clock_attach.attach(&ctx.monitor, &ctx.center_box);
-            tray_attach.attach(&ctx.window, &ctx.monitor, &ctx.right_box);
+            modules_attach.attach_window(ctx);
         })
         .map(Rc::new);
 
         let manager_for_ipc = manager.as_ref().map(Rc::downgrade);
+        let modules_for_ipc = Rc::downgrade(&bar_modules);
         let providers_for_ipc = providers.clone();
         glib::spawn_future_local(async move {
             while let Ok(cmd) = ipc_rx.recv().await {
@@ -137,11 +131,18 @@ fn main() -> glib::ExitCode {
                         }
                     }
                     ipc::BarIpcCommand::ReloadLocale => {
-                        // Module label refresh will be wired in 3B.2B+.
                         inerium_i18n::Lang::reinit();
+                        if let Some(mods) = modules_for_ipc.upgrade() {
+                            mods.refresh_locale();
+                        }
                     }
-                    ipc::BarIpcCommand::Signal(_) | ipc::BarIpcCommand::Refresh(_) => {
-                        // Handled by custom/builtin module registry in 3B.4–3B.6.
+                    ipc::BarIpcCommand::Signal(_) => {
+                        // Handled by custom module registry in 3B.6.
+                    }
+                    ipc::BarIpcCommand::Refresh(module) => {
+                        if let Some(mods) = modules_for_ipc.upgrade() {
+                            mods.handle_refresh(&module);
+                        }
                     }
                 }
             }
@@ -151,9 +152,7 @@ fn main() -> glib::ExitCode {
         st.hold_guard = Some(hold_guard);
         st.theme_watcher = watcher;
         st.ipc_server = ipc_server;
-        st.workspaces = Some(ws_controller);
-        st.clock = Some(clock_controller);
-        st.tray = Some(tray_controller);
+        st.modules = Some(bar_modules);
         st.monitor_manager = manager;
     });
 
@@ -162,10 +161,8 @@ fn main() -> glib::ExitCode {
         let mut st = state_shutdown.borrow_mut();
         st.ipc_server = None;
         st.theme_watcher = None;
-        st.tray = None;
         st.monitor_manager = None;
-        st.clock = None;
-        st.workspaces = None;
+        st.modules = None;
         st.theme_providers = None;
         st.hold_guard = None;
     });
