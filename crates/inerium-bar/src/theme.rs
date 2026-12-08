@@ -304,6 +304,8 @@ window.bar-window decoration {
 .bar-island.hwmon-btn,
 .bar-island.battery-btn,
 .bar-island.layout-btn,
+.bar-island.network-btn,
+.bar-island.hotspot-btn,
 .bar-island.control-btn,
 .bar-island.power-btn {
     min-height: 0;
@@ -333,6 +335,47 @@ window.bar-window decoration {
 .layout-btn:hover {
     background-color: @cc_surface_hover;
     color: @cc_fg_bright;
+}
+
+.bar-island.network-btn,
+.bar-island.hotspot-btn {
+    padding: 0 10px;
+}
+
+.network-btn {
+    color: @cc_fg;
+}
+
+.network-btn:hover {
+    background-color: @cc_surface_hover;
+    color: @cc_fg_bright;
+}
+
+.network-btn.disconnected {
+    color: @cc_fg_muted;
+}
+
+.network-btn.connecting {
+    color: @cc_amber;
+}
+
+.hotspot-btn {
+    color: @cc_fg_muted;
+    font-size: 1.1em;
+}
+
+.hotspot-btn:hover {
+    background-color: @cc_surface_hover;
+    color: @cc_fg_bright;
+}
+
+.hotspot-btn.active {
+    color: @cc_green;
+}
+
+.hotspot-btn.starting,
+.hotspot-btn.stopping {
+    color: @cc_amber;
 }
 
 .audio-btn {

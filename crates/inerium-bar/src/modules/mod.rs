@@ -1,8 +1,10 @@
 pub mod audio;
 pub mod battery;
+pub mod hotspot;
 pub mod hwmon;
 pub mod layout;
 pub mod mpris;
+pub mod network;
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -323,6 +325,8 @@ pub struct BarModules {
     hwmon: Rc<hwmon::HwmonController>,
     battery: Rc<battery::BatteryController>,
     layout: Rc<layout::LayoutController>,
+    network: Rc<network::NetworkController>,
+    hotspot: Rc<hotspot::HotspotController>,
     static_tooltips: RefCell<Vec<(glib::WeakRef<Widget>, StaticTooltipKind)>>,
     distro_glyph: RefCell<Option<(String, &'static str)>>,
 }
@@ -333,6 +337,8 @@ impl BarModules {
         let (layout_tx, layout_rx) = async_channel::unbounded();
         let workspaces = Rc::new(WorkspacesController::new(layout_tx.clone()));
         let layout = layout::LayoutController::new(layout_rx, layout_tx, workspaces.cmd_sender());
+        let network = network::NetworkController::new();
+        let hotspot = hotspot::HotspotController::new(Rc::downgrade(&network));
 
         Rc::new(Self {
             workspaces,
@@ -344,6 +350,8 @@ impl BarModules {
             hwmon: hwmon::HwmonController::new(),
             battery: battery::BatteryController::new(),
             layout,
+            network,
+            hotspot,
             static_tooltips: RefCell::new(Vec::new()),
             distro_glyph: RefCell::new(None),
         })
@@ -380,6 +388,8 @@ impl BarModules {
         self.hwmon.refresh_locale();
         self.battery.refresh_locale();
         self.layout.refresh_locale();
+        self.network.refresh_locale();
+        self.hotspot.refresh_locale();
         self.clock.refresh_locale();
     }
 
@@ -392,6 +402,8 @@ impl BarModules {
             "hwmon" => self.hwmon.trigger_refresh(),
             "battery" => self.battery.trigger_refresh(),
             "layout" => self.layout.trigger_refresh(),
+            "network" => self.network.trigger_refresh(),
+            "hotspot" => self.hotspot.trigger_refresh(),
             _ => {}
         }
     }
@@ -480,6 +492,14 @@ impl BarModules {
             }
             "layout" => {
                 self.layout.attach(ctx, container, in_group);
+                true
+            }
+            "network" => {
+                self.network.attach(ctx, container, in_group);
+                true
+            }
+            "hotspot" => {
+                self.hotspot.attach(ctx, container, in_group);
                 true
             }
             "control" => {
