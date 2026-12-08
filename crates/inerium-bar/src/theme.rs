@@ -8,7 +8,54 @@ use gtk4::CssProvider;
 
 pub use inerium_theme::{DRAGON_VARS, LOTUS_VARS, ThemeMode, detect_theme};
 
+use crate::ipc::BarIpcCommand;
+
 const RELOAD_DEBOUNCE_MS: u64 = 120;
+
+/// Pair of GTK CSS providers: base bar theme and optional user `bar.css` override.
+#[derive(Clone)]
+pub struct ThemeProviders {
+    pub base: CssProvider,
+    pub user: CssProvider,
+    user_parse_error: Rc<RefCell<Option<String>>>,
+}
+
+impl ThemeProviders {
+    /// Creates base and user CSS providers and attaches a parsing-error handler to `user`.
+    pub fn new() -> Self {
+        let base = CssProvider::new();
+        let user = CssProvider::new();
+        let user_parse_error: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
+
+        let err_slot = Rc::clone(&user_parse_error);
+        user.connect_parsing_error(move |_, section, err| {
+            let mut slot = err_slot.borrow_mut();
+            if slot.is_none() {
+                let loc = section.start_location();
+                *slot = Some(format!(
+                    "bar.css:{}:{}: {}",
+                    loc.lines() + 1,
+                    loc.line_chars() + 1,
+                    err.message()
+                ));
+            }
+        });
+
+        Self {
+            base,
+            user,
+            user_parse_error,
+        }
+    }
+
+    fn clear_user_error(&self) {
+        self.user_parse_error.borrow_mut().take();
+    }
+
+    fn take_user_error(&self) -> Option<String> {
+        self.user_parse_error.borrow_mut().take()
+    }
+}
 
 /// Reads theme CSS variables from `~/.config/inerium/theme-vars.css` with
 /// fallback to built-in Kanagawa Dragon/Lotus tokens, then appends bar CSS.
@@ -21,6 +68,15 @@ pub fn get_theme_css(mode: ThemeMode) -> String {
     format!("{vars}\n{BAR_CSS_RULES}")
 }
 
+/// Reads optional user overrides from `~/.config/inerium/bar.css`.
+pub fn read_user_bar_css() -> Option<String> {
+    let path = inerium_tools::bar::bar_css_path();
+    match std::fs::read_to_string(&path) {
+        Ok(s) if !s.trim().is_empty() => Some(s),
+        _ => None,
+    }
+}
+
 fn fallback_vars(mode: ThemeMode) -> &'static str {
     match mode {
         ThemeMode::Dark => DRAGON_VARS,
@@ -28,26 +84,46 @@ fn fallback_vars(mode: ThemeMode) -> &'static str {
     }
 }
 
-/// Applies the theme mode and compiled CSS to GTK settings and the bar's `CssProvider`.
-pub fn apply_theme_to_gtk(provider: &CssProvider, mode: ThemeMode, css: &str) {
+/// Applies the theme mode, base CSS, and optional user `bar.css` (with syntax-error fallback).
+pub fn apply_theme_to_gtk(
+    providers: &ThemeProviders,
+    mode: ThemeMode,
+    base_css: &str,
+    user_css: Option<&str>,
+) {
     if let Some(settings) = gtk4::Settings::default() {
         settings.set_gtk_application_prefer_dark_theme(mode == ThemeMode::Dark);
     }
-    provider.load_from_data(css);
+    providers.base.load_from_data(base_css);
+
+    providers.clear_user_error();
+    match user_css {
+        Some(css) if !css.trim().is_empty() => {
+            providers.user.load_from_data(css);
+            if let Some(err_msg) = providers.take_user_error() {
+                providers.user.load_from_data("");
+                crate::ipc::notify_bar_error("Inerium Bar CSS Error", &err_msg);
+            }
+        }
+        _ => {
+            providers.user.load_from_data("");
+        }
+    }
 }
 
-/// Schedules a non-blocking reload of theme tokens and CSS off the GTK main thread.
-fn reload_theme_async(provider: CssProvider) {
-    let (tx, rx) = async_channel::bounded::<(ThemeMode, String)>(1);
+/// Schedules a non-blocking reload of theme tokens, base CSS, and user `bar.css` off the GTK main thread.
+pub fn reload_theme_async(providers: ThemeProviders) {
+    let (tx, rx) = async_channel::bounded::<(ThemeMode, String, Option<String>)>(1);
     std::thread::spawn(move || {
         let mode = detect_theme();
-        let css = get_theme_css(mode);
-        let _ = tx.send_blocking((mode, css));
+        let base_css = get_theme_css(mode);
+        let user_css = read_user_bar_css();
+        let _ = tx.send_blocking((mode, base_css, user_css));
     });
 
     glib::spawn_future_local(async move {
-        if let Ok((mode, css)) = rx.recv().await {
-            apply_theme_to_gtk(&provider, mode, &css);
+        if let Ok((mode, base_css, user_css)) = rx.recv().await {
+            apply_theme_to_gtk(&providers, mode, &base_css, user_css.as_deref());
         }
     });
 }
@@ -56,75 +132,112 @@ fn reload_theme_async(provider: CssProvider) {
 /// pending debounced reloads on drop.
 pub struct ThemeWatcher {
     monitor: gio::FileMonitor,
-    pending_source: Rc<RefCell<Option<glib::SourceId>>>,
+    pending_theme_source: Rc<RefCell<Option<glib::SourceId>>>,
+    pending_bar_source: Rc<RefCell<Option<glib::SourceId>>>,
 }
 
 impl Drop for ThemeWatcher {
     fn drop(&mut self) {
-        let pending = self.pending_source.borrow_mut().take();
-        if let Some(source_id) = pending {
+        if let Some(source_id) = self.pending_theme_source.borrow_mut().take() {
+            source_id.remove();
+        }
+        if let Some(source_id) = self.pending_bar_source.borrow_mut().take() {
             source_id.remove();
         }
         self.monitor.cancel();
     }
 }
 
-/// Starts watching `~/.config/inerium/` for `theme-vars.css` and `current.json`
-/// changes with a 120 ms debounce, without leaking timers or reentering `RefCell`.
-pub fn start_theme_watcher(provider: CssProvider) -> Option<ThemeWatcher> {
-    let config_dir: PathBuf = inerium_theme::get_home().join(".config/inerium");
+/// Starts watching `~/.config/inerium/` for theme files (`theme-vars.css`, `current.json`, `bar.css`)
+/// and `bar.toml` changes with a 120 ms debounce, without leaking timers or reentering `RefCell`.
+pub fn start_theme_watcher(
+    providers: ThemeProviders,
+    ipc_tx: async_channel::Sender<BarIpcCommand>,
+) -> Option<ThemeWatcher> {
+    let config_dir: PathBuf = inerium_tools::bar::bar_toml_path()
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| inerium_theme::get_home().join(".config/inerium"));
     let gdir = gio::File::for_path(&config_dir);
     let monitor = gdir
         .monitor_directory(gio::FileMonitorFlags::WATCH_MOVES, gio::Cancellable::NONE)
         .ok()?;
 
-    let pending_source: Rc<RefCell<Option<glib::SourceId>>> = Rc::new(RefCell::new(None));
+    let pending_theme_source: Rc<RefCell<Option<glib::SourceId>>> = Rc::new(RefCell::new(None));
+    let pending_bar_source: Rc<RefCell<Option<glib::SourceId>>> = Rc::new(RefCell::new(None));
 
-    let pending_for_monitor = Rc::clone(&pending_source);
+    let pending_theme_for_monitor = Rc::clone(&pending_theme_source);
+    let pending_bar_for_monitor = Rc::clone(&pending_bar_source);
     monitor.connect_changed(move |_, file, other_file, event| {
-        let is_target = is_theme_file(file)
-            || other_file.is_some_and(is_theme_file);
-
-        if !is_target
-            || !matches!(
-                event,
-                gio::FileMonitorEvent::ChangesDoneHint
-                    | gio::FileMonitorEvent::Created
-                    | gio::FileMonitorEvent::MovedIn
-                    | gio::FileMonitorEvent::Renamed
-                    | gio::FileMonitorEvent::Changed
-            )
-        {
+        if !matches!(
+            event,
+            gio::FileMonitorEvent::ChangesDoneHint
+                | gio::FileMonitorEvent::Created
+                | gio::FileMonitorEvent::MovedIn
+                | gio::FileMonitorEvent::Renamed
+                | gio::FileMonitorEvent::Changed
+                | gio::FileMonitorEvent::Deleted
+                | gio::FileMonitorEvent::MovedOut
+        ) {
             return;
         }
 
-        let prev = pending_for_monitor.borrow_mut().take();
-        if let Some(source_id) = prev {
-            source_id.remove();
+        let is_theme = is_theme_file(file) || other_file.is_some_and(is_theme_file);
+        if is_theme {
+            if let Some(source_id) = pending_theme_for_monitor.borrow_mut().take() {
+                source_id.remove();
+            }
+
+            let pending_clone = Rc::clone(&pending_theme_for_monitor);
+            let providers_clone = providers.clone();
+            let source_id = glib::timeout_add_local_once(
+                Duration::from_millis(RELOAD_DEBOUNCE_MS),
+                move || {
+                    *pending_clone.borrow_mut() = None;
+                    reload_theme_async(providers_clone);
+                },
+            );
+            *pending_theme_for_monitor.borrow_mut() = Some(source_id);
         }
 
-        let pending_clone = Rc::clone(&pending_for_monitor);
-        let provider_clone = provider.clone();
-        let source_id = glib::timeout_add_local_once(
-            Duration::from_millis(RELOAD_DEBOUNCE_MS),
-            move || {
-                *pending_clone.borrow_mut() = None;
-                reload_theme_async(provider_clone);
-            },
-        );
-        *pending_for_monitor.borrow_mut() = Some(source_id);
+        let is_bar_toml = is_bar_toml_file(file) || other_file.is_some_and(is_bar_toml_file);
+        if is_bar_toml {
+            if let Some(source_id) = pending_bar_for_monitor.borrow_mut().take() {
+                source_id.remove();
+            }
+
+            let pending_clone = Rc::clone(&pending_bar_for_monitor);
+            let tx_clone = ipc_tx.clone();
+            let source_id = glib::timeout_add_local_once(
+                Duration::from_millis(RELOAD_DEBOUNCE_MS),
+                move || {
+                    *pending_clone.borrow_mut() = None;
+                    let _ = tx_clone.try_send(BarIpcCommand::ReloadBar);
+                },
+            );
+            *pending_bar_for_monitor.borrow_mut() = Some(source_id);
+        }
     });
 
     Some(ThemeWatcher {
         monitor,
-        pending_source,
+        pending_theme_source,
+        pending_bar_source,
     })
 }
 
 fn is_theme_file(file: &gio::File) -> bool {
     file.basename().is_some_and(|name| {
-        name == Path::new("theme-vars.css") || name == Path::new("current.json")
+        name == Path::new("theme-vars.css")
+            || name == Path::new("current.json")
+            || name == Path::new("bar.css")
     })
+}
+
+fn is_bar_toml_file(file: &gio::File) -> bool {
+    file.basename()
+        .is_some_and(|name| name == Path::new("bar.toml"))
 }
 
 pub const BAR_CSS_RULES: &str = r#"

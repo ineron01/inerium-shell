@@ -6,10 +6,11 @@ use gdk4::prelude::*;
 use gtk4::prelude::*;
 use gtk4::{Application, ApplicationWindow, Box as GtkBox, CenterBox, Orientation};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
+use inerium_tools::bar::{BarConfig, BarPosition, ResolvedOutputBar};
 
+// Kept temporarily until clock/mod.rs is migrated to ResolvedOutputBar in 3B.2B.
 pub const BAR_HEIGHT: i32 = 32;
 pub const BAR_MARGIN_TOP: i32 = 4;
-pub const BAR_MARGIN_X: i32 = 8;
 
 /// Immutable description of a physical/logical monitor relevant to bar layout.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,6 +84,10 @@ pub struct BarWindowContext {
     pub left_box: GtkBox,
     pub center_box: GtkBox,
     pub right_box: GtkBox,
+    #[allow(dead_code)]
+    pub resolved: ResolvedOutputBar,
+    #[allow(dead_code)]
+    pub config: BarConfig,
 }
 
 #[allow(dead_code)]
@@ -99,6 +104,7 @@ type WindowCreatedCallback = Rc<dyn Fn(&BarWindowContext)>;
 struct ManagerInner {
     app: Application,
     display: gdk4::Display,
+    config: BarConfig,
     windows: HashMap<String, BarWindowSlot>,
     subscribed_monitors: Vec<glib::WeakRef<gdk4::Monitor>>,
     sync_source: Option<glib::SourceId>,
@@ -134,12 +140,14 @@ impl MonitorManager {
     /// and creates initial bar windows.
     pub fn new(
         app: Application,
+        config: BarConfig,
         on_window_created: impl Fn(&BarWindowContext) + 'static,
     ) -> Option<Self> {
         let display = gdk4::Display::default()?;
         let inner = Rc::new(RefCell::new(ManagerInner {
             app,
             display: display.clone(),
+            config,
             windows: HashMap::new(),
             subscribed_monitors: Vec::new(),
             sync_source: None,
@@ -156,6 +164,21 @@ impl MonitorManager {
 
         sync_monitors(&inner);
         Some(Self { inner })
+    }
+
+    /// Replaces the active `BarConfig` and recreates all bar windows without reentering `RefCell`.
+    pub fn reload_config(&self, new_config: BarConfig) {
+        let windows_to_close: Vec<ApplicationWindow> = {
+            let mut st = self.inner.borrow_mut();
+            st.config = new_config;
+            st.windows.drain().map(|(_, slot)| slot.window).collect()
+        };
+
+        for win in windows_to_close {
+            win.close();
+        }
+
+        sync_monitors(&self.inner);
     }
 }
 
@@ -231,7 +254,7 @@ fn ensure_monitor_signals(inner: &Rc<RefCell<ManagerInner>>, st: &mut ManagerInn
 
 fn sync_monitors(inner: &Rc<RefCell<ManagerInner>>) {
     // Phase 1: snapshot monitors, compute diff, and extract windows to close while holding borrow.
-    let (app, on_window_created, to_create, windows_to_close, gdk_monitors) = {
+    let (app, config, on_window_created, to_create, windows_to_close, gdk_monitors) = {
         let mut st = inner.borrow_mut();
         let model = st.display.monitors();
         let count = model.n_items();
@@ -278,6 +301,7 @@ fn sync_monitors(inner: &Rc<RefCell<ManagerInner>>) {
 
         (
             st.app.clone(),
+            st.config.clone(),
             Rc::clone(&st.on_window_created),
             to_create,
             windows_to_close,
@@ -298,7 +322,8 @@ fn sync_monitors(inner: &Rc<RefCell<ManagerInner>>) {
     let mut created: Vec<(String, BarWindowSlot)> = Vec::with_capacity(to_create.len());
     for spec in to_create {
         if let Some(gdk_mon) = gdk_monitors.get(&spec.connector) {
-            let slot = create_bar_window(&app, gdk_mon, spec.clone(), &on_window_created);
+            let slot =
+                create_bar_window(&app, gdk_mon, spec.clone(), &config, &on_window_created);
             created.push((spec.connector, slot));
         }
     }
@@ -324,8 +349,12 @@ fn create_bar_window(
     app: &Application,
     gdk_monitor: &gdk4::Monitor,
     spec: MonitorSpec,
+    config: &BarConfig,
     on_window_created: &WindowCreatedCallback,
 ) -> BarWindowSlot {
+    let resolved = config.resolve_for_output(&spec.connector);
+    let height = resolved.height as i32;
+
     let window = ApplicationWindow::builder()
         .application(app)
         .css_classes(["bar-window"])
@@ -337,34 +366,50 @@ fn create_bar_window(
     window.set_keyboard_mode(KeyboardMode::None);
     window.set_monitor(Some(gdk_monitor));
 
-    window.set_anchor(Edge::Top, true);
     window.set_anchor(Edge::Left, true);
     window.set_anchor(Edge::Right, true);
-    window.set_anchor(Edge::Bottom, false);
 
-    window.set_margin(Edge::Top, BAR_MARGIN_TOP);
-    window.set_margin(Edge::Left, BAR_MARGIN_X);
-    window.set_margin(Edge::Right, BAR_MARGIN_X);
+    match resolved.position {
+        BarPosition::Top => {
+            window.set_anchor(Edge::Top, true);
+            window.set_anchor(Edge::Bottom, false);
+            window.set_margin(Edge::Top, resolved.margin_top);
+            window.set_margin(Edge::Bottom, 0);
+            window.set_exclusive_zone(height + resolved.margin_top);
+        }
+        BarPosition::Bottom => {
+            window.set_anchor(Edge::Top, false);
+            window.set_anchor(Edge::Bottom, true);
+            window.set_margin(Edge::Top, 0);
+            window.set_margin(Edge::Bottom, resolved.margin_bottom);
+            window.set_exclusive_zone(height + resolved.margin_bottom);
+        }
+    }
 
-    window.set_exclusive_zone(BAR_HEIGHT + BAR_MARGIN_TOP);
-    window.set_default_size(-1, BAR_HEIGHT);
+    window.set_margin(Edge::Left, resolved.margin_x);
+    window.set_margin(Edge::Right, resolved.margin_x);
+
+    window.set_default_size(-1, height);
 
     let root = CenterBox::builder()
         .css_classes(["bar-root"])
-        .height_request(BAR_HEIGHT)
+        .height_request(height)
         .hexpand(true)
         .build();
 
     let left_box = GtkBox::builder()
         .orientation(Orientation::Horizontal)
+        .spacing(resolved.spacing)
         .css_classes(["bar-left"])
         .build();
     let center_box = GtkBox::builder()
         .orientation(Orientation::Horizontal)
+        .spacing(resolved.spacing)
         .css_classes(["bar-center"])
         .build();
     let right_box = GtkBox::builder()
         .orientation(Orientation::Horizontal)
+        .spacing(resolved.spacing)
         .css_classes(["bar-right"])
         .build();
 
@@ -381,6 +426,8 @@ fn create_bar_window(
         left_box: left_box.clone(),
         center_box: center_box.clone(),
         right_box: right_box.clone(),
+        resolved,
+        config: config.clone(),
     };
     on_window_created(&ctx);
 
