@@ -491,7 +491,7 @@ window.bar-window decoration {
 }
 
 .launcher-btn {
-    padding: 0 11px;
+    padding: 0 13px 0 10px;
     font-size: 1.12em;
     color: @cc_primary;
 }
@@ -501,9 +501,12 @@ window.bar-window decoration {
 }
 
 .launcher-btn:hover {
-    background-color: alpha(@cc_primary, 0.18);
-    border-color: alpha(@cc_primary, 0.45);
+    background-color: @cc_surface_hover;
     color: @cc_fg_bright;
+}
+
+.bar-island.launcher-btn:hover {
+    border-color: @cc_line_light;
 }
 
 .dnd-btn {
@@ -516,7 +519,7 @@ window.bar-window decoration {
 }
 
 .dnd-btn:hover {
-    background-color: alpha(@cc_amber, 0.18);
+    background-color: @cc_surface_hover;
     color: @cc_fg_bright;
 }
 
@@ -526,7 +529,7 @@ window.bar-window decoration {
 }
 
 .control-btn:hover {
-    background-color: alpha(@cc_primary, 0.18);
+    background-color: @cc_surface_hover;
     color: @cc_fg_bright;
 }
 
@@ -536,8 +539,8 @@ window.bar-window decoration {
 }
 
 .power-btn:hover {
-    background-color: alpha(@cc_red, 0.20);
-    color: @cc_fg_bright;
+    background-color: @cc_red_bg;
+    color: @cc_red;
 }
 
 .bar-spacer {
@@ -594,8 +597,8 @@ window.bar-window decoration {
 }
 
 .clock-btn:hover {
-    background-color: alpha(@cc_amber, 0.12);
-    border-color: alpha(@cc_amber, 0.35);
+    background-color: @cc_surface_hover;
+    border-color: @cc_line_light;
 }
 
 .tray-box {

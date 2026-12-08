@@ -805,6 +805,10 @@ pub fn build_panel_tab(status_cb: StatusCallback, lang: Lang) -> ScrolledWindow 
 
     root.append(&zones_card);
 
+    // 3. Control Center Card
+    let cc_card = crate::ui::interface::control_center_card::build_control_center_card(&status_cb, lang);
+    root.append(&cc_card);
+
     // 3. Configuration & Reset Card
     let cfg_card = Box::new(Orientation::Vertical, 10);
     cfg_card.add_css_class("setup-card");

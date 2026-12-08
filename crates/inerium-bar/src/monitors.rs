@@ -88,6 +88,7 @@ pub struct BarWindowContext {
 struct BarWindowSlot {
     spec: MonitorSpec,
     window: ApplicationWindow,
+    root: CenterBox,
     left_box: GtkBox,
     center_box: GtkBox,
     right_box: GtkBox,
@@ -160,19 +161,37 @@ impl MonitorManager {
         Some(Self { inner })
     }
 
-    /// Replaces the active `BarConfig` and recreates all bar windows without reentering `RefCell`.
+    /// Replaces the active `BarConfig`. When only bar geometry (height, margins, spacing)
+    /// changed, updates open windows in-place to avoid flicker; otherwise recreates windows.
     pub fn reload_config(&self, new_config: BarConfig) {
-        let windows_to_close: Vec<ApplicationWindow> = {
+        let windows_to_close: Option<Vec<ApplicationWindow>> = {
             let mut st = self.inner.borrow_mut();
-            st.config = new_config;
-            st.windows.drain().map(|(_, slot)| slot.window).collect()
+            if can_update_geometry_in_place(&st.config, &new_config) {
+                st.config = new_config;
+                for slot in st.windows.values() {
+                    let resolved = st.config.resolve_for_output(&slot.spec.connector);
+                    apply_bar_geometry(
+                        &slot.window,
+                        &slot.root,
+                        &slot.left_box,
+                        &slot.center_box,
+                        &slot.right_box,
+                        &resolved,
+                    );
+                }
+                None
+            } else {
+                st.config = new_config;
+                Some(st.windows.drain().map(|(_, slot)| slot.window).collect())
+            }
         };
 
-        for win in windows_to_close {
-            win.close();
+        if let Some(windows) = windows_to_close {
+            for win in windows {
+                win.close();
+            }
+            sync_monitors(&self.inner);
         }
-
-        sync_monitors(&self.inner);
     }
 }
 
@@ -339,26 +358,30 @@ fn sync_monitors(inner: &Rc<RefCell<ManagerInner>>) {
     }
 }
 
-fn create_bar_window(
-    app: &Application,
-    gdk_monitor: &gdk4::Monitor,
-    spec: MonitorSpec,
-    config: &BarConfig,
-    on_window_created: &WindowCreatedCallback,
-) -> BarWindowSlot {
-    let resolved = config.resolve_for_output(&spec.connector);
+/// Returns `true` when `new` differs from `old` only in bar geometry
+/// (`height`, `margin_top`, `margin_bottom`, `margin_x`, `spacing`), so open
+/// windows can be updated in-place without closing and recreating them.
+pub fn can_update_geometry_in_place(old: &BarConfig, new: &BarConfig) -> bool {
+    old.bar.position == new.bar.position
+        && old.bar.distro_icon == new.bar.distro_icon
+        && old.left == new.left
+        && old.center == new.center
+        && old.right == new.right
+        && old.groups == new.groups
+        && old.modules == new.modules
+        && old.custom == new.custom
+        && old.outputs == new.outputs
+}
+
+fn apply_bar_geometry(
+    window: &ApplicationWindow,
+    root: &CenterBox,
+    left_box: &GtkBox,
+    center_box: &GtkBox,
+    right_box: &GtkBox,
+    resolved: &inerium_tools::bar::ResolvedOutputBar,
+) {
     let height = resolved.height as i32;
-
-    let window = ApplicationWindow::builder()
-        .application(app)
-        .css_classes(["bar-window"])
-        .build();
-
-    window.init_layer_shell();
-    window.set_namespace(Some("inerium-bar"));
-    window.set_layer(Layer::Top);
-    window.set_keyboard_mode(KeyboardMode::None);
-    window.set_monitor(Some(gdk_monitor));
 
     window.set_anchor(Edge::Left, true);
     window.set_anchor(Edge::Right, true);
@@ -382,30 +405,60 @@ fn create_bar_window(
 
     window.set_margin(Edge::Left, resolved.margin_x);
     window.set_margin(Edge::Right, resolved.margin_x);
-
     window.set_default_size(-1, height);
+
+    root.set_height_request(height);
+    left_box.set_spacing(resolved.spacing);
+    center_box.set_spacing(resolved.spacing);
+    right_box.set_spacing(resolved.spacing);
+}
+
+fn create_bar_window(
+    app: &Application,
+    gdk_monitor: &gdk4::Monitor,
+    spec: MonitorSpec,
+    config: &BarConfig,
+    on_window_created: &WindowCreatedCallback,
+) -> BarWindowSlot {
+    let resolved = config.resolve_for_output(&spec.connector);
+
+    let window = ApplicationWindow::builder()
+        .application(app)
+        .css_classes(["bar-window"])
+        .build();
+
+    window.init_layer_shell();
+    window.set_namespace(Some("inerium-bar"));
+    window.set_layer(Layer::Top);
+    window.set_keyboard_mode(KeyboardMode::None);
+    window.set_monitor(Some(gdk_monitor));
 
     let root = CenterBox::builder()
         .css_classes(["bar-root"])
-        .height_request(height)
         .hexpand(true)
         .build();
 
     let left_box = GtkBox::builder()
         .orientation(Orientation::Horizontal)
-        .spacing(resolved.spacing)
         .css_classes(["bar-left"])
         .build();
     let center_box = GtkBox::builder()
         .orientation(Orientation::Horizontal)
-        .spacing(resolved.spacing)
         .css_classes(["bar-center"])
         .build();
     let right_box = GtkBox::builder()
         .orientation(Orientation::Horizontal)
-        .spacing(resolved.spacing)
         .css_classes(["bar-right"])
         .build();
+
+    apply_bar_geometry(
+        &window,
+        &root,
+        &left_box,
+        &center_box,
+        &right_box,
+        &resolved,
+    );
 
     root.set_start_widget(Some(&left_box));
     root.set_center_widget(Some(&center_box));
@@ -430,6 +483,7 @@ fn create_bar_window(
     BarWindowSlot {
         spec,
         window,
+        root,
         left_box,
         center_box,
         right_box,
@@ -439,6 +493,36 @@ fn create_bar_window(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn can_update_geometry_in_place_allows_geometry_only_changes() {
+        let old = BarConfig::default();
+        let mut new = old.clone();
+        new.bar.height = 42;
+        new.bar.margin_top = 12;
+        new.bar.margin_bottom = 10;
+        new.bar.margin_x = 14;
+        new.bar.spacing = 8;
+
+        assert!(can_update_geometry_in_place(&old, &new));
+    }
+
+    #[test]
+    fn can_update_geometry_in_place_rejects_position_or_module_changes() {
+        let old = BarConfig::default();
+
+        let mut pos_changed = old.clone();
+        pos_changed.bar.position = BarPosition::Bottom;
+        assert!(!can_update_geometry_in_place(&old, &pos_changed));
+
+        let mut modules_changed = old.clone();
+        modules_changed.left.push("spacer".to_string());
+        assert!(!can_update_geometry_in_place(&old, &modules_changed));
+
+        let mut distro_changed = old.clone();
+        distro_changed.bar.distro_icon = "arch".to_string();
+        assert!(!can_update_geometry_in_place(&old, &distro_changed));
+    }
 
     fn spec(connector: &str, width: i32, height: i32, scale: i32) -> MonitorSpec {
         MonitorSpec {

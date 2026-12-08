@@ -42,9 +42,6 @@ pub fn build_appearance_tab(
     let night_light_card = night_light_card::build_night_light_card(&status_cb, lang);
     content.append(&night_light_card);
 
-    let cc_card = control_center_card::build_control_center_card(&status_cb, lang);
-    content.append(&cc_card);
-
     scroll.set_child(Some(&content));
     scroll
 }

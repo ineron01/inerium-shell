@@ -410,6 +410,7 @@ fn toggle_calendar_popup(
         .css_classes(["calendar-popup"])
         .halign(Align::Center)
         .build();
+    card.set_vexpand(true);
     match position {
         BarPosition::Top => {
             card.set_valign(Align::Start);
