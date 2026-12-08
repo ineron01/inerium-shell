@@ -269,7 +269,7 @@ mod tests {
 
             // 4. Emitter validation: make sure emitters do not panic
             let _adwaita = crate::emit::emit_libadwaita_css(&theme);
-            let _waybar = crate::emit::emit_waybar_css(&theme);
+            let _gtk_vars = crate::emit::emit_gtk_vars(&theme);
             let _rofi = crate::emit::emit_rofi_rasi(&theme);
             let kitty = crate::emit::emit_kitty_conf(&theme);
             let _mako = crate::emit::emit_mako_config(&theme);

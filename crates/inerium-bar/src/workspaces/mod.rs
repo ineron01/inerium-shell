@@ -62,13 +62,13 @@ impl Drop for WorkspacesController {
 
 impl WorkspacesController {
     /// Starts background `socket2` listener and dispatch worker, and subscribes to snapshots on GTK main thread.
-    pub fn new() -> Self {
+    pub fn new(layout_tx: async_channel::Sender<String>) -> Self {
         let (snap_tx, snap_rx) = async_channel::unbounded::<WorkspaceSnapshot>();
         let (cmd_tx, cmd_rx) = mpsc::channel::<String>();
         let stop_flag = Arc::new(AtomicBool::new(false));
 
         spawn_dispatch_worker(cmd_rx);
-        spawn_socket2_listener(snap_tx, Arc::clone(&stop_flag));
+        spawn_socket2_listener(snap_tx, layout_tx, Arc::clone(&stop_flag));
 
         let inner = Rc::new(RefCell::new(ControllerInner {
             snapshot: WorkspaceSnapshot::default(),
@@ -91,6 +91,11 @@ impl WorkspacesController {
             cmd_tx: Some(cmd_tx),
             stop_flag,
         }
+    }
+
+    /// Returns a cloned sender for dispatching Hyprland IPC commands off the GTK main thread.
+    pub fn cmd_sender(&self) -> mpsc::Sender<String> {
+        self.inner.borrow().cmd_tx.clone()
     }
 
     /// Attaches a workspace island widget to `left_box` for the given monitor `connector`.
@@ -227,6 +232,7 @@ fn spawn_dispatch_worker(cmd_rx: mpsc::Receiver<String>) {
 
 fn spawn_socket2_listener(
     snap_tx: async_channel::Sender<WorkspaceSnapshot>,
+    layout_tx: async_channel::Sender<String>,
     stop_flag: Arc<AtomicBool>,
 ) {
     thread::spawn(move || {
@@ -248,6 +254,9 @@ fn spawn_socket2_listener(
             // Initial snapshot upon connection.
             if !refresh_and_send(&mut urgent_ids, &mut last_snapshot, &snap_tx) {
                 break;
+            }
+            if let Some(code) = crate::modules::layout::query_current_layout() {
+                let _ = layout_tx.send_blocking(code);
             }
 
             let mut reader = BufReader::new(stream);
@@ -276,6 +285,14 @@ fn spawn_socket2_listener(
                             | HyprEvent::FocusedMonV2 { workspace_id: id, .. }
                             | HyprEvent::DestroyWorkspaceV2 { id, .. } => {
                                 urgent_ids.remove(&id);
+                            }
+                            HyprEvent::ActiveLayout(payload) => {
+                                if let Some(code) =
+                                    crate::modules::layout::parse_active_layout_event(&payload)
+                                {
+                                    let _ = layout_tx.send_blocking(code);
+                                }
+                                continue;
                             }
                             _ => {}
                         }

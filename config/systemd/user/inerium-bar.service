@@ -1,0 +1,18 @@
+[Unit]
+Description=Inerium Bar GTK4 Layer-Shell Status Bar (Native Rust)
+PartOf=graphical-session.target
+After=graphical-session.target
+StartLimitIntervalSec=30
+StartLimitBurst=5
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/env inerium-bar
+Restart=on-failure
+RestartSec=500ms
+Slice=app-graphical.slice
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=graphical-session.target

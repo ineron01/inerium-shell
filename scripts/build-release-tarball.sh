@@ -73,6 +73,7 @@ fi
 
 readonly -a BINARIES=(
     inerium-ctl
+    inerium-bar
     inerium-shell
     inerium-settings
     inerium-polkit

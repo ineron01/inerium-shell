@@ -484,7 +484,6 @@ pub fn apply_theme_raw(theme: &ThemeConfig) {
     let _ = fs::create_dir_all(&inerium_cfg_dir);
     let _ = fs::create_dir_all(inerium_cfg_dir.join("hooks.d"));
     let _ = fs::create_dir_all(home.join(".config/hypr/config"));
-    let _ = fs::create_dir_all(home.join(".config/waybar"));
     let _ = fs::create_dir_all(home.join(".config/rofi"));
     let _ = fs::create_dir_all(home.join(".config/kitty/themes"));
     let _ = fs::create_dir_all(home.join(".config/mako"));
@@ -673,15 +672,6 @@ pub fn apply_theme_raw(theme: &ThemeConfig) {
         }
     }
 
-    // 5. Waybar
-    let waybar_colors = home.join(".config/waybar/colors.css");
-    let _ = atomic_write(&waybar_colors, &emit_waybar_css(theme));
-    let _ = Command::new("pkill")
-        .args(["-SIGUSR2", "waybar"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-
     // 6. Rofi
     let rofi_colors = home.join(".config/rofi/colors.rasi");
     let _ = atomic_write(&rofi_colors, &emit_rofi_rasi(theme));
@@ -820,6 +810,17 @@ pub fn apply_theme_raw(theme: &ThemeConfig) {
         let _ = stream.set_write_timeout(Some(std::time::Duration::from_millis(500)));
         let msg = format!("theme {}\n", theme.theme.variant);
         let _ = stream.write_all(msg.as_bytes());
+    }
+
+    let bar_sock_path = get_runtime_dir().join("inerium-bar.sock");
+    if let Ok(mut stream) = UnixStream::connect(&bar_sock_path) {
+        let timeout = Some(std::time::Duration::from_millis(300));
+        let _ = stream.set_read_timeout(timeout);
+        let _ = stream.set_write_timeout(timeout);
+        if stream.write_all(b"reload-theme\n").is_ok() {
+            let mut buf = [0u8; 16];
+            let _ = std::io::Read::read(&mut stream, &mut buf);
+        }
     }
 }
 

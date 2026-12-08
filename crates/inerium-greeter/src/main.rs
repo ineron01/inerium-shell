@@ -348,15 +348,11 @@ fn build_ui(app: &gtk4::Application, demo: bool) {
     let multi = monitors.len() > 1;
     let session_names: Vec<String> = sessions.iter().map(|s| s.name.clone()).collect();
 
-    let initial_session_name = saved_state
-        .session
-        .as_ref()
-        .unwrap_or(&cfg.default_session);
-
-    let initial_session_idx = session_names
-        .iter()
-        .position(|n| n == initial_session_name)
-        .unwrap_or(0);
+    let initial_session_idx = sessions::resolve_initial_session_index(
+        &session_names,
+        saved_state.session.as_deref(),
+        &cfg.default_session,
+    );
 
     let state = Rc::new(RefCell::new(GreeterState {
         demo,

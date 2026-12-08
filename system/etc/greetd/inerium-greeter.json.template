@@ -1,7 +1,7 @@
 {
   "user": "__USER__",
   "background": "",
-  "default_session": "Hyprland (UWSM-Waybar)",
+  "default_session": "Hyprland (Inerium)",
   "hide_sessions": [
     "hyprland.desktop",
     "hyprland-uwsm.desktop",

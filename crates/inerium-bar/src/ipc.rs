@@ -1,0 +1,334 @@
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use inerium_tools::bar::BarPosition;
+
+const IPC_READ_WRITE_TIMEOUT: Duration = Duration::from_secs(2);
+const POPUP_IO_TIMEOUT: Duration = Duration::from_millis(300);
+const POPUP_RETRY_DELAY: Duration = Duration::from_millis(100);
+const POPUP_MAX_RETRIES: usize = 20;
+
+/// Commands accepted by the `inerium-bar.sock` Unix domain socket server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BarIpcCommand {
+    ReloadBar,
+    ReloadTheme,
+    ReloadLocale,
+    Signal(String),
+    Refresh(String),
+}
+
+/// Parses a single-line IPC command received over `inerium-bar.sock`.
+pub fn parse_bar_ipc_command(line: &str) -> Option<BarIpcCommand> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    if let Some((cmd, arg)) = trimmed.split_once(char::is_whitespace) {
+        let arg = arg.trim();
+        if arg.is_empty() {
+            return None;
+        }
+        match cmd {
+            "signal" => Some(BarIpcCommand::Signal(arg.to_string())),
+            "refresh" => Some(BarIpcCommand::Refresh(arg.to_string())),
+            _ => None,
+        }
+    } else {
+        match trimmed {
+            "reload-bar" => Some(BarIpcCommand::ReloadBar),
+            "reload-theme" => Some(BarIpcCommand::ReloadTheme),
+            "reload-locale" => Some(BarIpcCommand::ReloadLocale),
+            _ => None,
+        }
+    }
+}
+
+/// Single-threaded Unix domain socket server for `inerium-bar` IPC commands.
+pub struct BarIpcServer {
+    sock_path: PathBuf,
+    stop: Arc<AtomicBool>,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl BarIpcServer {
+    /// Starts listening on `inerium_tools::bar::bar_sock_path()` in a background thread.
+    pub fn start(tx: async_channel::Sender<BarIpcCommand>) -> Option<Self> {
+        let sock_path = inerium_tools::bar::bar_sock_path();
+        if let Some(parent) = sock_path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::remove_file(&sock_path);
+
+        let listener = UnixListener::bind(&sock_path).ok()?;
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_thread = Arc::clone(&stop);
+
+        let handle = std::thread::spawn(move || {
+            for stream_res in listener.incoming() {
+                if stop_thread.load(Ordering::SeqCst) {
+                    break;
+                }
+                let Ok(mut stream) = stream_res else {
+                    continue;
+                };
+                if stop_thread.load(Ordering::SeqCst) {
+                    break;
+                }
+
+                let _ = stream.set_read_timeout(Some(IPC_READ_WRITE_TIMEOUT));
+                let _ = stream.set_write_timeout(Some(IPC_READ_WRITE_TIMEOUT));
+
+                let mut line = String::new();
+                let read_ok = {
+                    let mut reader = BufReader::new(&stream);
+                    reader.read_line(&mut line).is_ok()
+                };
+
+                if read_ok && !line.is_empty() {
+                    let reply: &[u8] = if let Some(cmd) = parse_bar_ipc_command(&line) {
+                        if tx.send_blocking(cmd).is_ok() {
+                            b"OK\n"
+                        } else {
+                            b"ERR\n"
+                        }
+                    } else {
+                        b"ERR\n"
+                    };
+                    let _ = stream.write_all(reply);
+                }
+            }
+        });
+
+        Some(Self {
+            sock_path,
+            stop,
+            handle: Some(handle),
+        })
+    }
+}
+
+impl Drop for BarIpcServer {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+
+        // Wake the blocking `accept()` call with a short dummy connection.
+        if let Ok(stream) = UnixStream::connect(&self.sock_path) {
+            let _ = stream.set_read_timeout(Some(Duration::from_millis(100)));
+            let _ = stream.set_write_timeout(Some(Duration::from_millis(100)));
+        }
+
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+        let _ = std::fs::remove_file(&self.sock_path);
+    }
+}
+
+/// Formats a single-line command for `inerium-popups.sock`.
+///
+/// Omits `--monitor` when `monitor` is empty or contains whitespace.
+pub fn format_popup_command(
+    view: &str,
+    x: Option<i32>,
+    monitor: Option<&str>,
+    edge: BarPosition,
+) -> String {
+    let mut parts = vec![view.trim().to_string()];
+    if let Some(x_pos) = x {
+        parts.push(format!("--x {x_pos}"));
+    }
+    if let Some(mon) = monitor.map(str::trim)
+        && !mon.is_empty()
+        && !mon.chars().any(char::is_whitespace)
+    {
+        parts.push(format!("--monitor {mon}"));
+    }
+    let edge_str = match edge {
+        BarPosition::Top => "top",
+        BarPosition::Bottom => "bottom",
+    };
+    parts.push(format!("--edge {edge_str}"));
+    parts.join(" ")
+}
+
+fn try_send_popup_line(sock_path: &Path, payload: &[u8]) -> bool {
+    let Ok(mut stream) = UnixStream::connect(sock_path) else {
+        return false;
+    };
+    let _ = stream.set_write_timeout(Some(POPUP_IO_TIMEOUT));
+    let _ = stream.set_read_timeout(Some(POPUP_IO_TIMEOUT));
+    if stream.write_all(payload).is_err() {
+        return false;
+    }
+    let mut buf = [0u8; 16];
+    let _ = stream.read(&mut buf);
+    true
+}
+
+/// Sends a popup command to `$XDG_RUNTIME_DIR/inerium-popups.sock` off the GTK main thread.
+///
+/// If the socket is unavailable, starts `inerium-popups.service` and retries up to 20 times.
+#[allow(dead_code)]
+pub fn send_popup_command_async(
+    view: &str,
+    x: Option<i32>,
+    monitor: Option<&str>,
+    edge: BarPosition,
+) {
+    let cmd = format_popup_command(view, x, monitor, edge);
+    if cmd.trim().is_empty() || cmd.contains(['\n', '\r']) {
+        return;
+    }
+
+    std::thread::spawn(move || {
+        let sock_path = inerium_tools::sys::runtime_dir().join("inerium-popups.sock");
+        let payload = format!("{cmd}\n");
+        if try_send_popup_line(&sock_path, payload.as_bytes()) {
+            return;
+        }
+
+        let _ = Command::new("systemctl")
+            .args(["--user", "start", "inerium-popups.service"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+
+        for _ in 0..POPUP_MAX_RETRIES {
+            std::thread::sleep(POPUP_RETRY_DELAY);
+            if try_send_popup_line(&sock_path, payload.as_bytes()) {
+                return;
+            }
+        }
+    });
+}
+
+/// Executes a shell command via `sh -c` in a background thread without blocking GTK or leaving zombies.
+#[allow(dead_code)]
+pub fn spawn_shell_action(cmd: &str) {
+    let trimmed = cmd.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    let owned = trimmed.to_string();
+    std::thread::spawn(move || {
+        if let Ok(mut child) = Command::new("sh")
+            .args(["-c", &owned])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        {
+            let _ = child.wait();
+        }
+    });
+}
+
+/// Sends a desktop error notification via `notify-send` in a background thread.
+pub fn notify_bar_error(summary: &str, body: &str) {
+    let summary = summary.to_string();
+    let body = body.to_string();
+    std::thread::spawn(move || {
+        if let Ok(mut child) = Command::new("notify-send")
+            .args([
+                "-a",
+                "Inerium Bar",
+                "-u",
+                "normal",
+                "-i",
+                "dialog-warning",
+                &summary,
+                &body,
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        {
+            let _ = child.wait();
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_valid_commands_and_whitespace() {
+        assert_eq!(
+            parse_bar_ipc_command("reload-bar"),
+            Some(BarIpcCommand::ReloadBar)
+        );
+        assert_eq!(
+            parse_bar_ipc_command("  reload-theme \n"),
+            Some(BarIpcCommand::ReloadTheme)
+        );
+        assert_eq!(
+            parse_bar_ipc_command("\treload-locale\r\n"),
+            Some(BarIpcCommand::ReloadLocale)
+        );
+        assert_eq!(
+            parse_bar_ipc_command("signal custom-1"),
+            Some(BarIpcCommand::Signal("custom-1".to_string()))
+        );
+        assert_eq!(
+            parse_bar_ipc_command("  signal   my_sig  \n"),
+            Some(BarIpcCommand::Signal("my_sig".to_string()))
+        );
+        assert_eq!(
+            parse_bar_ipc_command("refresh weather"),
+            Some(BarIpcCommand::Refresh("weather".to_string()))
+        );
+        assert_eq!(
+            parse_bar_ipc_command("refresh   cpu-temp  "),
+            Some(BarIpcCommand::Refresh("cpu-temp".to_string()))
+        );
+    }
+
+    #[test]
+    fn parse_rejects_empty_args_and_unknown_commands() {
+        assert_eq!(parse_bar_ipc_command(""), None);
+        assert_eq!(parse_bar_ipc_command("   \n"), None);
+        assert_eq!(parse_bar_ipc_command("signal"), None);
+        assert_eq!(parse_bar_ipc_command("signal   "), None);
+        assert_eq!(parse_bar_ipc_command("refresh"), None);
+        assert_eq!(parse_bar_ipc_command("refresh \t "), None);
+        assert_eq!(parse_bar_ipc_command("reload-bar extra"), None);
+        assert_eq!(parse_bar_ipc_command("unknown-cmd"), None);
+    }
+
+    #[test]
+    fn format_popup_command_variants() {
+        assert_eq!(
+            format_popup_command("calendar", Some(640), Some("eDP-2"), BarPosition::Top),
+            "calendar --x 640 --monitor eDP-2 --edge top"
+        );
+        assert_eq!(
+            format_popup_command("control-center", None, None, BarPosition::Bottom),
+            "control-center --edge bottom"
+        );
+        assert_eq!(
+            format_popup_command("audio", Some(120), Some(""), BarPosition::Top),
+            "audio --x 120 --edge top"
+        );
+        assert_eq!(
+            format_popup_command("audio", Some(120), Some("HDMI A 1"), BarPosition::Bottom),
+            "audio --x 120 --edge bottom"
+        );
+        assert_eq!(
+            format_popup_command("  network ", None, Some(" DP-1 "), BarPosition::Top),
+            "network --monitor DP-1 --edge top"
+        );
+    }
+}

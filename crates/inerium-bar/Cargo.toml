@@ -8,6 +8,7 @@ license.workspace = true
 authors.workspace = true
 
 [dependencies]
+inerium-hw = { workspace = true }
 inerium-i18n = { workspace = true }
 inerium-theme = { workspace = true }
 inerium-tools = { workspace = true }
@@ -21,3 +22,6 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }
 system-tray = "0.8"
+libc = "0.2"
+zbus = { version = "5.7", default-features = false, features = ["tokio"] }
+futures-lite = "2.6"

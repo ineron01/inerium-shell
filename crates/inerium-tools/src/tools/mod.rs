@@ -10,7 +10,6 @@ pub mod dnd;
 pub mod greeter;
 pub mod hotspot;
 pub mod hwmon;
-pub mod hypr_ipc_bridge;
 pub mod init;
 pub mod layout;
 pub mod network;
@@ -36,7 +35,6 @@ pub fn run_tool(name: &str, args: &[String]) -> Result<(), String> {
         "inerium-updates" | "updates" => updates::run(args),
         "inerium-clipboard" | "clipboard" => clipboard::run(args),
         "inerium-popup" | "popup" => popup::run(args),
-        "hypr-ipc-bridge" | "ipc-bridge" => hypr_ipc_bridge::run(args),
         "inerium-theme" | "theme" => theme::run(args),
         "inerium-wallpaper" | "wallpaper" => wallpaper::run(args),
         _ => return Err(format!("Unknown tool: {}", name)),

@@ -306,7 +306,7 @@ pub fn open_captive_portal() {
 }
 
 pub fn notify_network_changed() {
-    let _ = inerium_tools::ipc::PidRegistry::notify_all("network", inerium_tools::sys::posix::SIGUSR1);
+    let _ = inerium_tools::bar::send_bar_command("refresh network");
 }
 
 pub fn set_wifi_enabled_sync(enable: bool) {
@@ -476,7 +476,7 @@ pub fn set_bluetooth_enabled_sync(enable: bool) {
             .stdin(Stdio::null())
             .output();
     }
-    let _ = inerium_tools::ipc::PidRegistry::notify_all("bluetooth", inerium_tools::sys::posix::SIGUSR1);
+    let _ = inerium_tools::bar::send_bar_command("refresh bluetooth");
 }
 
 pub fn toggle_bluetooth(enable: bool) {

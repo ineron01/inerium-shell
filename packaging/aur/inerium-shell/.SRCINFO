@@ -70,7 +70,6 @@ pkgname = inerium-shell
 	depends = upower
 	depends = uwsm
 	depends = vte4
-	depends = waybar
 	depends = wireplumber
 	depends = wl-clipboard
 	depends = xdg-desktop-portal-gtk

@@ -42,7 +42,8 @@ pub fn is_dnd_active() -> bool {
 
 pub fn toggle_dnd() {
     thread::spawn(|| {
-        let _ = Command::new("inerium-dnd").arg("--toggle").output();
+        inerium_tools::tools::dnd::toggle_dnd();
+        let _ = inerium_tools::bar::send_bar_command("refresh dnd");
     });
 }
 

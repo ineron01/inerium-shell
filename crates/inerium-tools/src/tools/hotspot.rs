@@ -13,8 +13,6 @@ use std::time::{Duration, Instant, SystemTime};
 
 use inerium_i18n::tr;
 use inerium_tools::format::{escape_json, escape_pango};
-use inerium_tools::ipc::PidRegistry;
-use inerium_tools::sys::posix::SIGUSR1;
 
 fn state_file_path() -> PathBuf {
     crate::sys::runtime_dir().join("inerium-hotspot.state")
@@ -162,15 +160,12 @@ fn find_hotspot_connection() -> Option<(String, String)> {
     None
 }
 
-fn refresh_waybar() {
-    let _ = Command::new("pkill")
-        .args(["-RTMIN+8", "waybar"])
-        .stdin(Stdio::null())
-        .output();
+fn refresh_bar() {
+    let _ = inerium_tools::bar::send_bar_command("refresh hotspot");
 }
 
 fn notify_network_watchers() {
-    let _ = PidRegistry::notify_all("network", SIGUSR1);
+    let _ = inerium_tools::bar::send_bar_command("refresh network");
 }
 
 fn get_wifi_interface() -> Option<String> {
@@ -385,7 +380,7 @@ struct StateGuard(PathBuf);
 impl Drop for StateGuard {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.0);
-        refresh_waybar();
+        refresh_bar();
         notify_network_watchers();
     }
 }
@@ -499,7 +494,7 @@ fn stop_hotspot(iface: &str) {
     let Some(guard) = acquire_pending_state(&state_file, "stopping") else {
         return;
     };
-    refresh_waybar();
+    refresh_bar();
 
     if let Some(uuid) = find_active_ap_connection(iface) {
         let _ = run_nmcli(10, &["connection", "down", "uuid", &uuid]);
@@ -531,7 +526,7 @@ fn start_hotspot(iface: &str) {
     let Some(guard) = acquire_pending_state(&state_file, "starting") else {
         return;
     };
-    refresh_waybar();
+    refresh_bar();
 
     let was_radio_enabled = is_wifi_radio_enabled();
     if !was_radio_enabled {

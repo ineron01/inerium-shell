@@ -18,6 +18,7 @@ pub enum HyprEvent {
     MoveWorkspaceV2 { id: i32, workspace: String, monitor: String },
     RenameWorkspace { id: i32, name: String },
     Urgent { address: String },
+    ActiveLayout(String),
     WindowChanged,
     TopologyChanged,
 }
@@ -82,6 +83,7 @@ pub fn parse_hypr_event(line: &str) -> Option<HyprEvent> {
         "urgent" => Some(HyprEvent::Urgent {
             address: data.trim().to_string(),
         }),
+        "activelayout" => Some(HyprEvent::ActiveLayout(data.to_string())),
         "openwindow" | "closewindow" | "movewindow" | "movewindowv2" => {
             Some(HyprEvent::WindowChanged)
         }
@@ -335,8 +337,12 @@ mod tests {
             })
         );
 
+        assert_eq!(
+            parse_hypr_event("activelayout>>at-translated,Russian\n"),
+            Some(HyprEvent::ActiveLayout("at-translated,Russian".to_string()))
+        );
+
         // Noise events must be ignored
-        assert_eq!(parse_hypr_event("activelayout>>at-translated,Russian\n"), None);
         assert_eq!(parse_hypr_event("windowtitle>>55aabbcc\n"), None);
         assert_eq!(parse_hypr_event("openlayer>>waybar\n"), None);
         assert_eq!(parse_hypr_event("closelayer>>waybar\n"), None);

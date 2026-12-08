@@ -116,7 +116,6 @@ pub fn zone1_needs_sync(root: &Path, cfg_dir: &Path) -> Result<bool, String> {
 }
 
 pub struct Zone3Result {
-    pub waybar_created: bool,
     pub input_created: bool,
     pub monitors_created: bool,
 }
@@ -141,7 +140,6 @@ pub fn deploy_zone3_configs(
         "mako/colors",
         "uwsm/env",
         "uwsm/env-hyprland",
-        "waybar/colors.css",
         "btop/btop.conf",
         "fish/config.fish",
         "kdeglobals",
@@ -157,17 +155,6 @@ pub fn deploy_zone3_configs(
             copy_if_missing(&src, &cfg_dir.join(rel), dry_run)?;
         }
     }
-
-    let waybar_created = copy_if_missing(
-        &cfg_src.join("waybar/config.jsonc"),
-        &cfg_dir.join("waybar/config.jsonc"),
-        dry_run,
-    )?;
-    let _ = copy_if_missing(
-        &cfg_src.join("waybar/style.css"),
-        &cfg_dir.join("waybar/style.css"),
-        dry_run,
-    )?;
 
     // Globbed directories
     let glob_dirs = [
@@ -235,7 +222,6 @@ pub fn deploy_zone3_configs(
     }
 
     Ok(Zone3Result {
-        waybar_created,
         input_created,
         monitors_created,
     })

@@ -1,6 +1,6 @@
 [Desktop Entry]
-Name=Hyprland (UWSM-Waybar)
-Comment=Hyprland desktop managed by UWSM
+Name=Hyprland (Inerium)
+Comment=Hyprland desktop with Inerium Shell managed by UWSM
 Exec=uwsm start -e -D Hyprland hyprland.desktop
 TryExec=uwsm
 DesktopNames=Hyprland
