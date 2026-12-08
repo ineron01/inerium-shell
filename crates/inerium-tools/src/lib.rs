@@ -14,4 +14,4 @@ pub use inerium_hw as hw;
 pub use sys::*;
 pub use ipc::*;
 pub use format::*;
-pub use desktop::{control_center, night_light, open_folder, wallpaper};
+pub use desktop::{bar, control_center, night_light, open_folder, wallpaper};
