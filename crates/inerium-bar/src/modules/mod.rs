@@ -7,7 +7,7 @@ use std::thread::JoinHandle;
 use gtk4::prelude::*;
 use gtk4::{Application, ApplicationWindow, Box as GtkBox, Button, GestureClick, Orientation, Widget};
 use inerium_i18n::Lang;
-use inerium_tools::bar::{BarGroupConfig, BuiltinModuleConfig};
+use inerium_tools::bar::{BarGroupConfig, BarPosition, BuiltinModuleConfig};
 
 use crate::clock::ClockController;
 use crate::ipc;
@@ -355,6 +355,7 @@ impl BarModules {
             widget.set_tooltip_text(Some(kind.text(lang)));
         }
         self.dnd.refresh_locale();
+        self.clock.refresh_locale();
     }
 
     /// Handles `BarIpcCommand::Refresh(module)` requests.
@@ -405,7 +406,13 @@ impl BarModules {
                 true
             }
             "clock" => {
-                self.clock.attach(&ctx.monitor, container);
+                let margin = match ctx.resolved.position {
+                    BarPosition::Top => ctx.resolved.margin_top,
+                    BarPosition::Bottom => ctx.resolved.margin_bottom,
+                };
+                let bar_offset = ctx.resolved.height as i32 + margin + 6;
+                self.clock
+                    .attach(&ctx.monitor, container, ctx.resolved.position, bar_offset);
                 true
             }
             "tray" => {
@@ -539,24 +546,24 @@ impl BarModules {
 
         let mod_cfg = ctx.config.modules.get("dnd").cloned();
         let lmb_cmd = mod_cfg.as_ref().and_then(|c| c.on_click.clone());
-        let dnd_for_lmb = Rc::clone(&self.dnd);
+        let dnd_for_lmb = Rc::downgrade(&self.dnd);
         btn.connect_clicked(move |_| {
             if let Some(ref cmd) = lmb_cmd {
                 ipc::spawn_shell_action(cmd);
-            } else {
-                dnd_for_lmb.trigger_toggle();
+            } else if let Some(dnd) = dnd_for_lmb.upgrade() {
+                dnd.trigger_toggle();
             }
         });
 
         let rmb_cmd = mod_cfg.and_then(|c| c.on_click_right);
-        let dnd_for_rmb = Rc::clone(&self.dnd);
+        let dnd_for_rmb = Rc::downgrade(&self.dnd);
         let rmb = GestureClick::builder().button(3).build();
         rmb.connect_released(move |gesture, _, _, _| {
             gesture.set_state(gtk4::EventSequenceState::Claimed);
             if let Some(ref cmd) = rmb_cmd {
                 ipc::spawn_shell_action(cmd);
-            } else {
-                dnd_for_rmb.trigger_toggle();
+            } else if let Some(dnd) = dnd_for_rmb.upgrade() {
+                dnd.trigger_toggle();
             }
         });
         btn.add_controller(rmb);

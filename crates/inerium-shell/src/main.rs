@@ -51,6 +51,116 @@ fn get_cursor_and_monitor() -> (i32, i32, i32, i32, i32, i32, String) {
         .unwrap_or((960, 540, 0, 0, 1920, 1080, String::new()))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum PopupEdge {
+    #[default]
+    Top,
+    Bottom,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+struct PopupAnchor {
+    x: Option<i32>,
+    monitor: Option<String>,
+    edge: PopupEdge,
+}
+
+fn parse_popup_command(cmd: &str) -> (String, PopupAnchor) {
+    let mut parts = cmd.split_whitespace();
+    let view = parts.next().unwrap_or("control").to_lowercase();
+    let mut anchor = PopupAnchor::default();
+
+    while let Some(tok) = parts.next() {
+        if let Some(val) = tok.strip_prefix("--x=") {
+            if let Ok(x) = val.parse::<i32>() {
+                anchor.x = Some(x);
+            }
+        } else if tok == "--x" {
+            if let Some(val) = parts.next()
+                && let Ok(x) = val.parse::<i32>()
+            {
+                anchor.x = Some(x);
+            }
+        } else if let Some(val) = tok.strip_prefix("--monitor=") {
+            if !val.is_empty() {
+                anchor.monitor = Some(val.to_string());
+            }
+        } else if tok == "--monitor" {
+            if let Some(val) = parts.next()
+                && !val.is_empty()
+            {
+                anchor.monitor = Some(val.to_string());
+            }
+        } else if let Some(val) = tok.strip_prefix("--edge=") {
+            if val.eq_ignore_ascii_case("top") {
+                anchor.edge = PopupEdge::Top;
+            } else if val.eq_ignore_ascii_case("bottom") {
+                anchor.edge = PopupEdge::Bottom;
+            }
+        } else if tok == "--edge"
+            && let Some(val) = parts.next()
+        {
+            if val.eq_ignore_ascii_case("top") {
+                anchor.edge = PopupEdge::Top;
+            } else if val.eq_ignore_ascii_case("bottom") {
+                anchor.edge = PopupEdge::Bottom;
+            }
+        }
+    }
+
+    (view, anchor)
+}
+
+fn compute_popup_margin_left(
+    mw: i32,
+    req_w: i32,
+    mx: i32,
+    cx: i32,
+    anchor_x: Option<i32>,
+    preserved_margin: Option<i32>,
+) -> i32 {
+    let max_margin_left = (mw - req_w - 8).max(8);
+    if let Some(preserved) = preserved_margin {
+        preserved.clamp(8, max_margin_left)
+    } else if let Some(local_x) = anchor_x {
+        (local_x - req_w / 2).clamp(8, max_margin_left)
+    } else {
+        let rel_x = cx - mx;
+        if rel_x > (mw * 3 / 4) {
+            max_margin_left
+        } else {
+            (rel_x - (req_w / 2)).clamp(8, max_margin_left)
+        }
+    }
+}
+
+fn compute_popup_global_y(my: i32, mh: i32, effective_h: i32, edge: PopupEdge) -> i32 {
+    match edge {
+        PopupEdge::Top => my + 40,
+        PopupEdge::Bottom => my + mh - 40 - effective_h,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compute_safe_zone_bounds(
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    pad: i32,
+    my: i32,
+    mh: i32,
+    edge: PopupEdge,
+) -> (i32, i32, i32, i32) {
+    let x_min = x - pad;
+    let x_max = x + w + pad;
+    let (y_min, y_max) = match edge {
+        PopupEdge::Top => ((y - pad - 40).min(my), y + h + pad),
+        PopupEdge::Bottom => (y - pad, (y + h + pad + 40).max(my + mh)),
+    };
+    (x_min, x_max, y_min, y_max)
+}
+
 struct SafeZone {
     x: i32,
     y: i32,
@@ -63,6 +173,7 @@ struct SafeZone {
     my: i32,
     mw: i32,
     mh: i32,
+    edge: PopupEdge,
     outside_since: Option<std::time::Instant>,
 }
 
@@ -75,6 +186,7 @@ struct AppState {
     current_view: String,
     is_visible: bool,
     safe_zone: Option<SafeZone>,
+    active_anchor: PopupAnchor,
     session_id: u64,
     modal_dialog_count: usize,
     css_provider: Option<CssProvider>,
@@ -90,6 +202,11 @@ thread_local! {
         current_view: String::new(),
         is_visible: false,
         safe_zone: None,
+        active_anchor: PopupAnchor {
+            x: None,
+            monitor: None,
+            edge: PopupEdge::Top,
+        },
         session_id: 0,
         modal_dialog_count: 0,
         css_provider: None,
@@ -294,7 +411,7 @@ fn main() {
                                 (st.is_visible && !st.current_view.is_empty(), st.current_view.clone())
                             });
                             if is_vis {
-                                show_view_and_cleanup(&cur, true);
+                                show_view_and_cleanup(&cur, None, true);
                             }
                         }
                     }
@@ -360,6 +477,7 @@ fn hide_window(state: &mut AppState) -> Option<ApplicationWindow> {
     state.is_visible = false;
     state.current_view.clear();
     state.safe_zone = None;
+    state.active_anchor = PopupAnchor::default();
     state.modal_dialog_count = 0;
     win
 }
@@ -369,11 +487,15 @@ fn hide_window_and_cleanup() {
     cleanup_displaced(w);
 }
 
-fn show_view_and_cleanup(view_name: &str, preserve_position: bool) {
+fn show_view_and_cleanup(
+    view_name: &str,
+    anchor: Option<PopupAnchor>,
+    preserve_position: bool,
+) {
     let w = STATE.with(|s| {
         let mut st = s.borrow_mut();
         st.current_view = view_name.to_string();
-        show_view(&mut st, view_name, preserve_position)
+        show_view(&mut st, view_name, anchor, preserve_position)
     });
     cleanup_displaced(w);
 }
@@ -443,7 +565,7 @@ fn handle_command(cmd: &str) {
             st.is_visible && st.current_view == "control"
         });
         if should_reload {
-            show_view_and_cleanup("control", true);
+            show_view_and_cleanup("control", None, true);
         }
         return;
     }
@@ -467,7 +589,7 @@ fn handle_command(cmd: &str) {
             (state.is_visible, state.current_view.clone())
         });
         if is_vis && !cur_view.is_empty() {
-            show_view_and_cleanup(&cur_view, true);
+            show_view_and_cleanup(&cur_view, None, true);
         }
         return;
     }
@@ -487,6 +609,8 @@ fn handle_command(cmd: &str) {
         return;
     }
 
+    let (target, anchor) = parse_popup_command(cmd);
+
     let should_hide = STATE.with(|s| {
         let state = s.borrow();
         state.is_visible
@@ -499,23 +623,56 @@ fn handle_command(cmd: &str) {
         return;
     }
 
-    show_view_and_cleanup(&target, false);
+    show_view_and_cleanup(&target, Some(anchor), false);
 }
 
-fn show_view(state: &mut AppState, view_name: &str, preserve_position: bool) -> Option<ApplicationWindow> {
+fn show_view(
+    state: &mut AppState,
+    view_name: &str,
+    anchor: Option<PopupAnchor>,
+    preserve_position: bool,
+) -> Option<ApplicationWindow> {
     let old_win = state.window.take();
     state.cc_tx = None;
 
     if !preserve_position {
         state.modal_dialog_count = 0;
+        state.active_anchor = anchor.unwrap_or_default();
+    } else if let Some(a) = anchor {
+        state.active_anchor = a;
     }
+    let active_anchor = state.active_anchor.clone();
 
     let app = match state.app.as_ref() {
         Some(a) => a.clone(),
         None => return old_win,
     };
 
-    let (cx, cy, mx, my, mw, mh, m_name) = get_cursor_and_monitor();
+    let (cx, cy, mut mx, mut my, mut mw, mut mh, mut m_name) = get_cursor_and_monitor();
+    if let Some(ref target_mon) = active_anchor.monitor
+        && target_mon != &m_name
+        && let Ok(monitors) = inerium_tools::ipc::hyprland::query_json::<Vec<Value>>("monitors")
+    {
+        for mon in monitors {
+            if mon.get("name").and_then(|v| v.as_str()) == Some(target_mon.as_str()) {
+                mx = mon.get("x").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+                my = mon.get("y").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+                let scale = mon.get("scale").and_then(|v| v.as_f64()).unwrap_or(1.0).max(0.1);
+                let mut w = (mon.get("width").and_then(|v| v.as_f64()).unwrap_or(1920.0) / scale)
+                    .round() as i32;
+                let mut h = (mon.get("height").and_then(|v| v.as_f64()).unwrap_or(1080.0) / scale)
+                    .round() as i32;
+                let transform = mon.get("transform").and_then(|v| v.as_i64()).unwrap_or(0);
+                if transform % 2 != 0 {
+                    std::mem::swap(&mut w, &mut h);
+                }
+                mw = w;
+                mh = h;
+                m_name = target_mon.clone();
+                break;
+            }
+        }
+    }
     log_debug!("show_view: view={}, m_name={}, cx={}, cy={}, mx={}, my={}, mw={}, mh={}", view_name, m_name, cx, cy, mx, my, mw, mh);
 
     let win = ApplicationWindow::builder()
@@ -557,7 +714,7 @@ fn show_view(state: &mut AppState, view_name: &str, preserve_position: bool) -> 
     win.add_controller(key_ctrl);
 
     let nav_cb = move |next_view: &str| {
-        show_view_and_cleanup(next_view, true);
+        show_view_and_cleanup(next_view, None, true);
     };
 
     let close_cb = move || {
@@ -597,36 +754,52 @@ fn show_view(state: &mut AppState, view_name: &str, preserve_position: bool) -> 
         win.set_child(Some(&child));
 
         win.set_keyboard_mode(KeyboardMode::OnDemand);
-        let max_margin_left = (mw - req_w - 8).max(8);
-        let margin_left = if preserve_position && state.is_visible {
-            if let Some(sz) = &state.safe_zone {
-                (sz.x - mx).clamp(8, max_margin_left)
-            } else {
-                max_margin_left
-            }
+        let preserved_margin = if preserve_position && state.is_visible {
+            state.safe_zone.as_ref().map(|sz| sz.x - mx)
         } else {
-            let rel_x = cx - mx;
-            if rel_x > (mw * 3 / 4) {
-                max_margin_left
-            } else {
-                (rel_x - (req_w / 2)).clamp(8, max_margin_left)
-            }
+            None
         };
+        let margin_left = compute_popup_margin_left(
+            mw,
+            req_w,
+            mx,
+            cx,
+            active_anchor.x,
+            preserved_margin,
+        );
 
-        win.set_anchor(Edge::Top, true);
+        match active_anchor.edge {
+            PopupEdge::Top => {
+                win.set_anchor(Edge::Top, true);
+                win.set_anchor(Edge::Bottom, false);
+                win.set_margin(Edge::Top, 4);
+                win.set_margin(Edge::Bottom, 0);
+            }
+            PopupEdge::Bottom => {
+                win.set_anchor(Edge::Top, false);
+                win.set_anchor(Edge::Bottom, true);
+                win.set_margin(Edge::Top, 0);
+                win.set_margin(Edge::Bottom, 4);
+            }
+        }
         win.set_anchor(Edge::Left, true);
-        win.set_anchor(Edge::Bottom, false);
         win.set_anchor(Edge::Right, false);
-        win.set_margin(Edge::Top, 4);
         win.set_margin(Edge::Left, margin_left);
-        (mx + margin_left, my + 40)
+        let win_global_y = compute_popup_global_y(my, mh, effective_h, active_anchor.edge);
+        (mx + margin_left, win_global_y)
     };
 
     let pad = 65;
-    let x_min_init = win_global_x - pad;
-    let x_max_init = win_global_x + req_w + pad;
-    let y_min_init = my;
-    let y_max_init = win_global_y + effective_h + pad;
+    let (x_min_init, x_max_init, y_min_init, y_max_init) = compute_safe_zone_bounds(
+        win_global_x,
+        win_global_y,
+        req_w,
+        effective_h,
+        pad,
+        my,
+        mh,
+        active_anchor.edge,
+    );
     let init_inside = cx >= x_min_init && cx <= x_max_init && cy >= y_min_init && cy <= y_max_init;
 
     state.session_id = state.session_id.wrapping_add(1);
@@ -644,6 +817,7 @@ fn show_view(state: &mut AppState, view_name: &str, preserve_position: bool) -> 
         my,
         mw,
         mh,
+        edge: active_anchor.edge,
         outside_since: None,
     });
 
@@ -684,10 +858,9 @@ fn show_view(state: &mut AppState, view_name: &str, preserve_position: bool) -> 
                         return (glib::ControlFlow::Continue, None);
                     }
 
-                    let x_min = sz.x - sz.pad;
-                    let x_max = sz.x + sz.w + sz.pad;
-                    let y_min = sz.y - sz.pad - 40; // include top bar area
-                    let y_max = sz.y + sz.h + sz.pad;
+                    let (x_min, x_max, y_min, y_max) = compute_safe_zone_bounds(
+                        sz.x, sz.y, sz.w, sz.h, sz.pad, sz.my, sz.mh, sz.edge,
+                    );
 
                     let is_inside = cx >= x_min && cx <= x_max && cy >= y_min && cy <= y_max;
 
@@ -715,4 +888,103 @@ fn show_view(state: &mut AppState, view_name: &str, preserve_position: bool) -> 
     }
 
     old_win
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_popup_command_handles_defaults_flags_and_invalid_tokens() {
+        assert_eq!(
+            parse_popup_command(""),
+            ("control".to_string(), PopupAnchor::default())
+        );
+        assert_eq!(
+            parse_popup_command("  AUDIO  "),
+            ("audio".to_string(), PopupAnchor::default())
+        );
+        assert_eq!(
+            parse_popup_command("control --x 720 --monitor DP-1 --edge bottom"),
+            (
+                "control".to_string(),
+                PopupAnchor {
+                    x: Some(720),
+                    monitor: Some("DP-1".to_string()),
+                    edge: PopupEdge::Bottom,
+                }
+            )
+        );
+        assert_eq!(
+            parse_popup_command("Network --x=340 --monitor=eDP-1 --edge=TOP"),
+            (
+                "network".to_string(),
+                PopupAnchor {
+                    x: Some(340),
+                    monitor: Some("eDP-1".to_string()),
+                    edge: PopupEdge::Top,
+                }
+            )
+        );
+        assert_eq!(
+            parse_popup_command("media --unknown foo --x=abc --edge=left --monitor= --x"),
+            ("media".to_string(), PopupAnchor::default())
+        );
+    }
+
+    #[test]
+    fn compute_popup_margin_left_respects_local_x_clamping_preserved_and_fallback() {
+        // Secondary monitor at mx=1536, mw=1920, popup req_w=380 -> max_margin_left = 1532.
+        // --x=700 is local to the monitor, so mx must NOT be subtracted.
+        assert_eq!(
+            compute_popup_margin_left(1920, 380, 1536, 1600, Some(700), None),
+            510
+        );
+        // Clamp at left edge (>= 8)
+        assert_eq!(
+            compute_popup_margin_left(1920, 380, 1536, 1600, Some(10), None),
+            8
+        );
+        // Clamp at right edge (<= max_margin_left)
+        assert_eq!(
+            compute_popup_margin_left(1920, 380, 1536, 1600, Some(1910), None),
+            1532
+        );
+        // Preserved margin overrides anchor_x and cursor fallback
+        assert_eq!(
+            compute_popup_margin_left(1920, 380, 1536, 1600, Some(700), Some(900)),
+            900
+        );
+        assert_eq!(
+            compute_popup_margin_left(1920, 380, 1536, 1600, Some(700), Some(2)),
+            8
+        );
+        // Cursor fallback: right quarter snaps to max_margin_left, otherwise centered on rel_x
+        assert_eq!(
+            compute_popup_margin_left(1920, 380, 1536, 1536 + 1600, None, None),
+            1532
+        );
+        assert_eq!(
+            compute_popup_margin_left(1920, 380, 1536, 1536 + 500, None, None),
+            310
+        );
+    }
+
+    #[test]
+    fn compute_popup_global_y_and_safe_zone_bounds_for_top_and_bottom() {
+        // Monitor offset my=216, mh=1080, popup height=400
+        let y_top = compute_popup_global_y(216, 1080, 400, PopupEdge::Top);
+        assert_eq!(y_top, 256);
+        assert_eq!(
+            compute_safe_zone_bounds(100, y_top, 380, 400, 65, 216, 1080, PopupEdge::Top),
+            (35, 545, 151, 721)
+        );
+
+        let y_bottom = compute_popup_global_y(216, 1080, 400, PopupEdge::Bottom);
+        assert_eq!(y_bottom, 856);
+        assert_eq!(
+            compute_safe_zone_bounds(100, y_bottom, 380, 400, 65, 216, 1080, PopupEdge::Bottom),
+            (35, 545, 791, 1361)
+        );
+    }
 }

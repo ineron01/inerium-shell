@@ -8,10 +8,6 @@ use gtk4::{Application, ApplicationWindow, Box as GtkBox, CenterBox, Orientation
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use inerium_tools::bar::{BarConfig, BarPosition, ResolvedOutputBar};
 
-// Kept temporarily until clock/mod.rs is migrated to ResolvedOutputBar in 3B.2B.
-pub const BAR_HEIGHT: i32 = 32;
-pub const BAR_MARGIN_TOP: i32 = 4;
-
 /// Immutable description of a physical/logical monitor relevant to bar layout.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MonitorSpec {
