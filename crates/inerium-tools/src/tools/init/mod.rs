@@ -10,7 +10,7 @@ use std::process::Command;
 
 use inerium_i18n::tr;
 
-pub const CURRENT_STATE_VERSION: u32 = 4;
+pub const CURRENT_STATE_VERSION: u32 = 5;
 
 pub struct InitOptions {
     pub dry_run: bool,
@@ -56,15 +56,14 @@ pub fn write_state_version(state_dir: &Path, version: u32, dry_run: bool) -> Res
 const USER_UNITS_ENABLE: &[&str] = &[
     "cliphist.service",
     "cliphist-images.service",
-    "hypr-ipc-bridge.service",
     "hyprpaper.service",
     "hypridle.service",
+    "inerium-bar.service",
     "inerium-desktop-indexer.path",
     "inerium-polkit.service",
     "inerium-popups.service",
     "inerium-updates.timer",
     "mako.service",
-    "waybar.service",
 ];
 
 const USER_UNITS_MASK: &[&str] = &[
@@ -105,7 +104,6 @@ fn ensure_zone2_theme(cfg_dir: &Path, dry_run: bool) {
     let cur_json = cfg_dir.join("inerium/current.json");
     let theme_files_ok = cur_json.is_file()
         && cfg_dir.join("mako/colors").is_file()
-        && cfg_dir.join("waybar/colors.css").is_file()
         && cfg_dir.join("hypr/config/colors.lua").is_file();
 
     if theme_files_ok {
@@ -133,7 +131,7 @@ fn enable_systemd_units(root: &Path, cfg_dir: &Path, opts: &InitOptions) {
     let units_dst = cfg_dir.join("systemd/user");
     let sys_units_dir = Path::new("/usr/lib/systemd/user");
     if units_src.is_dir() && fs::create_dir_all(&units_dst).is_ok() {
-        for sub in ["hypridle.service.d", "mako.service.d", "waybar.service.d"] {
+        for sub in ["hypridle.service.d", "mako.service.d"] {
             if let Ok(entries) = fs::read_dir(units_src.join(sub)) {
                 for entry in entries.flatten() {
                     let name = entry.file_name();
@@ -207,10 +205,6 @@ pub fn run_init_with_root(opts: &InitOptions, root: &Path) -> Result<(), String>
     configs::deploy_conditional_addons(root, &cfg_dir, opts.dry_run, crate::desktop::command_in_path)?;
     configs::deploy_assets_with_sentinels(root, &cfg_dir, &data_dir, opts.dry_run)?;
     hw::detect_and_generate_overlays(&cfg_dir, z3.input_created, z3.monitors_created, opts.dry_run)?;
-
-    if z3.waybar_created && !opts.dry_run {
-        super::cli::apply_auto_distro_to_waybar_dir(&cfg_dir);
-    }
 
     ensure_zone2_theme(&cfg_dir, opts.dry_run);
     enable_systemd_units(root, &cfg_dir, opts);
@@ -343,6 +337,7 @@ mod tests {
             assert!(cfg.join("inerium/themes/.themes_initialized").is_file());
             assert!(data.join("inerium/wallpapers/.wallpapers_initialized").is_file());
             assert!(cfg.join("mako/colors").is_file());
+            assert!(!cfg.join("waybar").exists());
 
             // Modify Zone 3 user file, delete a theme, and tamper with Zone 1
             fs::write(cfg.join("mako/config"), "# user custom mako\n").unwrap();

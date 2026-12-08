@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use crate::sys::posix::*;
 
 pub fn is_inerium_comm(comm: &str) -> bool {
-    comm.starts_with("inerium-") || comm == "hypr-ipc-bridge" || comm == "inerium-ctl"
+    comm.starts_with("inerium-") || comm == "inerium-ctl"
 }
 
 fn is_valid_process(pid: i32) -> bool {
@@ -231,7 +231,7 @@ mod tests {
         assert!(is_inerium_comm("inerium-battery"));
         assert!(is_inerium_comm("inerium-wallpaper"));
         assert!(is_inerium_comm("inerium-ctl"));
-        assert!(is_inerium_comm("hypr-ipc-bridge"));
+        assert!(!is_inerium_comm("hypr-ipc-bridge"));
         assert!(!is_inerium_comm("systemd"));
         assert!(!is_inerium_comm("bash"));
         assert!(!is_inerium_comm("cat"));

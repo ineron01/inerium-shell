@@ -45,156 +45,37 @@ pub(super) fn find_repo_dir() -> Option<PathBuf> {
     candidates.into_iter().find(|p| is_repo_root(p))
 }
 
-fn atomic_write_follow_symlink(path: &Path, content: &str) -> Result<(), String> {
-    let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let parent = target
-        .parent()
-        .ok_or_else(|| format!("no parent dir for {}", target.display()))?;
-    let tmp = parent.join(format!(
-        ".{}.tmp.{}",
-        target.file_name().and_then(|n| n.to_str()).unwrap_or("cfg"),
-        process::id()
-    ));
-    fs::write(&tmp, content).map_err(|e| format!("write {}: {e}", tmp.display()))?;
-    fs::rename(&tmp, &target).map_err(|e| {
-        let _ = fs::remove_file(&tmp);
-        format!("rename {} -> {}: {e}", tmp.display(), target.display())
-    })
-}
-
-fn distro_icon_and_padding(key: &str) -> Option<(&'static str, &'static str)> {
-    match key {
-        "cachyos" | "cachy" => Some(("", "0 13px 0 10px")),
-        "arch" | "archlinux" => Some(("󰣇", "0 13px 0 10px")),
-        "arch-classic" | "classic" => Some(("", "0 14px 0 9px")),
-        "endeavouros" | "endeavour" | "eos" => Some(("", "0 15px 0 9px")),
-        "manjaro" => Some(("", "0 15px 0 9px")),
-        "garuda" => Some(("", "0 15px 0 9px")),
-        "artix" => Some(("", "0 15px 0 9px")),
-        "archcraft" => Some(("", "0 15px 0 9px")),
-        "arcolinux" | "arco" => Some(("", "0 15px 0 9px")),
-        "blackarch" => Some(("", "0 14px 0 9px")),
-        "tux" | "linux" => Some(("", "0 13px 0 11px")),
-        _ => None,
+pub fn resolve_canonical_distro_id(input: &str) -> Option<&'static str> {
+    let trimmed = input.trim();
+    if trimmed.eq_ignore_ascii_case("auto") {
+        return Some("auto");
     }
-}
-
-pub fn update_waybar_launcher_format(content: &str, icon: &str) -> Option<String> {
-    let mut in_launcher = false;
-    let mut brace_depth = 0i32;
-    let mut replaced = false;
-    let mut out = Vec::new();
-
-    for line in content.lines() {
-        let mut new_line = line.to_string();
-        if !in_launcher && line.contains("\"custom/launcher\"") && line.contains('{') {
-            in_launcher = true;
-            brace_depth = 1;
-        } else if in_launcher {
-            for ch in line.chars() {
-                if ch == '{' {
-                    brace_depth += 1;
-                } else if ch == '}' {
-                    brace_depth -= 1;
-                }
-            }
-            if !replaced
-                && let Some(idx) = line.find("\"format\"")
-                && let Some(colon) = line[idx..].find(':')
-            {
-                let after_colon = &line[idx + colon + 1..];
-                if let Some(q1) = after_colon.find('"')
-                    && let Some(q2) = after_colon[q1 + 1..].find('"')
-                {
-                    let prefix_end = idx + colon + 1 + q1 + 1;
-                    let suffix_start = prefix_end + q2;
-                    new_line = format!("{}{}{}", &line[..prefix_end], icon, &line[suffix_start..]);
-                    replaced = true;
-                }
-            }
-            if brace_depth <= 0 {
-                in_launcher = false;
-            }
-        }
-        out.push(new_line);
-    }
-
-    if replaced {
-        let mut res = out.join("\n");
-        if content.ends_with('\n') {
-            res.push('\n');
-        }
-        Some(res)
-    } else {
-        None
-    }
-}
-
-pub fn update_waybar_launcher_padding(content: &str, padding: &str) -> Option<String> {
-    let mut in_launcher = false;
-    let mut replaced = false;
-    let mut out = Vec::new();
-
-    for line in content.lines() {
-        let mut new_line = line.to_string();
-        let trimmed = line.trim();
-        if !in_launcher && trimmed.starts_with("#custom-launcher") && trimmed.contains('{') {
-            in_launcher = true;
-        } else if in_launcher {
-            if !replaced && trimmed.starts_with("padding:") && let Some(colon) = line.find(':') && let Some(semi) = line[colon + 1..].find(';') {
-                new_line = format!("{}: {}{}", &line[..colon], padding, &line[colon + 1 + semi..]);
-                replaced = true;
-            }
-            if trimmed.contains('}') {
-                in_launcher = false;
-            }
-        }
-        out.push(new_line);
-    }
-
-    if replaced {
-        let mut res = out.join("\n");
-        if content.ends_with('\n') {
-            res.push('\n');
-        }
-        Some(res)
-    } else {
-        None
-    }
+    let glyph = inerium_tools::bar::resolve_distro_glyph(trimmed)?;
+    inerium_tools::bar::DISTRO_ICONS
+        .iter()
+        .find(|&&(_, g, _)| g == glyph)
+        .map(|&(id, _, _)| id)
 }
 
 fn cmd_distro(args: &[String]) {
     let target = args.first().map(|s| s.as_str()).unwrap_or("");
     if target.is_empty() || target == "list" || target == "-l" {
-        println!(
-            "{}",
-            tr(
-                "Available distro icons for Waybar panel:\n  cachyos        CachyOS\n  arch         󰣇  Arch Linux\n  arch-classic   Arch Linux (Classic)\n  endeavouros    EndeavourOS\n  manjaro        Manjaro Linux\n  garuda         Garuda Linux\n  artix          Artix Linux\n  archcraft      Archcraft\n  arcolinux      ArcoLinux\n  blackarch      BlackArch\n  tux            Linux (Tux)\n\nSet with: inerium distro <name> (or 'auto' for auto-detection)",
-                "Доступные иконки дистрибутивов для панели Waybar:\n  cachyos        CachyOS\n  arch         󰣇  Arch Linux\n  arch-classic   Arch Linux (Classic)\n  endeavouros    EndeavourOS\n  manjaro        Manjaro Linux\n  garuda         Garuda Linux\n  artix          Artix Linux\n  archcraft      Archcraft\n  arcolinux      ArcoLinux\n  blackarch      BlackArch\n  tux            Linux (Tux)\n\nУстановить: inerium distro <имя> (или 'auto' для автоопределения)"
-            )
-        );
+        let mut out = String::from(tr(
+            "Available distro icons for Inerium panel:\n",
+            "Доступные иконки дистрибутивов для панели Inerium:\n",
+        ));
+        for &(id, glyph, label) in inerium_tools::bar::DISTRO_ICONS {
+            out.push_str(&format!("  {id:<12} {glyph}  {label}\n"));
+        }
+        out.push_str(tr(
+            "\nSet with: inerium distro <name> (or 'auto' for auto-detection)",
+            "\nУстановить: inerium distro <имя> (или 'auto' для автоопределения)",
+        ));
+        println!("{out}");
         return;
     }
 
-    let key = if target == "auto" {
-        fs::read_to_string("/etc/os-release")
-            .ok()
-            .and_then(|c| {
-                c.lines()
-                    .find(|l| l.starts_with("ID="))
-                    .map(|l| l.trim_start_matches("ID=").trim_matches('"').to_ascii_lowercase())
-            })
-            .unwrap_or_else(|| "arch".to_string())
-    } else {
-        target.to_ascii_lowercase()
-    };
-
-    let Some((icon, pad)) = distro_icon_and_padding(&key) else {
-        if target == "auto" {
-            let (icon, pad) = ("󰣇", "0 13px 0 10px");
-            apply_distro_to_waybar(icon, pad, target);
-            return;
-        }
+    let Some(canonical_id) = resolve_canonical_distro_id(target) else {
         eprintln!(
             "{}: '{}' ({})",
             tr("Error: unknown distro", "Ошибка: неизвестный дистрибутив"),
@@ -204,83 +85,22 @@ fn cmd_distro(args: &[String]) {
         process::exit(1);
     };
 
-    apply_distro_to_waybar(icon, pad, target);
-}
-
-pub fn apply_auto_distro_to_waybar_dir(cfg_dir: &Path) {
-    let os_id = fs::read_to_string("/etc/os-release")
-        .ok()
-        .and_then(|c| {
-            c.lines()
-                .find(|l| l.starts_with("ID="))
-                .map(|l| l.trim_start_matches("ID=").trim_matches('"').to_ascii_lowercase())
-        })
-        .unwrap_or_else(|| "arch".to_string());
-    let (icon, pad) = distro_icon_and_padding(&os_id).unwrap_or(("󰣇", "0 13px 0 10px"));
-
-    let cfg = cfg_dir.join("waybar/config.jsonc");
-    if cfg.is_file()
-        && !cfg.is_symlink()
-        && let Ok(content) = fs::read_to_string(&cfg)
-        && let Some(updated) = update_waybar_launcher_format(&content, icon)
+    if let Err(e) =
+        inerium_tools::bar::update_bar_distro_icon_in(&inerium_tools::bar::bar_toml_path(), canonical_id)
     {
-        let _ = atomic_write_follow_symlink(&cfg, &updated);
-    }
-
-    let css = cfg_dir.join("waybar/style.css");
-    if css.is_file()
-        && !css.is_symlink()
-        && let Ok(css_content) = fs::read_to_string(&css)
-        && let Some(updated_css) = update_waybar_launcher_padding(&css_content, pad)
-    {
-        let _ = atomic_write_follow_symlink(&css, &updated_css);
-    }
-}
-
-fn apply_distro_to_waybar(icon: &str, pad: &str, label: &str) {
-    let home = inerium_hw::sysfs::home_dir();
-    let mut cfg = home.join(".config/waybar/config.jsonc");
-    if !cfg.is_file() && let Some(repo) = find_repo_dir() {
-        cfg = repo.join("config/waybar/config.jsonc");
-    }
-
-    if !cfg.is_file() {
-        eprintln!("[inerium] Waybar config not found: {}", cfg.display());
+        eprintln!("[inerium] {e}");
         process::exit(1);
     }
 
-    match fs::read_to_string(&cfg) {
-        Ok(content) => {
-            if let Some(updated) = update_waybar_launcher_format(&content, icon)
-                && let Err(e) = atomic_write_follow_symlink(&cfg, &updated)
-            {
-                eprintln!("[inerium] {e}");
-                process::exit(1);
-            }
-        }
-        Err(e) => {
-            eprintln!("[inerium] Failed to read {}: {e}", cfg.display());
-            process::exit(1);
-        }
-    }
-
-    let mut css = home.join(".config/waybar/style.css");
-    if !css.is_file() && let Some(repo) = find_repo_dir() {
-        css = repo.join("config/waybar/style.css");
-    }
-    if css.is_file()
-        && let Ok(css_content) = fs::read_to_string(&css)
-        && let Some(updated_css) = update_waybar_launcher_padding(&css_content, pad)
-    {
-        let _ = atomic_write_follow_symlink(&css, &updated_css);
-    }
-
-    let _ = Command::new("pkill").args(["-SIGUSR2", "waybar"]).status();
+    let _ = inerium_tools::bar::send_bar_command("reload-bar");
     println!(
         "[inerium] {}: {} ({})",
-        tr("Panel distro icon updated", "Иконка дистрибутива на панели обновлена"),
-        icon,
-        label
+        tr(
+            "Panel distro icon updated",
+            "Иконка дистрибутива на панели обновлена"
+        ),
+        inerium_tools::bar::resolve_distro_glyph(canonical_id).unwrap_or("󰣇"),
+        canonical_id
     );
 }
 
@@ -557,8 +377,8 @@ fn print_help() {
     println!(
         "{}",
         tr(
-            "Usage: inerium <command> [options...]\n\nCommands:\n  init [FLAGS]    Initialize user configs, assets, hardware overlays, and units\n  greeter <CMD>   Configure or inspect inerium-greeter (enable|status)\n  update, up      Update Inerium Shell (pacman/AUR or local repo) + check\n  settings        Open configuration GUI (inerium-settings; aliases: setup, config)\n  theme [ARGS]    Manage desktop themes (delegates to inerium-theme)\n  distro [ID]     View or select distro icon on the Waybar panel\n  check [--fix]   Diagnose ABI, shadowing, config bridges, and user units\n  abi             Check binary ABI compatibility only\n  status          Current system status and active modules\n  help, -h        Show this help message",
-            "Использование: inerium <команда> [параметры...]\n\nКоманды:\n  init [FLAGS]    Инициализировать конфиги, ассеты, оверлеи железа и юниты\n  greeter <CMD>   Настройка и статус inerium-greeter (enable|status)\n  update, up      Обновить Inerium Shell (pacman/AUR или локальный репо) + check\n  settings        Открыть графический интерфейс настроек (inerium-settings; алиасы: setup, config)\n  theme [ARGS]    Управление темами оформления (делегируется в inerium-theme)\n  distro [ID]     Выбор иконки дистрибутива на панели Waybar\n  check [--fix]   Диагностика ABI, теней, мостов конфигов и user-юнитов\n  abi             Проверка только ABI-совместимости бинарников\n  status          Текущее состояние системы и активных модулей\n  help, -h        Показать эту справку"
+            "Usage: inerium <command> [options...]\n\nCommands:\n  init [FLAGS]    Initialize user configs, assets, hardware overlays, and units\n  greeter <CMD>   Configure or inspect inerium-greeter (enable|status)\n  update, up      Update Inerium Shell (pacman/AUR or local repo) + check\n  settings        Open configuration GUI (inerium-settings; aliases: setup, config)\n  theme [ARGS]    Manage desktop themes (delegates to inerium-theme)\n  distro [ID]     View or select distro icon on the Inerium panel\n  check [--fix]   Diagnose ABI, shadowing, config bridges, and user units\n  abi             Check binary ABI compatibility only\n  status          Current system status and active modules\n  help, -h        Show this help message",
+            "Использование: inerium <команда> [параметры...]\n\nКоманды:\n  init [FLAGS]    Инициализировать конфиги, ассеты, оверлеи железа и юниты\n  greeter <CMD>   Настройка и статус inerium-greeter (enable|status)\n  update, up      Обновить Inerium Shell (pacman/AUR или локальный репо) + check\n  settings        Открыть графический интерфейс настроек (inerium-settings; алиасы: setup, config)\n  theme [ARGS]    Управление темами оформления (делегируется в inerium-theme)\n  distro [ID]     Выбор иконки дистрибутива на панели Inerium\n  check [--fix]   Диагностика ABI, теней, мостов конфигов и user-юнитов\n  abi             Проверка только ABI-совместимости бинарников\n  status          Текущее состояние системы и активных модулей\n  help, -h        Показать эту справку"
         )
     );
 }
@@ -613,21 +433,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_update_waybar_launcher_format_and_padding() {
-        let jsonc = r#"{
-  "custom/launcher": {
-    "format": "󰣇",
-    "on-click": "rofi -show drun"
-  }
-}"#;
-        let updated = update_waybar_launcher_format(jsonc, "").unwrap();
-        assert!(updated.contains("\"format\": \"\""));
-        assert!(updated.contains("\"on-click\": \"rofi -show drun\""));
-
-        let css = "#custom-launcher {\n  padding: 0 13px 0 10px;\n  color: #fff;\n}\n";
-        let updated_css = update_waybar_launcher_padding(css, "0 15px 0 9px").unwrap();
-        assert!(updated_css.contains("padding: 0 15px 0 9px;"));
-        assert!(updated_css.contains("color: #fff;"));
+    fn test_resolve_canonical_distro_id() {
+        assert_eq!(resolve_canonical_distro_id("auto"), Some("auto"));
+        assert_eq!(resolve_canonical_distro_id("AUTO"), Some("auto"));
+        assert_eq!(resolve_canonical_distro_id("cachyos"), Some("cachyos"));
+        assert_eq!(resolve_canonical_distro_id("arch"), Some("arch"));
+        assert_eq!(resolve_canonical_distro_id("cachy"), Some("cachyos"));
+        assert_eq!(resolve_canonical_distro_id("archlinux"), Some("arch"));
+        assert_eq!(resolve_canonical_distro_id("eos"), Some("endeavouros"));
+        assert_eq!(resolve_canonical_distro_id("unknown-distro"), None);
     }
 
     #[test]

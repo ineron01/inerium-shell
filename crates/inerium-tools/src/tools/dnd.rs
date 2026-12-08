@@ -10,7 +10,6 @@ use std::process::Command;
 use inerium_i18n::tr;
 use inerium_tools::format::escape_json;
 use inerium_tools::ipc::{PidRegistry, SelfPipe};
-use inerium_tools::sys::posix::SIGUSR1;
 
 fn dnd_registry() -> PidRegistry {
     PidRegistry::new("dnd")
@@ -124,11 +123,11 @@ pub fn toggle_dnd() {
         set_gsettings_dnd(false);
     }
 
-    let _ = dnd_registry().notify(SIGUSR1);
+    let _ = inerium_tools::bar::send_bar_command("refresh dnd");
 }
 
 pub fn notify_dnd() {
-    let _ = dnd_registry().notify(SIGUSR1);
+    let _ = inerium_tools::bar::send_bar_command("refresh dnd");
 }
 
 fn format_output(dnd: bool) -> String {

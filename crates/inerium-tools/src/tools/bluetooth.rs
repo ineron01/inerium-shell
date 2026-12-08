@@ -13,7 +13,7 @@ use std::time::Duration;
 use inerium_i18n::tr;
 use inerium_tools::format::{escape_json, escape_pango};
 use inerium_tools::ipc::{PidRegistry, SelfPipe};
-use inerium_tools::sys::posix::{posix_poll, PollFd, POLLERR, POLLHUP, POLLIN, SIGUSR1};
+use inerium_tools::sys::posix::{posix_poll, PollFd, POLLERR, POLLHUP, POLLIN};
 
 #[derive(Debug, PartialEq, Eq)]
 enum BtState {
@@ -449,7 +449,7 @@ fn toggle_bluetooth() {
         );
     }
 
-    let _ = PidRegistry::notify_all("bluetooth", SIGUSR1);
+    let _ = inerium_tools::bar::send_bar_command("refresh bluetooth");
 }
 
 pub fn run(args: &[String]) {

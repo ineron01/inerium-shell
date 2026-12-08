@@ -10,6 +10,7 @@ use inerium_i18n::tr;
 
 const INERIUM_BINS: &[&str] = &[
     "inerium-ctl",
+    "inerium-bar",
     "inerium-shell",
     "inerium-settings",
     "inerium-polkit",
@@ -22,6 +23,7 @@ const INERIUM_BINS: &[&str] = &[
 const SHADOW_CHECK_BINS: &[&str] = &[
     "inerium",
     "inerium-ctl",
+    "inerium-bar",
     "inerium-shell",
     "inerium-settings",
     "inerium-setup",
@@ -30,16 +32,8 @@ const SHADOW_CHECK_BINS: &[&str] = &[
     "inerium-camera",
     "inerium-greeter",
     "msi-fan-regulator",
-    "hypr-ipc-bridge",
-    "inerium-battery",
-    "inerium-bluetooth",
     "inerium-clipboard",
-    "inerium-clock",
-    "inerium-dnd",
     "inerium-hotspot",
-    "inerium-hwmon",
-    "inerium-layout",
-    "inerium-network",
     "inerium-popup",
     "inerium-updates",
     "inerium-wallpaper",
@@ -48,8 +42,6 @@ const SHADOW_CHECK_BINS: &[&str] = &[
     "inerium-askpass",
     "inerium-browser",
     "hypr-screenshot",
-    "inerium-toggle-bluetooth",
-    "inerium-toggle-network",
     "inerium-abi-check",
     "inerium-desktop-indexer",
     "phone-webcam",
@@ -57,22 +49,25 @@ const SHADOW_CHECK_BINS: &[&str] = &[
 ];
 
 const CORE_USER_UNITS: &[&str] = &[
-    "waybar.service",
+    "inerium-bar.service",
     "mako.service",
-    "hypr-ipc-bridge.service",
     "inerium-polkit.service",
     "inerium-popups.service",
 ];
 
 const SHADOW_CHECK_UNITS: &[&str] = &[
-    "waybar.service",
+    "inerium-bar.service",
     "mako.service",
-    "hypr-ipc-bridge.service",
     "inerium-polkit.service",
     "inerium-popups.service",
     "inerium-updates.service",
     "inerium-desktop-indexer.service",
     "inerium-camera-bridge.service",
+];
+
+const DEPRECATED_BAR_UNITS: &[&str] = &[
+    "hypr-ipc-bridge.service",
+    "waybar.service",
 ];
 
 const DEPRECATED_OSD_UNITS: &[&str] = &[
@@ -326,41 +321,6 @@ const KEYBINDS_SWAYOSD_REPLACEMENTS: &[(&str, &str)] = &[
     ("swayosd-client --brightness lower", "inerium-ctl osd brightness-down"),
 ];
 
-const WAYBAR_SWAYOSD_REPLACEMENTS: &[(&str, &str)] = &[
-    ("swayosd-client --output-volume mute-toggle", "inerium-ctl osd volume-mute"),
-    ("swayosd-client --output-volume +2", "inerium-ctl osd volume-up 2"),
-    ("swayosd-client --output-volume -2", "inerium-ctl osd volume-down 2"),
-    ("swayosd-client --output-volume raise", "inerium-ctl osd volume-up"),
-    ("swayosd-client --output-volume lower", "inerium-ctl osd volume-down"),
-];
-
-/// Finds the byte index of the first JSONC `//` comment outside `"..."` string literals.
-fn find_jsonc_comment_start(line: &str) -> Option<usize> {
-    let bytes = line.as_bytes();
-    let mut in_string = false;
-    let mut escaped = false;
-
-    for (pos, ch) in line.char_indices() {
-        if in_string {
-            if escaped {
-                escaped = false;
-            } else if ch == '\\' {
-                escaped = true;
-            } else if ch == '"' {
-                in_string = false;
-            }
-            continue;
-        }
-
-        if ch == '"' {
-            in_string = true;
-        } else if ch == '/' && bytes.get(pos + 1).copied() == Some(b'/') {
-            return Some(pos);
-        }
-    }
-    None
-}
-
 fn has_needle_outside_comments(content: &str, find_comment: fn(&str) -> Option<usize>, needle: &str) -> bool {
     content.lines().any(|line| {
         let code = match find_comment(line) {
@@ -411,16 +371,6 @@ pub fn keybinds_lua_has_swayosd(content: &str) -> bool {
 /// Replaces `swayosd-client` commands with `inerium-ctl osd` in non-comment Lua code.
 pub fn patch_keybinds_lua_swayosd(content: &str) -> String {
     patch_lines_outside_comments(content, find_lua_comment_start, KEYBINDS_SWAYOSD_REPLACEMENTS)
-}
-
-/// Returns `true` if any non-comment JSONC code in `waybar/config.jsonc` references `swayosd-client`.
-pub fn waybar_config_has_swayosd(content: &str) -> bool {
-    has_needle_outside_comments(content, find_jsonc_comment_start, "swayosd-client")
-}
-
-/// Replaces `swayosd-client` commands with `inerium-ctl osd` in non-comment JSONC code.
-pub fn patch_waybar_config_swayosd(content: &str) -> String {
-    patch_lines_outside_comments(content, find_jsonc_comment_start, WAYBAR_SWAYOSD_REPLACEMENTS)
 }
 
 /// Checks if `uwsm/env` has active (non-comment) `SUDO_ASKPASS` or `SSH_ASKPASS`
@@ -986,7 +936,6 @@ fn check_config_bridges(cfg_dir: &Path, fix: bool, counters: &mut CheckCounters)
     let theme_files = [
         cfg_dir.join("inerium/current.json"),
         cfg_dir.join("mako/colors"),
-        cfg_dir.join("waybar/colors.css"),
         cfg_dir.join("hypr/config/colors.lua"),
     ];
     let missing_theme: Vec<&PathBuf> = theme_files.iter().filter(|p| !p.exists()).collect();
@@ -1074,20 +1023,13 @@ fn check_config_bridges(cfg_dir: &Path, fix: bool, counters: &mut CheckCounters)
         }
     }
 
-    // 5. Legacy swayosd-client -> inerium-ctl osd migration in keybinds.lua and waybar/config.jsonc
+    // 5. Legacy swayosd-client -> inerium-ctl osd migration in keybinds.lua
     migrate_swayosd_config(
         &cfg_dir.join("hypr/config/keybinds.lua"),
         fix,
         counters,
         keybinds_lua_has_swayosd,
         patch_keybinds_lua_swayosd,
-    );
-    migrate_swayosd_config(
-        &cfg_dir.join("waybar/config.jsonc"),
-        fix,
-        counters,
-        waybar_config_has_swayosd,
-        patch_waybar_config_swayosd,
     );
 }
 
@@ -1166,6 +1108,74 @@ fn migrate_swayosd_config(
     }
 }
 
+fn cleanup_waybar_dropins(home: &Path, fix: bool, counters: &mut CheckCounters) -> bool {
+    let mut removed_any = false;
+    let dropin_dir = home.join(".config/systemd/user/waybar.service.d");
+    for name in ["bridge.conf", "slice.conf"] {
+        let p = dropin_dir.join(name);
+        if p.exists() || p.is_symlink() {
+            if fix {
+                match clean_shadow_path(&p, home) {
+                    Ok(true) => {
+                        removed_any = true;
+                        counters.ok(&format!(
+                            "{}: {}",
+                            tr(
+                                "Removed deprecated waybar drop-in",
+                                "Удалён устаревший drop-in waybar"
+                            ),
+                            p.display()
+                        ));
+                    }
+                    Ok(false) => {
+                        counters.warn(&format!(
+                            "{}: {} ({})",
+                            tr(
+                                "Skipped dev-repo drop-in symlink",
+                                "Пропущен симлинк drop-in из dev-репо"
+                            ),
+                            p.display(),
+                            tr(
+                                "remove manually if unused",
+                                "удалите вручную, если не используется"
+                            )
+                        ));
+                    }
+                    Err(e) => {
+                        counters.fail(&format!(
+                            "{}: {} ({e})",
+                            tr(
+                                "Failed to remove deprecated drop-in",
+                                "Не удалось удалить устаревший drop-in"
+                            ),
+                            p.display()
+                        ));
+                    }
+                }
+            } else {
+                counters.warn(&format!(
+                    "{}: {} ({})",
+                    tr(
+                        "Deprecated waybar drop-in present",
+                        "Обнаружен устаревший drop-in waybar"
+                    ),
+                    p.display(),
+                    tr("run 'inerium check --fix'", "запустите 'inerium check --fix'")
+                ));
+            }
+        }
+    }
+    if fix
+        && dropin_dir.is_dir()
+        && !dropin_dir.is_symlink()
+        && fs::read_dir(&dropin_dir).is_ok_and(|mut it| it.next().is_none())
+        && fs::remove_dir(&dropin_dir).is_ok()
+    {
+        removed_any = true;
+    }
+    removed_any
+}
+
 fn check_systemd_units(home: &Path, fix: bool, counters: &mut CheckCounters) {
     for &unit in CORE_USER_UNITS {
         let Ok(out) = Command::new("systemctl")
@@ -1205,7 +1215,9 @@ fn check_systemd_units(home: &Path, fix: bool, counters: &mut CheckCounters) {
         }
     }
 
-    for &unit in DEPRECATED_OSD_UNITS {
+    // Stop & disable deprecated units first (in particular hypr-ipc-bridge.service
+    // so ExecStopPost restores .socket.real.sock -> .socket.sock before unit removal).
+    for &unit in DEPRECATED_BAR_UNITS.iter().chain(DEPRECATED_OSD_UNITS.iter()) {
         let Ok(enabled_out) = Command::new("systemctl")
             .args(["--user", "is-enabled", unit])
             .output()
@@ -1249,7 +1261,7 @@ fn check_systemd_units(home: &Path, fix: bool, counters: &mut CheckCounters) {
     }
 
     let mut removed_any_unit = false;
-    for &unit in DEPRECATED_OSD_UNITS {
+    for &unit in DEPRECATED_BAR_UNITS.iter().chain(DEPRECATED_OSD_UNITS.iter()) {
         let residual_paths = [
             home.join(".config/systemd/user").join(unit),
             home.join(".config/systemd/user/graphical-session.target.wants")
@@ -1293,6 +1305,10 @@ fn check_systemd_units(home: &Path, fix: bool, counters: &mut CheckCounters) {
                 }
             }
         }
+    }
+
+    if cleanup_waybar_dropins(home, fix, counters) {
+        removed_any_unit = true;
     }
 
     if fix && removed_any_unit {
@@ -1593,28 +1609,46 @@ hl.bind(\"\", \"XF86MonBrightnessDown\", \"exec\", \"swayosd-client --brightness
     }
 
     #[test]
-    fn test_waybar_config_swayosd_migration() {
-        let sample = r#"{
-  // swayosd-client --output-volume mute-toggle
-  "pulseaudio": {
-    "on-click": "swayosd-client --output-volume mute-toggle", // swayosd-client --output-volume mute-toggle
-    "on-scroll-up": "swayosd-client --output-volume +2",
-    "on-scroll-down": "swayosd-client --output-volume -2"
-  }
-}
-"#;
-        assert!(waybar_config_has_swayosd(sample));
+    fn test_cleanup_waybar_dropins_and_unit_lists() {
+        assert!(CORE_USER_UNITS.contains(&"inerium-bar.service"));
+        assert!(!CORE_USER_UNITS.contains(&"waybar.service"));
+        assert!(!CORE_USER_UNITS.contains(&"hypr-ipc-bridge.service"));
+        assert_eq!(DEPRECATED_BAR_UNITS.first().copied(), Some("hypr-ipc-bridge.service"));
 
-        let patched = patch_waybar_config_swayosd(sample);
-        assert!(!waybar_config_has_swayosd(&patched));
-        assert!(patched.contains("// swayosd-client --output-volume mute-toggle\n"));
-        assert!(patched.contains(r#""on-click": "inerium-ctl osd volume-mute", // swayosd-client --output-volume mute-toggle"#));
-        assert!(patched.contains(r#""on-scroll-up": "inerium-ctl osd volume-up 2","#));
-        assert!(patched.contains(r#""on-scroll-down": "inerium-ctl osd volume-down 2""#));
-        assert!(patched.ends_with('\n'));
+        let base = std::env::temp_dir().join(format!("inerium-waybar-dropins-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
 
-        // Idempotent on second call
-        assert_eq!(patch_waybar_config_swayosd(&patched), patched);
+        // 1. Regular waybar.service.d/{bridge.conf,slice.conf} and empty dir are removed
+        let home1 = base.join("home1");
+        let dropin1 = home1.join(".config/systemd/user/waybar.service.d");
+        fs::create_dir_all(&dropin1).unwrap();
+        fs::write(dropin1.join("bridge.conf"), "[Service]\n").unwrap();
+        fs::write(dropin1.join("slice.conf"), "[Service]\n").unwrap();
+
+        let mut counters = CheckCounters::default();
+        assert!(cleanup_waybar_dropins(&home1, true, &mut counters));
+        assert_eq!(counters.ok, 2);
+        assert!(!dropin1.join("bridge.conf").exists());
+        assert!(!dropin1.join("slice.conf").exists());
+        assert!(!dropin1.exists(), "empty waybar.service.d should be removed");
+
+        // 2. Dev-repo symlinks in waybar.service.d are preserved
+        let home2 = base.join("home2");
+        let repo_dropin = home2.join("Repos/inerium-shell/config/systemd/user/waybar.service.d");
+        let dropin2 = home2.join(".config/systemd/user/waybar.service.d");
+        fs::create_dir_all(&repo_dropin).unwrap();
+        fs::create_dir_all(&dropin2).unwrap();
+        let target = repo_dropin.join("bridge.conf");
+        fs::write(&target, "[Service]\n").unwrap();
+        std::os::unix::fs::symlink(&target, dropin2.join("bridge.conf")).unwrap();
+
+        let mut counters2 = CheckCounters::default();
+        assert!(!cleanup_waybar_dropins(&home2, true, &mut counters2));
+        assert_eq!(counters2.warn, 1);
+        assert!(dropin2.join("bridge.conf").is_symlink());
+        assert!(dropin2.exists());
+
+        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]

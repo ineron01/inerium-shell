@@ -22,7 +22,6 @@ const TOOLS: &[&str] = &[
     "inerium-updates",
     "inerium-clipboard",
     "inerium-popup",
-    "hypr-ipc-bridge",
     "inerium-theme",
     "inerium-wallpaper",
 ];
@@ -40,9 +39,6 @@ fn canonical_tool_name(cmd: &str) -> Option<&'static str> {
         {
             return Some(tool);
         }
-    }
-    if cmd == "ipc-bridge" {
-        return Some("hypr-ipc-bridge");
     }
     None
 }

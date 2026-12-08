@@ -12,7 +12,7 @@ use std::process::{Command, Stdio};
 use inerium_i18n::tr;
 use inerium_tools::format::{escape_json, escape_pango};
 use inerium_tools::ipc::{PidRegistry, SelfPipe};
-use inerium_tools::sys::posix::{get_interface_ipv4, SIGUSR1};
+use inerium_tools::sys::posix::get_interface_ipv4;
 
 fn read_trimmed(path: &Path) -> Option<String> {
     fs::read_to_string(path).ok().map(|s| s.trim().to_string())
@@ -499,7 +499,7 @@ fn toggle_network() {
         }
     }
 
-    let _ = PidRegistry::notify_all("network", SIGUSR1);
+    let _ = inerium_tools::bar::send_bar_command("refresh network");
 }
 
 pub fn run(args: &[String]) {
