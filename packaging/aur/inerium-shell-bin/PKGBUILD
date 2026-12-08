@@ -70,7 +70,6 @@ package_inerium-shell-bin() {
         'upower'
         'uwsm'
         'vte4'
-        'waybar'
         'wireplumber'
         'wl-clipboard'
         'xdg-desktop-portal-gtk'
@@ -103,7 +102,7 @@ package_inerium-shell-bin() {
 
     # Core binaries
     local bin
-    for bin in inerium-ctl inerium-shell inerium-settings inerium-polkit; do
+    for bin in inerium-ctl inerium-bar inerium-shell inerium-settings inerium-polkit; do
         install -Dm755 "${src}/bin/${bin}" "${pkgdir}/usr/bin/${bin}"
     done
     ln -s inerium-settings "${pkgdir}/usr/bin/inerium-setup"
@@ -112,16 +111,8 @@ package_inerium-shell-bin() {
     local applet
     for applet in \
         inerium \
-        hypr-ipc-bridge \
-        inerium-battery \
-        inerium-bluetooth \
         inerium-clipboard \
-        inerium-clock \
-        inerium-dnd \
         inerium-hotspot \
-        inerium-hwmon \
-        inerium-layout \
-        inerium-network \
         inerium-popup \
         inerium-updates \
         inerium-wallpaper \
@@ -148,10 +139,10 @@ package_inerium-shell-bin() {
     cp -a "${src}/first-login.d" "${pkgdir}/usr/share/inerium-shell/first-login.d"
     rm -f "${pkgdir}/usr/share/inerium-shell/"**/silueta.onnx 2>/dev/null || true
 
-    # Systemd user units (only own inerium-* units excluding inerium-camera-bridge.service, plus hypr-ipc-bridge.service)
+    # Systemd user units (only own inerium-* units excluding inerium-camera-bridge.service)
     install -dm755 "${pkgdir}/usr/lib/systemd/user"
     local unit
-    for unit in "${src}/config/systemd/user/"inerium-* "${src}/config/systemd/user/hypr-ipc-bridge.service"; do
+    for unit in "${src}/config/systemd/user/"inerium-*; do
         [[ -f "$unit" ]] || continue
         [[ "$(basename "$unit")" == "inerium-camera-bridge.service" ]] && continue
         install -Dm644 "$unit" "${pkgdir}/usr/lib/systemd/user/$(basename "$unit")"
@@ -162,8 +153,8 @@ package_inerium-shell-bin() {
         "${pkgdir}/usr/lib/udev/rules.d/99-inerium-hw.rules"
     install -Dm644 "${src}/system/etc/pacman.d/hooks/99-inerium-abi-check.hook" \
         "${pkgdir}/usr/share/libalpm/hooks/99-inerium-abi-check.hook"
-    install -Dm644 "${src}/system/usr/share/wayland-sessions/hyprland-waybar.desktop" \
-        "${pkgdir}/usr/share/wayland-sessions/hyprland-waybar.desktop"
+    install -Dm644 "${src}/system/usr/share/wayland-sessions/hyprland-inerium.desktop" \
+        "${pkgdir}/usr/share/wayland-sessions/hyprland-inerium.desktop"
     install -Dm644 "${src}/local/share/applications/inerium-settings.desktop" \
         "${pkgdir}/usr/share/applications/inerium-settings.desktop"
 

@@ -44,10 +44,10 @@ hl.window_rule({
     center = true,
 })
 
--- Layer rules for Waybar, Mako and Rofi blur
+-- Layer rules for Inerium Bar, Mako, Rofi and OSD blur
 hl.layer_rule({
-    name         = "waybar-blur",
-    match        = { namespace = "^waybar$" },
+    name         = "inerium-bar-blur",
+    match        = { namespace = "^inerium-bar$" },
     blur         = true,
     ignore_alpha = 0.5,
 })

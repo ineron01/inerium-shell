@@ -1,3 +1,0 @@
-#!/usr/bin/env bash
-# Backward-compatible wrapper for inerium-network --toggle
-exec inerium-network --toggle "$@"

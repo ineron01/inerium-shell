@@ -67,8 +67,8 @@ jobs:
         run: |
           shellcheck -S warning -e SC2034 \
             *.sh scripts/*.sh local/bin/hypr-screenshot \
-            local/bin/inerium-askpass local/bin/inerium-toggle-network local/bin/inerium-toggle-bluetooth \
-            local/bin/inerium-browser first-login.d/* system/novpn/bin/* system/novpn/dispatcher.d/*
+            local/bin/inerium-askpass local/bin/inerium-browser \
+            first-login.d/* system/novpn/bin/* system/novpn/dispatcher.d/*
       - name: Lua syntax check
         run: |
           luac -p config/hypr/*.lua

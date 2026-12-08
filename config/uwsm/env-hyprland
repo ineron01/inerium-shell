@@ -3,7 +3,7 @@
 # ============================================================================
 
 # Профиль запуска Hyprland
-export HYPR_PROFILE="waybar"
+export HYPR_PROFILE="inerium"
 
 # Синхронизация тем и размеров аппаратного и программного курсора
 export HYPRCURSOR_THEME="Bibata-Modern-Ice"
