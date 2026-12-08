@@ -80,6 +80,47 @@ fn is_freedesktop_specifier(token: &str) -> bool {
     token.starts_with('%') && token.len() == 2
 }
 
+pub const DEFAULT_SESSION_NAME: &str = "Hyprland (Inerium)";
+pub const LEGACY_WAYBAR_SESSION_NAME: &str = "Hyprland (UWSM-Waybar)";
+
+pub fn normalize_session_name(name: &str) -> &str {
+    if name == LEGACY_WAYBAR_SESSION_NAME {
+        DEFAULT_SESSION_NAME
+    } else {
+        name
+    }
+}
+
+pub fn resolve_initial_session_index(
+    session_names: &[String],
+    saved_session: Option<&str>,
+    default_session: &str,
+) -> usize {
+    let target = saved_session.unwrap_or(default_session);
+    let normalized = normalize_session_name(target);
+    session_names
+        .iter()
+        .position(|n| n == normalized)
+        .or_else(|| session_names.iter().position(|n| n == target))
+        .unwrap_or(0)
+}
+
+fn promote_default_session(sessions: &mut Vec<Session>, default_session: &str) {
+    if default_session.is_empty() {
+        return;
+    }
+    let normalized = normalize_session_name(default_session);
+    if let Some(pos) = sessions
+        .iter()
+        .position(|s| s.name == normalized)
+        .or_else(|| sessions.iter().position(|s| s.name == default_session))
+        && pos > 0
+    {
+        let def = sessions.remove(pos);
+        sessions.insert(0, def);
+    }
+}
+
 pub fn read_sessions_filtered(hide: &[String], default_session: &str) -> Vec<Session> {
     let mut sessions = Vec::new();
     let mut seen_files = HashSet::new();
@@ -125,13 +166,7 @@ pub fn read_sessions_filtered(hide: &[String], default_session: &str) -> Vec<Ses
         }
     }
 
-    if !default_session.is_empty()
-        && let Some(pos) = sessions.iter().position(|s| s.name == default_session)
-        && pos > 0
-    {
-        let def = sessions.remove(pos);
-        sessions.insert(0, def);
-    }
+    promote_default_session(&mut sessions, default_session);
 
     if sessions.is_empty() {
         // Запасной вариант на случай отсутствия сессий
@@ -297,5 +332,49 @@ NoDisplay=true
                 PathBuf::from("/usr/share/wayland-sessions"),
             ]
         );
+    }
+
+    #[test]
+    fn test_session_name_normalization_and_priority() {
+        assert_eq!(
+            normalize_session_name("Hyprland (UWSM-Waybar)"),
+            "Hyprland (Inerium)"
+        );
+        assert_eq!(normalize_session_name("Sway"), "Sway");
+
+        let renamed = vec!["Sway".to_string(), "Hyprland (Inerium)".to_string()];
+        assert_eq!(
+            resolve_initial_session_index(
+                &renamed,
+                Some("Hyprland (UWSM-Waybar)"),
+                DEFAULT_SESSION_NAME
+            ),
+            1
+        );
+
+        let legacy_only = vec!["Sway".to_string(), "Hyprland (UWSM-Waybar)".to_string()];
+        assert_eq!(
+            resolve_initial_session_index(
+                &legacy_only,
+                Some("Hyprland (UWSM-Waybar)"),
+                DEFAULT_SESSION_NAME
+            ),
+            1
+        );
+
+        let mut sessions = vec![
+            Session {
+                name: "Sway".to_string(),
+                cmd: vec!["sway".to_string()],
+                env: Vec::new(),
+            },
+            Session {
+                name: "Hyprland (Inerium)".to_string(),
+                cmd: vec!["hyprland".to_string()],
+                env: Vec::new(),
+            },
+        ];
+        promote_default_session(&mut sessions, LEGACY_WAYBAR_SESSION_NAME);
+        assert_eq!(sessions[0].name, "Hyprland (Inerium)");
     }
 }

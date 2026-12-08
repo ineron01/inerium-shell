@@ -39,7 +39,7 @@ fn default_background() -> String {
 }
 
 fn default_session() -> String {
-    "Hyprland (UWSM-Waybar)".to_string()
+    crate::sessions::DEFAULT_SESSION_NAME.to_string()
 }
 
 impl Default for Config {
@@ -115,7 +115,7 @@ mod tests {
     fn test_load_config_fallback() {
         let cfg = load_config("/nonexistent/path/inerium.json");
         assert_eq!(cfg.user, default_user());
-        assert_eq!(cfg.default_session, "Hyprland (UWSM-Waybar)");
+        assert_eq!(cfg.default_session, "Hyprland (Inerium)");
         assert!(cfg.hide_sessions.is_empty());
     }
 

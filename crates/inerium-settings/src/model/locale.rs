@@ -88,23 +88,7 @@ XDG_VIDEOS_DIR=\"$HOME/Videos\"\n";
             ])
             .status();
 
-        // Invalidate running applets via precise SIGUSR1 (NO pkill -f to avoid killing cargo/nvim)
-        // Note: Linux kernel TASK_COMM_LEN is 16 bytes (15 chars max + NUL in /proc/[pid]/comm).
-        // Binaries longer than 15 chars (e.g. inerium-bluetooth -> inerium-bluetoo) must use truncated names with -x.
-        for comm_name in [
-            "inerium-clock",
-            "inerium-battery",
-            "inerium-network",
-            "inerium-bluetoo",
-            "inerium-hwmon",
-            "inerium-dnd",
-            "inerium-updates",
-            "inerium-layout",
-        ] {
-            let _ = Command::new("pkill")
-                .args(["-USR1", "-x", comm_name])
-                .status();
-        }
+        let _ = inerium_tools::bar::send_bar_command("reload-locale");
     });
 
     // 5. Verify glibc locales
