@@ -255,7 +255,6 @@ window.bar-window decoration {
 }
 
 .bar-root {
-    min-height: 32px;
     background: transparent;
 }
 

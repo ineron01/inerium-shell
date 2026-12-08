@@ -644,6 +644,39 @@ scale slider {
     font-size: 10px;
     font-weight: 600;
 }
+
+/* Panel Tab */
+.panel-warn-banner {
+    background-color: @cc_amber_bg;
+    border: 1px solid @cc_amber_border;
+    border-radius: 10px;
+    padding: 8px 12px;
+    color: @cc_amber;
+    font-size: 11.5px;
+    font-weight: 600;
+}
+.panel-zone-btn {
+    min-height: 24px;
+    min-width: 24px;
+    padding: 2px 6px;
+    border-radius: 6px;
+    border: 1px solid @cc_line;
+    background-image: none;
+    background-color: @cc_bg;
+    box-shadow: none;
+    color: @cc_fg;
+    font-size: 11px;
+    font-weight: 700;
+}
+.panel-zone-btn:hover {
+    background-image: none;
+    background-color: @cc_surface_hover;
+    border-color: @cc_primary_border;
+    color: @cc_fg_bright;
+}
+.panel-zone-btn:disabled {
+    opacity: 0.4;
+}
 "#;
 
 #[allow(dead_code)]

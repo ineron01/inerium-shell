@@ -2,6 +2,7 @@ pub mod displays;
 pub mod integrations;
 pub mod interface;
 pub mod keybinds_card;
+pub mod panel_tab;
 pub mod power;
 pub mod system_tab;
 
@@ -57,6 +58,7 @@ pub fn normalize_tab_name(raw: &str) -> &'static str {
     match raw {
         "displays" => "displays",
         "appearance" | "interface" => "appearance",
+        "panel" | "bar" => "panel",
         "input" | "keybinds" => "input",
         "power" | "hardware" => "power",
         "modules" | "integrations" => "modules",
@@ -194,8 +196,8 @@ fn build_shell(
     } else {
         tr(
             lang,
-            "Displays, appearance, input, power, modules & system",
-            "Мониторы, оформление, ввод, питание, модули и система",
+            "Displays, appearance, panel, input, power, modules & system",
+            "Мониторы, оформление, панель, ввод, питание, модули и система",
         )
     };
     let subtitle = Label::new(Some(subtitle_text));
@@ -230,6 +232,7 @@ fn build_shell(
 
     let tab_displays_btn = make_sidebar_btn(tr(lang, "󰍹  Displays", "󰍹  Мониторы"));
     let tab_appearance_btn = make_sidebar_btn(tr(lang, "󰸉  Appearance", "󰸉  Оформление"));
+    let tab_panel_btn = make_sidebar_btn(tr(lang, "󰕮  Panel", "󰕮  Панель"));
     let tab_input_btn = make_sidebar_btn(tr(lang, "󰌌  Input & Keybinds", "󰌌  Ввод и хоткеи"));
     let tab_power_btn = make_sidebar_btn(tr(lang, "󰁹  Power & Hardware", "󰁹  Питание и железо"));
 
@@ -262,6 +265,7 @@ fn build_shell(
     for b in [
         &tab_displays_btn,
         &tab_appearance_btn,
+        &tab_panel_btn,
         &tab_input_btn,
         &tab_power_btn,
         &tab_modules_btn,
@@ -283,6 +287,7 @@ fn build_shell(
         displays::build_displays_tab(win.clone(), paths.clone(), status_cb.clone(), lang);
     let appearance_page =
         interface::build_appearance_tab(win.clone(), status_cb.clone(), lang);
+    let panel_page = panel_tab::build_panel_tab(status_cb.clone(), lang);
 
     let input_scroll = ScrolledWindow::builder()
         .hscrollbar_policy(PolicyType::Never)
@@ -340,6 +345,7 @@ fn build_shell(
 
     stack.add_named(&displays_page, Some("displays"));
     stack.add_named(&appearance_page, Some("appearance"));
+    stack.add_named(&panel_page, Some("panel"));
     stack.add_named(&input_scroll, Some("input"));
     stack.add_named(&power_page, Some("power"));
     stack.add_named(&modules_page, Some("modules"));
@@ -350,6 +356,7 @@ fn build_shell(
     let tab_buttons: Rc<RefCell<Vec<(&'static str, Button)>>> = Rc::new(RefCell::new(vec![
         ("displays", tab_displays_btn),
         ("appearance", tab_appearance_btn),
+        ("panel", tab_panel_btn),
         ("input", tab_input_btn),
         ("power", tab_power_btn),
         ("modules", tab_modules_btn),

@@ -44,7 +44,7 @@ fn print_usage() {
          Options:\n\
            --autostart            Open setup only if wizard or first-login.d steps are pending\n\
            --reset                Reset first-login and wizard completion markers\n\
-           --tab <name>           Open specific tab (displays | appearance | input | power | modules | system)\n\
+           --tab <name>           Open specific tab (displays | appearance | panel | input | power | modules | system)\n\
            -h, --help             Show this help"
     );
 }
@@ -166,10 +166,12 @@ mod tests {
     use crate::ui::normalize_tab_name;
 
     #[test]
-    fn normalize_tab_name_maps_all_six_tabs_and_aliases() {
+    fn normalize_tab_name_maps_all_seven_tabs_and_aliases() {
         assert_eq!(normalize_tab_name("displays"), "displays");
         assert_eq!(normalize_tab_name("appearance"), "appearance");
         assert_eq!(normalize_tab_name("interface"), "appearance");
+        assert_eq!(normalize_tab_name("panel"), "panel");
+        assert_eq!(normalize_tab_name("bar"), "panel");
         assert_eq!(normalize_tab_name("input"), "input");
         assert_eq!(normalize_tab_name("keybinds"), "input");
         assert_eq!(normalize_tab_name("power"), "power");
