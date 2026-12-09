@@ -1,9 +1,10 @@
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gtk4::prelude::*;
 use gtk4::{
     Align, Box, Button, DropDown, Entry, FlowBox, Label, Orientation, Scale, SelectionMode,
-    StringList, Switch,
+    StringList, Switch, glib,
 };
 
 use crate::i18n::{Lang, tr};
@@ -77,11 +78,10 @@ pub fn build_input_overrides_card(
     ovr_head.append(&open_binds_btn);
     ovr_card.append(&ovr_head);
 
-    let live_inputs = query_live_inputs();
-    let saved_inputs = std::fs::read_to_string(paths.input_lua_path())
-        .or_else(|_| std::fs::read_to_string(paths.inputs_local_path()))
-        .map(|s| parse_inputs_lua_with_fallback(&s, live_inputs.clone()))
-        .unwrap_or(live_inputs);
+    let default_inputs = InputOverrides::default();
+    let syncing = Rc::new(Cell::new(false));
+    let loaded = Rc::new(Cell::new(false));
+    let generation = Rc::new(Cell::new(0u64));
 
     // --- Section: Keyboard ---
     let kb_section = Box::new(Orientation::Vertical, 6);
@@ -108,7 +108,7 @@ pub fn build_input_overrides_card(
     let kb_entry = Entry::new();
     kb_entry.add_css_class("setup-entry");
     kb_entry.set_hexpand(true);
-    kb_entry.set_text(&saved_inputs.kb_layout);
+    kb_entry.set_text(&default_inputs.kb_layout);
     kb_entry_row.append(&kb_entry);
 
     let kb_presets_row = Box::new(Orientation::Horizontal, 6);
@@ -135,35 +135,24 @@ pub fn build_input_overrides_card(
     opt_lbl.set_xalign(0.0);
     opt_box.append(&opt_lbl);
 
-    let inputs_dirty = std::rc::Rc::new(std::cell::Cell::new(false));
+    let inputs_dirty = Rc::new(Cell::new(false));
 
-    let mut kb_opt_values: Vec<String> = KB_TOGGLE_OPTIONS
+    let kb_opt_values: Vec<String> = KB_TOGGLE_OPTIONS
         .iter()
         .map(|(val, _, _)| (*val).to_string())
         .collect();
-    let mut opt_labels: Vec<String> = KB_TOGGLE_OPTIONS
+    let opt_labels: Vec<String> = KB_TOGGLE_OPTIONS
         .iter()
         .map(|(_, en, ru)| tr(lang, en, ru).to_string())
         .collect();
-    if !saved_inputs.kb_options.is_empty()
-        && !KB_TOGGLE_OPTIONS
-            .iter()
-            .any(|(val, _, _)| *val == saved_inputs.kb_options)
-    {
-        opt_labels.push(format!(
-            "{} ({})",
-            tr(lang, "Custom", "Другое"),
-            saved_inputs.kb_options
-        ));
-        kb_opt_values.push(saved_inputs.kb_options.clone());
-    }
-    let kb_opt_values = Rc::new(kb_opt_values);
+    let kb_opt_values = Rc::new(RefCell::new(kb_opt_values));
     let opt_label_refs: Vec<&str> = opt_labels.iter().map(|s| s.as_str()).collect();
     let opt_dd = DropDown::new(Some(StringList::new(&opt_label_refs)), gtk4::Expression::NONE);
     opt_dd.add_css_class("setup-dropdown");
     let opt_idx = kb_opt_values
+        .borrow()
         .iter()
-        .position(|val| val == &saved_inputs.kb_options)
+        .position(|val| val == &default_inputs.kb_options)
         .unwrap_or(0);
     opt_dd.set_selected(opt_idx as u32);
     opt_box.append(&opt_dd);
@@ -185,12 +174,15 @@ pub fn build_input_overrides_card(
     conflict_warn_lbl.set_wrap(true);
     conflict_box.append(&conflict_warn_lbl);
 
-    conflict_box.set_visible(saved_inputs.kb_options == "grp:win_space_toggle");
+    conflict_box.set_visible(default_inputs.kb_options == "grp:win_space_toggle");
 
     {
         let inputs_dirty_c = inputs_dirty.clone();
+        let syncing_c = syncing.clone();
         kb_entry.connect_changed(move |_| {
-            inputs_dirty_c.set(true);
+            if !syncing_c.get() {
+                inputs_dirty_c.set(true);
+            }
         });
     }
 
@@ -198,11 +190,17 @@ pub fn build_input_overrides_card(
         let conflict_box_c = conflict_box.clone();
         let kb_opt_values_c = kb_opt_values.clone();
         let inputs_dirty_c = inputs_dirty.clone();
+        let syncing_c = syncing.clone();
         opt_dd.connect_selected_notify(move |dd| {
-            inputs_dirty_c.set(true);
+            if !syncing_c.get() {
+                inputs_dirty_c.set(true);
+            }
             let idx = dd.selected() as usize;
-            let opt = kb_opt_values_c.get(idx).map(|s| s.as_str()).unwrap_or("");
-            conflict_box_c.set_visible(opt == "grp:win_space_toggle");
+            let is_win_space = kb_opt_values_c
+                .borrow()
+                .get(idx)
+                .is_some_and(|s| s == "grp:win_space_toggle");
+            conflict_box_c.set_visible(is_win_space);
         });
     }
 
@@ -233,10 +231,10 @@ pub fn build_input_overrides_card(
 
     let sens_scale = Scale::with_range(Orientation::Horizontal, -1.0, 1.0, 0.05);
     sens_scale.set_hexpand(true);
-    sens_scale.set_value(saved_inputs.sensitivity);
+    sens_scale.set_value(default_inputs.sensitivity);
     sens_row.append(&sens_scale);
 
-    let sens_val_lbl = Label::new(Some(&format!("{:.2}", saved_inputs.sensitivity)));
+    let sens_val_lbl = Label::new(Some(&format!("{:.2}", default_inputs.sensitivity)));
     sens_val_lbl.add_css_class("card-meta");
     sens_val_lbl.set_width_chars(5);
     sens_row.append(&sens_val_lbl);
@@ -255,8 +253,11 @@ pub fn build_input_overrides_card(
     {
         let sens_val_lbl_c = sens_val_lbl.clone();
         let inputs_dirty_c = inputs_dirty.clone();
+        let syncing_c = syncing.clone();
         sens_scale.connect_value_changed(move |sc| {
-            inputs_dirty_c.set(true);
+            if !syncing_c.get() {
+                inputs_dirty_c.set(true);
+            }
             sens_val_lbl_c.set_text(&format!("{:.2}", sc.value()));
         });
     }
@@ -271,13 +272,16 @@ pub fn build_input_overrides_card(
             "Flat profile (No acceleration — recommended for gaming)",
             "Без ускорения (Flat profile — идеально для игр)",
         ),
-        saved_inputs.accel_profile == "flat",
+        default_inputs.accel_profile == "flat",
     );
     {
         let inputs_dirty_c = inputs_dirty.clone();
+        let syncing_c = syncing.clone();
         sw_flat.connect_state_set(move |_, _| {
-            inputs_dirty_c.set(true);
-            gtk4::glib::Propagation::Proceed
+            if !syncing_c.get() {
+                inputs_dirty_c.set(true);
+            }
+            glib::Propagation::Proceed
         });
     }
 
@@ -296,10 +300,10 @@ pub fn build_input_overrides_card(
 
     let scroll_scale = Scale::with_range(Orientation::Horizontal, 0.2, 3.0, 0.1);
     scroll_scale.set_hexpand(true);
-    scroll_scale.set_value(saved_inputs.scroll_factor);
+    scroll_scale.set_value(default_inputs.scroll_factor);
     scroll_row.append(&scroll_scale);
 
-    let scroll_val_lbl = Label::new(Some(&format!("{:.1}", saved_inputs.scroll_factor)));
+    let scroll_val_lbl = Label::new(Some(&format!("{:.1}", default_inputs.scroll_factor)));
     scroll_val_lbl.add_css_class("card-meta");
     scroll_val_lbl.set_width_chars(5);
     scroll_row.append(&scroll_val_lbl);
@@ -318,8 +322,11 @@ pub fn build_input_overrides_card(
     {
         let scroll_val_lbl_c = scroll_val_lbl.clone();
         let inputs_dirty_c = inputs_dirty.clone();
+        let syncing_c = syncing.clone();
         scroll_scale.connect_value_changed(move |sc| {
-            inputs_dirty_c.set(true);
+            if !syncing_c.get() {
+                inputs_dirty_c.set(true);
+            }
             scroll_val_lbl_c.set_text(&format!("{:.1}", sc.value()));
         });
     }
@@ -344,23 +351,26 @@ pub fn build_input_overrides_card(
             "Natural scrolling (content follows fingers, smartphone-like)",
             "Естественная прокрутка (инверсия как на смартфоне)",
         ),
-        saved_inputs.natural_scroll,
+        default_inputs.natural_scroll,
     );
     let sw_tap = make_switch_row(
         &tp_section,
         tr(lang, "Tap to click", "Касание для клика (Tap-to-click)"),
-        saved_inputs.tap_to_click,
+        default_inputs.tap_to_click,
     );
     let sw_dwt = make_switch_row(
         &tp_section,
         tr(lang, "Disable while typing", "Отключать при наборе текста (Disable while typing)"),
-        saved_inputs.disable_while_typing,
+        default_inputs.disable_while_typing,
     );
     for sw in [&sw_natural, &sw_tap, &sw_dwt] {
         let inputs_dirty_c = inputs_dirty.clone();
+        let syncing_c = syncing.clone();
         sw.connect_state_set(move |_, _| {
-            inputs_dirty_c.set(true);
-            gtk4::glib::Propagation::Proceed
+            if !syncing_c.get() {
+                inputs_dirty_c.set(true);
+            }
+            glib::Propagation::Proceed
         });
     }
     ovr_card.append(&tp_section);
@@ -374,12 +384,148 @@ pub fn build_input_overrides_card(
     ovr_actions.set_column_spacing(8);
     let ovr_save_btn = Button::with_label(tr(lang, "󰄬 Save & Apply", "󰄬 Сохранить и применить"));
     ovr_save_btn.add_css_class("btn-primary");
+    ovr_save_btn.set_sensitive(false);
     ovr_actions.insert(&ovr_save_btn, -1);
 
     let ovr_reset_btn = Button::with_label(tr(lang, "Reset settings", "Сбросить настройки"));
     ovr_reset_btn.add_css_class("btn-danger");
+    ovr_reset_btn.set_sensitive(false);
     ovr_actions.insert(&ovr_reset_btn, -1);
     ovr_card.append(&ovr_actions);
+
+    let apply_to_ui = {
+        let kb_entry_w = kb_entry.downgrade();
+        let opt_dd_w = opt_dd.downgrade();
+        let conflict_box_w = conflict_box.downgrade();
+        let kb_opt_values_c = kb_opt_values.clone();
+        let sens_scale_w = sens_scale.downgrade();
+        let sens_val_lbl_w = sens_val_lbl.downgrade();
+        let sw_flat_w = sw_flat.downgrade();
+        let scroll_scale_w = scroll_scale.downgrade();
+        let scroll_val_lbl_w = scroll_val_lbl.downgrade();
+        let sw_natural_w = sw_natural.downgrade();
+        let sw_tap_w = sw_tap.downgrade();
+        let sw_dwt_w = sw_dwt.downgrade();
+        let inputs_dirty_c = inputs_dirty.clone();
+        let syncing_c = syncing.clone();
+
+        Rc::new(move |cfg: &InputOverrides| {
+            let (
+                Some(kb_entry),
+                Some(opt_dd),
+                Some(conflict_box),
+                Some(sens_scale),
+                Some(sens_val_lbl),
+                Some(sw_flat),
+                Some(scroll_scale),
+                Some(scroll_val_lbl),
+                Some(sw_natural),
+                Some(sw_tap),
+                Some(sw_dwt),
+            ) = (
+                kb_entry_w.upgrade(),
+                opt_dd_w.upgrade(),
+                conflict_box_w.upgrade(),
+                sens_scale_w.upgrade(),
+                sens_val_lbl_w.upgrade(),
+                sw_flat_w.upgrade(),
+                scroll_scale_w.upgrade(),
+                scroll_val_lbl_w.upgrade(),
+                sw_natural_w.upgrade(),
+                sw_tap_w.upgrade(),
+                sw_dwt_w.upgrade(),
+            )
+            else {
+                return;
+            };
+
+            syncing_c.set(true);
+            kb_entry.set_text(&cfg.kb_layout);
+
+            if !cfg.kb_options.is_empty()
+                && !kb_opt_values_c
+                    .borrow()
+                    .iter()
+                    .any(|val| val == &cfg.kb_options)
+            {
+                let mut new_vals: Vec<String> = KB_TOGGLE_OPTIONS
+                    .iter()
+                    .map(|(val, _, _)| (*val).to_string())
+                    .collect();
+                let mut new_labels: Vec<String> = KB_TOGGLE_OPTIONS
+                    .iter()
+                    .map(|(_, en, ru)| tr(lang, en, ru).to_string())
+                    .collect();
+                new_labels.push(format!(
+                    "{} ({})",
+                    tr(lang, "Custom", "Другое"),
+                    cfg.kb_options
+                ));
+                new_vals.push(cfg.kb_options.clone());
+                *kb_opt_values_c.borrow_mut() = new_vals;
+                let refs: Vec<&str> = new_labels.iter().map(|s| s.as_str()).collect();
+                opt_dd.set_model(Some(&StringList::new(&refs)));
+            }
+
+            let opt_idx = kb_opt_values_c
+                .borrow()
+                .iter()
+                .position(|val| val == &cfg.kb_options)
+                .unwrap_or(0);
+            opt_dd.set_selected(opt_idx as u32);
+            conflict_box.set_visible(cfg.kb_options == "grp:win_space_toggle");
+
+            sens_scale.set_value(cfg.sensitivity);
+            sens_val_lbl.set_text(&format!("{:.2}", cfg.sensitivity));
+            sw_flat.set_active(cfg.accel_profile == "flat");
+            scroll_scale.set_value(cfg.scroll_factor);
+            scroll_val_lbl.set_text(&format!("{:.1}", cfg.scroll_factor));
+            sw_natural.set_active(cfg.natural_scroll);
+            sw_tap.set_active(cfg.tap_to_click);
+            sw_dwt.set_active(cfg.disable_while_typing);
+
+            inputs_dirty_c.set(false);
+            syncing_c.set(false);
+        })
+    };
+
+    // Async initial load of live + saved inputs
+    {
+        let my_gen = generation.get().wrapping_add(1);
+        generation.set(my_gen);
+        let generation_c = generation.clone();
+        let loaded_c = loaded.clone();
+        let paths_bg = paths.clone();
+        let apply_to_ui_c = apply_to_ui.clone();
+        let ovr_save_w = ovr_save_btn.downgrade();
+        let ovr_reset_w = ovr_reset_btn.downgrade();
+
+        glib::MainContext::default().spawn_local(async move {
+            let res = gio::spawn_blocking(move || {
+                let live_inputs = query_live_inputs();
+                std::fs::read_to_string(paths_bg.input_lua_path())
+                    .or_else(|_| std::fs::read_to_string(paths_bg.inputs_local_path()))
+                    .map(|s| parse_inputs_lua_with_fallback(&s, live_inputs.clone()))
+                    .unwrap_or(live_inputs)
+            })
+            .await;
+
+            if generation_c.get() != my_gen {
+                return;
+            }
+            let Ok(saved_inputs) = res else {
+                return;
+            };
+            apply_to_ui_c(&saved_inputs);
+            loaded_c.set(true);
+            if let Some(btn) = ovr_save_w.upgrade() {
+                btn.set_sensitive(true);
+            }
+            if let Some(btn) = ovr_reset_w.upgrade() {
+                btn.set_sensitive(true);
+            }
+        });
+    }
 
     let apply_inputs = {
         let paths = paths.clone();
@@ -393,9 +539,10 @@ pub fn build_input_overrides_card(
         let sw_dwt = sw_dwt.clone();
         let kb_opt_values_save = kb_opt_values.clone();
         let inputs_dirty_save = inputs_dirty.clone();
+        let loaded_save = loaded.clone();
 
         Rc::new(move |only_dirty: bool| -> Result<(), String> {
-            if only_dirty && !inputs_dirty_save.get() {
+            if !loaded_save.get() || (only_dirty && !inputs_dirty_save.get()) {
                 return Ok(());
             }
             let layout = kb_entry.text().trim().to_string();
@@ -407,6 +554,7 @@ pub fn build_input_overrides_card(
             }
             let opt_idx = opt_dd.selected() as usize;
             let kb_options = kb_opt_values_save
+                .borrow()
                 .get(opt_idx)
                 .cloned()
                 .unwrap_or_else(|| "grp:alt_shift_toggle".to_string());
@@ -455,40 +603,65 @@ pub fn build_input_overrides_card(
     {
         let paths = paths.clone();
         let status_cb = status_cb.clone();
-        let kb_entry = kb_entry.clone();
-        let opt_dd = opt_dd.clone();
-        let kb_opt_values_reset = kb_opt_values.clone();
-        let sens_scale = sens_scale.clone();
-        let sw_flat = sw_flat.clone();
-        let scroll_scale = scroll_scale.clone();
-        let sw_natural = sw_natural.clone();
-        let sw_tap = sw_tap.clone();
-        let sw_dwt = sw_dwt.clone();
-        let inputs_dirty_reset = inputs_dirty.clone();
+        let apply_to_ui_c = apply_to_ui.clone();
+        let generation_c = generation.clone();
+        let ovr_save_w = ovr_save_btn.downgrade();
+        let ovr_reset_w = ovr_reset_btn.downgrade();
 
-        ovr_reset_btn.connect_clicked(move |_| match reset_input_overrides(&paths) {
-            Ok(()) => {
-                let def_in = query_live_inputs();
-                kb_entry.set_text(&def_in.kb_layout);
-                let opt_idx = kb_opt_values_reset
-                    .iter()
-                    .position(|val| val == &def_in.kb_options)
-                    .unwrap_or(0);
-                opt_dd.set_selected(opt_idx as u32);
-                sens_scale.set_value(def_in.sensitivity);
-                sw_flat.set_active(def_in.accel_profile == "flat");
-                scroll_scale.set_value(def_in.scroll_factor);
-                sw_natural.set_active(def_in.natural_scroll);
-                sw_tap.set_active(def_in.tap_to_click);
-                sw_dwt.set_active(def_in.disable_while_typing);
-                inputs_dirty_reset.set(false);
-                status_cb.ok(tr(
-                    lang,
-                    "Input overrides reset to base config",
-                    "Настройки ввода сброшены на базовый конфиг",
-                ));
+        ovr_reset_btn.connect_clicked(move |_| {
+            let my_gen = generation_c.get().wrapping_add(1);
+            generation_c.set(my_gen);
+            if let Some(btn) = ovr_save_w.upgrade() {
+                btn.set_sensitive(false);
             }
-            Err(e) => status_cb.error(&e),
+            if let Some(btn) = ovr_reset_w.upgrade() {
+                btn.set_sensitive(false);
+            }
+
+            let paths_bg = paths.clone();
+            let status_cb = status_cb.clone();
+            let apply_to_ui_c = apply_to_ui_c.clone();
+            let generation_c = generation_c.clone();
+            let ovr_save_w = ovr_save_w.clone();
+            let ovr_reset_w = ovr_reset_w.clone();
+
+            glib::MainContext::default().spawn_local(async move {
+                let res = gio::spawn_blocking(move || -> Result<InputOverrides, String> {
+                    reset_input_overrides(&paths_bg)?;
+                    Ok(query_live_inputs())
+                })
+                .await;
+
+                if generation_c.get() != my_gen {
+                    return;
+                }
+                if let Some(btn) = ovr_save_w.upgrade() {
+                    btn.set_sensitive(true);
+                }
+                if let Some(btn) = ovr_reset_w.upgrade() {
+                    btn.set_sensitive(true);
+                }
+
+                match res {
+                    Ok(Ok(def_in)) => {
+                        apply_to_ui_c(&def_in);
+                        status_cb.ok(tr(
+                            lang,
+                            "Input overrides reset to base config",
+                            "Настройки ввода сброшены на базовый конфиг",
+                        ));
+                    }
+                    Ok(Err(e)) => status_cb.error(&e),
+                    Err(e) => status_cb.error(&format!("Task error: {e:?}")),
+                }
+            });
+        });
+    }
+
+    {
+        let gen_destroy = generation.clone();
+        ovr_card.connect_destroy(move |_| {
+            gen_destroy.set(gen_destroy.get().wrapping_add(1));
         });
     }
 

@@ -7,6 +7,8 @@ use gtk4::{Box, Button, Label, Orientation, glib};
 use crate::i18n::{Lang, tr};
 use crate::ui::StatusCallback;
 
+type ThemeButtons = Rc<RefCell<Vec<(String, glib::WeakRef<Button>)>>>;
+
 pub fn build_theme_card(status_cb: &StatusCallback, lang: Lang) -> Box {
     let theme_card = Box::new(Orientation::Vertical, 8);
     theme_card.add_css_class("setup-card");
@@ -26,8 +28,8 @@ pub fn build_theme_card(status_cb: &StatusCallback, lang: Lang) -> Box {
 
     let theme_sub = Label::new(Some(tr(
         lang,
-        "Single Source of Truth: synchronized across GTK, Waybar, Kitty, and apps",
-        "Единый источник: синхронизирует GTK, Waybar, Kitty, портал и приложения",
+        "Single Source of Truth: synchronized across GTK, Inerium Bar, Kitty, and apps",
+        "Единый источник: синхронизирует GTK, Inerium Bar, Kitty, портал и приложения",
     )));
     theme_sub.add_css_class("card-muted");
     theme_sub.set_xalign(0.0);
@@ -36,6 +38,9 @@ pub fn build_theme_card(status_cb: &StatusCallback, lang: Lang) -> Box {
 
     let selected_theme = Rc::new(RefCell::new(String::new()));
     let selected_theme_name = Rc::new(RefCell::new(String::new()));
+    let theme_buttons: ThemeButtons = Rc::new(RefCell::new(Vec::new()));
+    let generation = Rc::new(Cell::new(0u64));
+    let listener_gen = Rc::new(Cell::new(0u64));
     let watch_child: Rc<RefCell<Option<std::process::Child>>> =
         Rc::new(RefCell::new(None));
     let watch_poll_id: Rc<RefCell<Option<glib::SourceId>>> = Rc::new(RefCell::new(None));
@@ -140,6 +145,8 @@ pub fn build_theme_card(status_cb: &StatusCallback, lang: Lang) -> Box {
 
     populate_setup_themes(
         &themes_flow,
+        &theme_buttons,
+        &generation,
         &selected_theme,
         &selected_theme_name,
         &is_applying,
@@ -149,6 +156,70 @@ pub fn build_theme_card(status_cb: &StatusCallback, lang: Lang) -> Box {
         lang,
     );
 
+    {
+        let btns_weak = Rc::downgrade(&theme_buttons);
+        let sel_id_weak = Rc::downgrade(&selected_theme);
+        let sel_name_weak = Rc::downgrade(&selected_theme_name);
+        let listener_gen_c = listener_gen.clone();
+        crate::theme::add_theme_listener(move || {
+            let (Some(_btns), Some(_sel_id), Some(_sel_name)) = (
+                btns_weak.upgrade(),
+                sel_id_weak.upgrade(),
+                sel_name_weak.upgrade(),
+            ) else {
+                return false;
+            };
+
+            let my_gen = listener_gen_c.get().wrapping_add(1);
+            listener_gen_c.set(my_gen);
+            let listener_gen_check = listener_gen_c.clone();
+            let btns_weak_bg = btns_weak.clone();
+            let sel_id_weak_bg = sel_id_weak.clone();
+            let sel_name_weak_bg = sel_name_weak.clone();
+
+            glib::MainContext::default().spawn_local(async move {
+                let res = gio::spawn_blocking(move || {
+                    let current_id = inerium_theme::get_current_theme_id();
+                    let available_themes = inerium_theme::load_available_themes();
+                    let current_name = available_themes
+                        .get(&current_id)
+                        .map(|cfg| cfg.theme.name.clone());
+                    (current_id, current_name)
+                })
+                .await;
+
+                if listener_gen_check.get() != my_gen {
+                    return;
+                }
+                let Ok((current_id, current_name)) = res else {
+                    return;
+                };
+                let (Some(btns), Some(sel_id), Some(sel_name)) = (
+                    btns_weak_bg.upgrade(),
+                    sel_id_weak_bg.upgrade(),
+                    sel_name_weak_bg.upgrade(),
+                ) else {
+                    return;
+                };
+
+                sel_id.replace(current_id.clone());
+                if let Some(name) = current_name {
+                    sel_name.replace(name);
+                }
+                for (bid, b_weak) in btns.borrow().iter() {
+                    if let Some(b) = b_weak.upgrade() {
+                        if bid == &current_id {
+                            b.add_css_class("active");
+                        } else {
+                            b.remove_css_class("active");
+                        }
+                    }
+                }
+            });
+            true
+        });
+    }
+
     let new_theme_btn = Button::builder()
         .label(tr(lang, "󰐕 New", "󰐕 Новая"))
         .tooltip_text(tr(lang, "Create a new custom theme", "Создать шаблон новой темы"))
@@ -156,6 +227,8 @@ pub fn build_theme_card(status_cb: &StatusCallback, lang: Lang) -> Box {
     new_theme_btn.add_css_class("flat-btn");
     {
         let flow_c = themes_flow.clone();
+        let theme_buttons_c = theme_buttons.clone();
+        let generation_c = generation.clone();
         let sel_id_c = selected_theme.clone();
         let sel_name_c = selected_theme_name.clone();
         let is_applying_c = is_applying.clone();
@@ -167,6 +240,8 @@ pub fn build_theme_card(status_cb: &StatusCallback, lang: Lang) -> Box {
             let btn_c = btn.clone();
             let status_local = status_c.clone();
             let flow_local = flow_c.clone();
+            let theme_buttons_local = theme_buttons_c.clone();
+            let generation_local = generation_c.clone();
             let sel_id_local = sel_id_c.clone();
             let sel_name_local = sel_name_c.clone();
             let is_applying_local = is_applying_c.clone();
@@ -206,6 +281,8 @@ pub fn build_theme_card(status_cb: &StatusCallback, lang: Lang) -> Box {
                     });
                     populate_setup_themes(
                         &flow_local,
+                        &theme_buttons_local,
+                        &generation_local,
                         &sel_id_local,
                         &sel_name_local,
                         &is_applying_local,
@@ -331,6 +408,8 @@ pub fn build_theme_card(status_cb: &StatusCallback, lang: Lang) -> Box {
 
     let refresh_themes_list: Rc<dyn Fn()> = {
         let flow_w = themes_flow.downgrade();
+        let theme_buttons_c = theme_buttons.clone();
+        let generation_c = generation.clone();
         let sel_id_c = selected_theme.clone();
         let sel_name_c = selected_theme_name.clone();
         let is_applying_c = is_applying.clone();
@@ -343,6 +422,8 @@ pub fn build_theme_card(status_cb: &StatusCallback, lang: Lang) -> Box {
             };
             populate_setup_themes(
                 &flow,
+                &theme_buttons_c,
+                &generation_c,
                 &sel_id_c,
                 &sel_name_c,
                 &is_applying_c,
@@ -380,7 +461,13 @@ pub fn build_theme_card(status_cb: &StatusCallback, lang: Lang) -> Box {
 
     let watch_child_cleanup = watch_child.clone();
     let watch_poll_cleanup = watch_poll_id.clone();
+    let gen_cleanup = generation.clone();
+    let listener_gen_cleanup = listener_gen.clone();
+    let btns_cleanup = theme_buttons.clone();
     theme_card.connect_destroy(move |_| {
+        gen_cleanup.set(gen_cleanup.get().wrapping_add(1));
+        listener_gen_cleanup.set(listener_gen_cleanup.get().wrapping_add(1));
+        btns_cleanup.borrow_mut().clear();
         if let Some(id) = watch_poll_cleanup.borrow_mut().take() {
             id.remove();
         }
@@ -396,6 +483,8 @@ pub fn build_theme_card(status_cb: &StatusCallback, lang: Lang) -> Box {
 #[allow(clippy::too_many_arguments)]
 fn populate_setup_themes(
     flow: &gtk4::FlowBox,
+    buttons: &ThemeButtons,
+    generation: &Rc<Cell<u64>>,
     selected_id: &Rc<RefCell<String>>,
     selected_name: &Rc<RefCell<String>>,
     is_applying: &Rc<Cell<bool>>,
@@ -404,164 +493,169 @@ fn populate_setup_themes(
     status_cb: &StatusCallback,
     lang: Lang,
 ) {
-    while let Some(child) = flow.first_child() {
-        flow.remove(&child);
-    }
+    let my_gen = generation.get().wrapping_add(1);
+    generation.set(my_gen);
 
-    let current_id = inerium_theme::get_current_theme_id();
-    let available_themes = inerium_theme::load_available_themes();
+    let flow_w = flow.downgrade();
+    let watch_btn_w = watch_toggle_btn.downgrade();
+    let buttons = buttons.clone();
+    let generation = generation.clone();
+    let selected_id = selected_id.clone();
+    let selected_name = selected_name.clone();
+    let is_applying = is_applying.clone();
+    let restart_watch = restart_watch.clone();
+    let status_cb = status_cb.clone();
 
-    let mut themes = Vec::new();
-    for (id, cfg) in available_themes {
-        let is_active = id == current_id;
-        let name = cfg.theme.name.clone();
-        let variant = cfg.theme.variant.clone();
-        if is_active {
-            selected_id.replace(id.clone());
-            selected_name.replace(name.clone());
-        }
-        themes.push((id, name, variant, is_active));
-    }
-
-    let buttons: Rc<RefCell<Vec<(String, Button)>>> = Rc::new(RefCell::new(Vec::new()));
-
-    for (id, name, variant, is_active) in themes {
-        let btn = Button::new();
-        btn.add_css_class("wall-card");
-        btn.set_size_request(116, -1);
-        if is_active {
-            btn.add_css_class("active");
-        }
-
-        let inner = Box::new(Orientation::Vertical, 4);
-        inner.set_margin_top(8);
-        inner.set_margin_bottom(8);
-        inner.set_margin_start(8);
-        inner.set_margin_end(8);
-
-        let top_row = Box::new(Orientation::Horizontal, 4);
-        let ico_str = if variant == "light" { "󰔏" } else { "󰔎" };
-        let ico = Label::new(Some(ico_str));
-        ico.add_css_class("card-title");
-        top_row.append(&ico);
-        inner.append(&top_row);
-
-        let title = Label::new(Some(&name));
-        title.add_css_class("card-title");
-        title.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-        inner.append(&title);
-
-        let badge = Label::new(Some(&format!("[{variant}]")));
-        badge.add_css_class("card-muted");
-        inner.append(&badge);
-
-        btn.set_child(Some(&inner));
-
-        let id_click = id.clone();
-        let name_click = name.clone();
-        let status_cb_click = status_cb.clone();
-        let btns_ref = buttons.clone();
-        let sel_id_c = selected_id.clone();
-        let sel_name_c = selected_name.clone();
-        let is_applying_c = is_applying.clone();
-        let watch_btn_c = watch_toggle_btn.clone();
-        let restart_watch_c = restart_watch.clone();
-
-        btn.connect_clicked(move |_| {
-            if is_applying_c.get() {
-                return;
+    glib::MainContext::default().spawn_local(async move {
+        let res = gio::spawn_blocking(move || {
+            let current_id = inerium_theme::get_current_theme_id();
+            let available_themes = inerium_theme::load_available_themes();
+            let mut themes = Vec::new();
+            for (id, cfg) in available_themes {
+                let is_active = id == current_id;
+                let name = cfg.theme.name.clone();
+                let variant = cfg.theme.variant.clone();
+                themes.push((id, name, variant, is_active));
             }
-            let prev_id = sel_id_c.borrow().clone();
-            let prev_name = sel_name_c.borrow().clone();
-            if prev_id == id_click {
-                return;
+            themes
+        })
+        .await;
+
+        if generation.get() != my_gen {
+            return;
+        }
+        let Ok(themes) = res else {
+            return;
+        };
+        let (Some(flow), Some(watch_toggle_btn)) = (flow_w.upgrade(), watch_btn_w.upgrade()) else {
+            return;
+        };
+
+        while let Some(child) = flow.first_child() {
+            flow.remove(&child);
+        }
+        buttons.borrow_mut().clear();
+
+        for (id, name, variant, is_active) in themes {
+            if is_active {
+                selected_id.replace(id.clone());
+                selected_name.replace(name.clone());
             }
-            is_applying_c.set(true);
-            for (bid, b) in btns_ref.borrow().iter() {
-                if bid == &id_click {
-                    b.add_css_class("active");
-                } else {
-                    b.remove_css_class("active");
+
+            let btn = Button::new();
+            btn.add_css_class("wall-card");
+            btn.set_size_request(116, -1);
+            if is_active {
+                btn.add_css_class("active");
+            }
+
+            let inner = Box::new(Orientation::Vertical, 4);
+            inner.set_margin_top(8);
+            inner.set_margin_bottom(8);
+            inner.set_margin_start(8);
+            inner.set_margin_end(8);
+
+            let top_row = Box::new(Orientation::Horizontal, 4);
+            let ico_str = if variant == "light" { "󰔏" } else { "󰔎" };
+            let ico = Label::new(Some(ico_str));
+            ico.add_css_class("card-title");
+            top_row.append(&ico);
+            inner.append(&top_row);
+
+            let title = Label::new(Some(&name));
+            title.add_css_class("card-title");
+            title.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+            inner.append(&title);
+
+            let badge = Label::new(Some(&format!("[{variant}]")));
+            badge.add_css_class("card-muted");
+            inner.append(&badge);
+
+            btn.set_child(Some(&inner));
+
+            let id_click = id.clone();
+            let name_click = name.clone();
+            let status_cb_click = status_cb.clone();
+            let btns_ref = buttons.clone();
+            let sel_id_c = selected_id.clone();
+            let sel_name_c = selected_name.clone();
+            let is_applying_c = is_applying.clone();
+            let watch_btn_w_click = watch_toggle_btn.downgrade();
+            let restart_watch_c = restart_watch.clone();
+
+            btn.connect_clicked(move |_| {
+                if is_applying_c.get() {
+                    return;
                 }
-            }
-            sel_id_c.replace(id_click.clone());
-            sel_name_c.replace(name_click.clone());
-
-            status_cb_click.warn(&match lang {
-                Lang::En => format!("Applying theme '{name_click}'..."),
-                Lang::Ru => format!("Применение темы '{name_click}'..."),
-            });
-            let status_local = status_cb_click.clone();
-            let name_local = name_click.clone();
-            let id_local = id_click.clone();
-            let btns_local = btns_ref.clone();
-            let sel_id_local = sel_id_c.clone();
-            let sel_name_local = sel_name_c.clone();
-            let is_applying_local = is_applying_c.clone();
-            let watch_btn_local = watch_btn_c.clone();
-            let restart_watch_local = restart_watch_c.clone();
-            glib::MainContext::default().spawn_local(async move {
-                let id_bg = id_local.clone();
-                let res = gio::spawn_blocking(move || inerium_theme::set_theme_by_id(&id_bg)).await;
-                is_applying_local.set(false);
-                if matches!(res, Ok(Ok(_))) {
-                    crate::theme::reload_theme();
-                    if watch_btn_local.is_active() {
-                        restart_watch_local(&id_local);
-                    }
-                    status_local.ok(&match lang {
-                        Lang::En => format!("Theme '{name_local}' applied"),
-                        Lang::Ru => format!("Тема '{name_local}' успешно применена"),
-                    });
-                } else {
-                    sel_id_local.replace(prev_id.clone());
-                    sel_name_local.replace(prev_name);
-                    for (bid, b) in btns_local.borrow().iter() {
-                        if bid == &prev_id {
+                let prev_id = sel_id_c.borrow().clone();
+                let prev_name = sel_name_c.borrow().clone();
+                if prev_id == id_click {
+                    return;
+                }
+                is_applying_c.set(true);
+                for (bid, b_weak) in btns_ref.borrow().iter() {
+                    if let Some(b) = b_weak.upgrade() {
+                        if bid == &id_click {
                             b.add_css_class("active");
                         } else {
                             b.remove_css_class("active");
                         }
                     }
-                    status_local.error(&match lang {
-                        Lang::En => format!("Failed to apply theme '{name_local}'"),
-                        Lang::Ru => format!("Не удалось применить тему '{name_local}'"),
-                    });
                 }
+                sel_id_c.replace(id_click.clone());
+                sel_name_c.replace(name_click.clone());
+
+                status_cb_click.warn(&match lang {
+                    Lang::En => format!("Applying theme '{name_click}'..."),
+                    Lang::Ru => format!("Применение темы '{name_click}'..."),
+                });
+                let status_local = status_cb_click.clone();
+                let name_local = name_click.clone();
+                let id_local = id_click.clone();
+                let btns_local = btns_ref.clone();
+                let sel_id_local = sel_id_c.clone();
+                let sel_name_local = sel_name_c.clone();
+                let is_applying_local = is_applying_c.clone();
+                let watch_btn_local = watch_btn_w_click.clone();
+                let restart_watch_local = restart_watch_c.clone();
+                glib::MainContext::default().spawn_local(async move {
+                    let id_bg = id_local.clone();
+                    let res =
+                        gio::spawn_blocking(move || inerium_theme::set_theme_by_id(&id_bg)).await;
+                    is_applying_local.set(false);
+                    if matches!(res, Ok(Ok(_))) {
+                        crate::theme::reload_theme();
+                        if let Some(wb) = watch_btn_local.upgrade()
+                            && wb.is_active()
+                        {
+                            restart_watch_local(&id_local);
+                        }
+                        status_local.ok(&match lang {
+                            Lang::En => format!("Theme '{name_local}' applied"),
+                            Lang::Ru => format!("Тема '{name_local}' успешно применена"),
+                        });
+                    } else {
+                        sel_id_local.replace(prev_id.clone());
+                        sel_name_local.replace(prev_name);
+                        for (bid, b_weak) in btns_local.borrow().iter() {
+                            if let Some(b) = b_weak.upgrade() {
+                                if bid == &prev_id {
+                                    b.add_css_class("active");
+                                } else {
+                                    b.remove_css_class("active");
+                                }
+                            }
+                        }
+                        status_local.error(&match lang {
+                            Lang::En => format!("Failed to apply theme '{name_local}'"),
+                            Lang::Ru => format!("Не удалось применить тему '{name_local}'"),
+                        });
+                    }
+                });
             });
-        });
 
-        buttons.borrow_mut().push((id, btn.clone()));
-        flow.append(&btn);
-    }
-
-    let btns_weak = Rc::downgrade(&buttons);
-    let sel_id_weak = Rc::downgrade(selected_id);
-    let sel_name_weak = Rc::downgrade(selected_name);
-    crate::theme::add_theme_listener(move || {
-        let (Some(btns), Some(sel_id), Some(sel_name)) = (
-            btns_weak.upgrade(),
-            sel_id_weak.upgrade(),
-            sel_name_weak.upgrade(),
-        ) else {
-            return false;
-        };
-
-        let current_id = inerium_theme::get_current_theme_id();
-        sel_id.replace(current_id.clone());
-
-        for (bid, b) in btns.borrow().iter() {
-            if bid == &current_id {
-                b.add_css_class("active");
-            } else {
-                b.remove_css_class("active");
-            }
+            buttons.borrow_mut().push((id, btn.downgrade()));
+            flow.append(&btn);
         }
-
-        let available_themes = inerium_theme::load_available_themes();
-        if let Some(cfg) = available_themes.get(&current_id) {
-            sel_name.replace(cfg.theme.name.clone());
-        }
-        true
     });
 }

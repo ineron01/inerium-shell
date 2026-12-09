@@ -336,6 +336,7 @@ pub fn build_displays_tab(
 
     let live_monitors: Rc<RefCell<Vec<HyprMonitor>>> = Rc::new(RefCell::new(Vec::new()));
     let row_widgets: Rc<RefCell<Vec<MonitorRowWidgets>>> = Rc::new(RefCell::new(Vec::new()));
+    let generation: Rc<Cell<u64>> = Rc::new(Cell::new(0));
 
     let read_current_configs = {
         let row_widgets = row_widgets.clone();
@@ -387,9 +388,12 @@ pub fn build_displays_tab(
     };
 
     let rebuild_preview = {
-        let preview_box = preview_box.clone();
+        let preview_box_w = preview_box.downgrade();
         let live_monitors = live_monitors.clone();
         move |configs: &[MonitorConfig]| {
+            let Some(preview_box) = preview_box_w.upgrade() else {
+                return;
+            };
             while let Some(child) = preview_box.first_child() {
                 preview_box.remove(&child);
             }
@@ -434,276 +438,372 @@ pub fn build_displays_tab(
     };
 
     let displays_dirty = Rc::new(Cell::new(false));
-    let win_populate = win.clone();
     let populate = {
-        let list_box = list_box.clone();
+        let list_box_w = list_box.downgrade();
+        let preview_box_w = preview_box.downgrade();
+        let win_w = win.downgrade();
+        let refresh_btn_w = refresh_btn.downgrade();
         let live_monitors = live_monitors.clone();
         let row_widgets = row_widgets.clone();
+        let generation = generation.clone();
         let paths = paths.clone();
         let status_cb = status_cb.clone();
         let rebuild_preview = rebuild_preview.clone();
         let read_current_configs = read_current_configs.clone();
         let displays_dirty = displays_dirty.clone();
-        let win = win_populate;
 
         Rc::new(move || {
-            while let Some(child) = list_box.first_child() {
-                list_box.remove(&child);
-            }
-            row_widgets.borrow_mut().clear();
+            let my_gen = generation.get().wrapping_add(1);
+            generation.set(my_gen);
 
-            let live = match query_hypr_monitors() {
-                Ok(m) => m,
-                Err(e) => {
-                    status_cb.warn(&e);
-                    Vec::new()
-                }
-            };
-            *live_monitors.borrow_mut() = live.clone();
-
-            let saved = std::fs::read_to_string(paths.monitors_lua_path())
-                .or_else(|_| std::fs::read_to_string(paths.monitors_local_path()))
-                .map(|s| parse_monitors_lua(&s))
-                .unwrap_or_default();
-            let configs = merge_monitors(&live, &saved);
-
-            if configs.is_empty() {
-                let empty = Label::new(Some(tr(
-                    lang,
-                    "Could not get display list from hyprctl monitors -j",
-                    "Не удалось получить список мониторов от hyprctl monitors -j",
-                )));
-                empty.add_css_class("card-muted");
-                empty.set_margin_top(18);
-                list_box.append(&empty);
-                rebuild_preview(&[]);
+            let (Some(list_box), Some(refresh_btn)) =
+                (list_box_w.upgrade(), refresh_btn_w.upgrade())
+            else {
                 return;
+            };
+
+            refresh_btn.set_sensitive(false);
+            if list_box.first_child().is_none() {
+                let loading = Label::new(Some(tr(
+                    lang,
+                    "Loading displays...",
+                    "Загрузка мониторов...",
+                )));
+                loading.add_css_class("card-muted");
+                loading.set_margin_top(18);
+                list_box.append(&loading);
             }
 
-            for cfg in &configs {
-                let live_m = live.iter().find(|m| m.name == cfg.output);
-                let card = Box::new(Orientation::Vertical, 8);
-                card.add_css_class("setup-subcard");
+            let list_box_w = list_box_w.clone();
+            let preview_box_w = preview_box_w.clone();
+            let win_w = win_w.clone();
+            let refresh_btn_w = refresh_btn_w.clone();
+            let live_monitors = live_monitors.clone();
+            let row_widgets = row_widgets.clone();
+            let generation = generation.clone();
+            let paths_bg = paths.clone();
+            let status_cb = status_cb.clone();
+            let rebuild_preview = rebuild_preview.clone();
+            let read_current_configs = read_current_configs.clone();
+            let displays_dirty = displays_dirty.clone();
 
-                // Card header
-                let hdr = Box::new(Orientation::Horizontal, 8);
-                let name_lbl = Label::new(Some(&cfg.output));
-                name_lbl.add_css_class("card-title");
-                name_lbl.set_xalign(0.0);
-                hdr.append(&name_lbl);
+            glib::MainContext::default().spawn_local(async move {
+                let res = gio::spawn_blocking(move || {
+                    let live_res = query_hypr_monitors();
+                    let saved = std::fs::read_to_string(paths_bg.monitors_lua_path())
+                        .or_else(|_| std::fs::read_to_string(paths_bg.monitors_local_path()))
+                        .map(|s| parse_monitors_lua(&s))
+                        .unwrap_or_default();
+                    let (live, err) = match live_res {
+                        Ok(m) => (m, None),
+                        Err(e) => (Vec::new(), Some(e)),
+                    };
+                    let configs = merge_monitors(&live, &saved);
+                    (live, configs, err)
+                })
+                .await;
 
-                if let Some(lm) = live_m {
-                    let desc = Label::new(Some(&format!(
-                        "{} ({}x{}@{:.0}Hz)",
-                        lm.description, lm.width, lm.height, lm.refresh_rate
+                if generation.get() != my_gen {
+                    return;
+                }
+
+                let (Some(list_box), Some(_preview_box), Some(win), Some(refresh_btn)) = (
+                    list_box_w.upgrade(),
+                    preview_box_w.upgrade(),
+                    win_w.upgrade(),
+                    refresh_btn_w.upgrade(),
+                ) else {
+                    return;
+                };
+                refresh_btn.set_sensitive(true);
+
+                let Ok((live, configs, err)) = res else {
+                    return;
+                };
+                if let Some(e) = err {
+                    status_cb.warn(&e);
+                }
+
+                while let Some(child) = list_box.first_child() {
+                    list_box.remove(&child);
+                }
+                row_widgets.borrow_mut().clear();
+                *live_monitors.borrow_mut() = live.clone();
+
+                if configs.is_empty() {
+                    let empty = Label::new(Some(tr(
+                        lang,
+                        "Could not get display list from hyprctl monitors -j",
+                        "Не удалось получить список мониторов от hyprctl monitors -j",
                     )));
-                    desc.add_css_class("card-muted");
-                    desc.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-                    desc.set_hexpand(true);
-                    desc.set_xalign(0.0);
-                    hdr.append(&desc);
-
-                    if lm.focused {
-                        let pill = Label::new(Some(tr(lang, "Active", "Активный")));
-                        pill.add_css_class("pill");
-                        pill.add_css_class("pill-ok");
-                        hdr.append(&pill);
-                    }
+                    empty.add_css_class("card-muted");
+                    empty.set_margin_top(18);
+                    list_box.append(&empty);
+                    rebuild_preview(&[]);
+                    return;
                 }
-                card.append(&hdr);
 
-                // Controls FlowBox (adapts cleanly to narrow tiling windows)
-                let controls = FlowBox::new();
-                controls.set_selection_mode(SelectionMode::None);
-                controls.set_min_children_per_line(1);
-                controls.set_max_children_per_line(3);
-                controls.set_row_spacing(8);
-                controls.set_column_spacing(10);
+                for cfg in &configs {
+                    let live_m = live.iter().find(|m| m.name == cfg.output);
+                    let card = Box::new(Orientation::Vertical, 8);
+                    card.add_css_class("setup-subcard");
 
-                // Split Mode into Resolution and Refresh Rate dropdowns
-                let mut raw_modes = vec!["preferred".to_string()];
-                if let Some(lm) = live_m {
-                    for m in &lm.available_modes {
-                        if !raw_modes.contains(m) {
-                            raw_modes.push(m.clone());
+                    // Card header
+                    let hdr = Box::new(Orientation::Horizontal, 8);
+                    let name_lbl = Label::new(Some(&cfg.output));
+                    name_lbl.add_css_class("card-title");
+                    name_lbl.set_xalign(0.0);
+                    hdr.append(&name_lbl);
+
+                    if let Some(lm) = live_m {
+                        let desc = Label::new(Some(&format!(
+                            "{} ({}x{}@{:.0}Hz)",
+                            lm.description, lm.width, lm.height, lm.refresh_rate
+                        )));
+                        desc.add_css_class("card-muted");
+                        desc.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+                        desc.set_hexpand(true);
+                        desc.set_xalign(0.0);
+                        hdr.append(&desc);
+
+                        if lm.focused {
+                            let pill = Label::new(Some(tr(lang, "Active", "Активный")));
+                            pill.add_css_class("pill");
+                            pill.add_css_class("pill-ok");
+                            hdr.append(&pill);
                         }
                     }
-                }
-                if !raw_modes.contains(&cfg.mode) {
-                    raw_modes.push(cfg.mode.clone());
-                }
+                    card.append(&hdr);
 
-                let mode_mappings = group_available_modes(&raw_modes);
-                let res_options: Vec<String> = mode_mappings.iter().map(|m| m.resolution.clone()).collect();
-                let res_labels: Vec<String> = res_options.iter().map(|r| {
-                    if r == "preferred" {
-                        tr(lang, "preferred (Auto)", "preferred (Авто)").to_string()
+                    // Controls FlowBox (adapts cleanly to narrow tiling windows)
+                    let controls = FlowBox::new();
+                    controls.set_selection_mode(SelectionMode::None);
+                    controls.set_min_children_per_line(1);
+                    controls.set_max_children_per_line(3);
+                    controls.set_row_spacing(8);
+                    controls.set_column_spacing(10);
+
+                    // Split Mode into Resolution and Refresh Rate dropdowns
+                    let mut raw_modes = vec!["preferred".to_string()];
+                    if let Some(lm) = live_m {
+                        for m in &lm.available_modes {
+                            if !raw_modes.contains(m) {
+                                raw_modes.push(m.clone());
+                            }
+                        }
+                    }
+                    if !raw_modes.contains(&cfg.mode) {
+                        raw_modes.push(cfg.mode.clone());
+                    }
+
+                    let mode_mappings = group_available_modes(&raw_modes);
+                    let res_options: Vec<String> =
+                        mode_mappings.iter().map(|m| m.resolution.clone()).collect();
+                    let res_labels: Vec<String> = res_options
+                        .iter()
+                        .map(|r| {
+                            if r == "preferred" {
+                                tr(lang, "preferred (Auto)", "preferred (Авто)").to_string()
+                            } else {
+                                r.clone()
+                            }
+                        })
+                        .collect();
+                    let res_refs: Vec<&str> = res_labels.iter().map(|s| s.as_str()).collect();
+
+                    let (curr_res, curr_hz) = if cfg.mode == "preferred" {
+                        ("preferred".to_string(), "Auto".to_string())
+                    } else if let Some((r, h)) = cfg.mode.split_once('@') {
+                        (r.to_string(), h.to_string())
                     } else {
-                        r.clone()
+                        (cfg.mode.clone(), "Auto".to_string())
+                    };
+
+                    let res_idx = res_options.iter().position(|r| r == &curr_res).unwrap_or(0);
+                    let res_dd =
+                        DropDown::new(Some(StringList::new(&res_refs)), gtk4::Expression::NONE);
+                    res_dd.add_css_class("setup-dropdown");
+                    res_dd.set_selected(res_idx as u32);
+                    res_dd.set_hexpand(true);
+
+                    let current_hz_options = Rc::new(RefCell::new(
+                        mode_mappings
+                            .get(res_idx)
+                            .map(|m| m.refresh_rates.clone())
+                            .unwrap_or_else(|| vec!["Auto".to_string()]),
+                    ));
+
+                    let make_hz_labels = move |hzs: &[String]| -> Vec<String> {
+                        hzs.iter()
+                            .map(|h| {
+                                if h == "Auto" {
+                                    tr(lang, "Auto Hz", "Авто Гц").to_string()
+                                } else {
+                                    let num =
+                                        h.trim_end_matches("Hz").split('.').next().unwrap_or(h);
+                                    format!("{num} Hz ({h})")
+                                }
+                            })
+                            .collect()
+                    };
+
+                    let initial_hzs = current_hz_options.borrow().clone();
+                    let hz_labels = make_hz_labels(&initial_hzs);
+                    let hz_refs: Vec<&str> = hz_labels.iter().map(|s| s.as_str()).collect();
+                    let hz_dd =
+                        DropDown::new(Some(StringList::new(&hz_refs)), gtk4::Expression::NONE);
+                    hz_dd.add_css_class("setup-dropdown");
+                    let hz_idx = initial_hzs.iter().position(|h| h == &curr_hz).unwrap_or(0);
+                    hz_dd.set_selected(hz_idx as u32);
+                    hz_dd.set_sensitive(curr_res != "preferred" && !managed_overlay);
+
+                    // Wire dynamic refresh rate filtering on resolution change
+                    {
+                        let mode_mappings = mode_mappings.clone();
+                        let hz_dd = hz_dd.clone();
+                        let current_hz_options = current_hz_options.clone();
+                        let rebuild_preview_c = rebuild_preview.clone();
+                        let read_c = read_current_configs.clone();
+                        let dirty_c = displays_dirty.clone();
+                        res_dd.connect_selected_notify(move |dd| {
+                            dirty_c.set(true);
+                            let sel_res_idx = dd.selected() as usize;
+                            let mapping = mode_mappings.get(sel_res_idx);
+                            let new_hzs = mapping
+                                .map(|m| m.refresh_rates.clone())
+                                .unwrap_or_else(|| vec!["Auto".to_string()]);
+                            *current_hz_options.borrow_mut() = new_hzs.clone();
+                            let labels = make_hz_labels(&new_hzs);
+                            let refs: Vec<&str> = labels.iter().map(|s| s.as_str()).collect();
+                            hz_dd.set_model(Some(&StringList::new(&refs)));
+                            hz_dd.set_selected(0);
+                            let is_pref =
+                                mapping.map(|m| m.resolution == "preferred").unwrap_or(false);
+                            hz_dd.set_sensitive(!is_pref && !managed_overlay);
+                            rebuild_preview_c(&read_c());
+                        });
                     }
-                }).collect();
-                let res_refs: Vec<&str> = res_labels.iter().map(|s| s.as_str()).collect();
 
-                let (curr_res, curr_hz) = if cfg.mode == "preferred" {
-                    ("preferred".to_string(), "Auto".to_string())
-                } else if let Some((r, h)) = cfg.mode.split_once('@') {
-                    (r.to_string(), h.to_string())
-                } else {
-                    (cfg.mode.clone(), "Auto".to_string())
-                };
+                    controls.insert(
+                        &labeled_field(tr(lang, "Resolution", "Разрешение"), &res_dd),
+                        -1,
+                    );
+                    controls.insert(
+                        &labeled_field(tr(lang, "Refresh rate", "Частота"), &hz_dd),
+                        -1,
+                    );
 
-                let res_idx = res_options.iter().position(|r| r == &curr_res).unwrap_or(0);
-                let res_dd = DropDown::new(Some(StringList::new(&res_refs)), gtk4::Expression::NONE);
-                res_dd.add_css_class("setup-dropdown");
-                res_dd.set_selected(res_idx as u32);
-                res_dd.set_hexpand(true);
+                    // Scale dropdown
+                    let mut scale_options = vec![1.0, 1.25, 1.5, 1.75, 2.0];
+                    if !scale_options
+                        .iter()
+                        .any(|&s| (s - cfg.scale).abs() < 0.01)
+                    {
+                        scale_options.push(cfg.scale);
+                        scale_options.sort_by(|a, b| a.total_cmp(b));
+                    }
+                    let scale_labels: Vec<String> =
+                        scale_options.iter().map(|&s| format_scale(s)).collect();
+                    let scale_refs: Vec<&str> = scale_labels.iter().map(|s| s.as_str()).collect();
+                    let scale_dd =
+                        DropDown::new(Some(StringList::new(&scale_refs)), gtk4::Expression::NONE);
+                    scale_dd.add_css_class("setup-dropdown");
+                    let scale_idx = scale_options
+                        .iter()
+                        .position(|&s| (s - cfg.scale).abs() < 0.01)
+                        .unwrap_or(0);
+                    scale_dd.set_selected(scale_idx as u32);
+                    controls.insert(&labeled_field(tr(lang, "Scale", "Масштаб"), &scale_dd), -1);
 
-                let current_hz_options = Rc::new(RefCell::new(
-                    mode_mappings.get(res_idx).map(|m| m.refresh_rates.clone()).unwrap_or_else(|| vec!["Auto".to_string()])
-                ));
+                    // Position entry
+                    let pos_entry = Entry::new();
+                    pos_entry.add_css_class("setup-entry");
+                    pos_entry.set_width_chars(10);
+                    pos_entry.set_text(&cfg.position);
+                    controls.insert(
+                        &labeled_field(tr(lang, "Position (XxY)", "Позиция (XxY)"), &pos_entry),
+                        -1,
+                    );
 
-                let make_hz_labels = move |hzs: &[String]| -> Vec<String> {
-                    hzs.iter().map(|h| {
-                        if h == "Auto" {
-                            tr(lang, "Auto Hz", "Авто Гц").to_string()
-                        } else {
-                            let num = h.trim_end_matches("Hz").split('.').next().unwrap_or(h);
-                            format!("{num} Hz ({h})")
-                        }
-                    }).collect()
-                };
+                    // VRR switch
+                    let vrr_switch = Switch::new();
+                    vrr_switch.add_css_class("setup-switch");
+                    vrr_switch.set_active(cfg.vrr);
+                    vrr_switch.set_valign(Align::Center);
+                    controls.insert(&labeled_field("VRR", &vrr_switch), -1);
 
-                let initial_hzs = current_hz_options.borrow().clone();
-                let hz_labels = make_hz_labels(&initial_hzs);
-                let hz_refs: Vec<&str> = hz_labels.iter().map(|s| s.as_str()).collect();
-                let hz_dd = DropDown::new(Some(StringList::new(&hz_refs)), gtk4::Expression::NONE);
-                hz_dd.add_css_class("setup-dropdown");
-                let hz_idx = initial_hzs.iter().position(|h| h == &curr_hz).unwrap_or(0);
-                hz_dd.set_selected(hz_idx as u32);
-                hz_dd.set_sensitive(curr_res != "preferred" && !managed_overlay);
+                    if managed_overlay {
+                        res_dd.set_sensitive(false);
+                        hz_dd.set_sensitive(false);
+                        scale_dd.set_sensitive(false);
+                        pos_entry.set_sensitive(false);
+                        vrr_switch.set_sensitive(false);
+                    }
 
-                // Wire dynamic refresh rate filtering on resolution change
-                {
-                    let mode_mappings = mode_mappings.clone();
-                    let hz_dd = hz_dd.clone();
-                    let current_hz_options = current_hz_options.clone();
+                    card.append(&controls);
+                    list_box.append(&card);
+
+                    // Keep preview live when editing
                     let rebuild_preview_c = rebuild_preview.clone();
                     let read_c = read_current_configs.clone();
                     let dirty_c = displays_dirty.clone();
-                    res_dd.connect_selected_notify(move |dd| {
+                    hz_dd.connect_selected_notify(move |_| {
                         dirty_c.set(true);
-                        let sel_res_idx = dd.selected() as usize;
-                        let mapping = mode_mappings.get(sel_res_idx);
-                        let new_hzs = mapping.map(|m| m.refresh_rates.clone()).unwrap_or_else(|| vec!["Auto".to_string()]);
-                        *current_hz_options.borrow_mut() = new_hzs.clone();
-                        let labels = make_hz_labels(&new_hzs);
-                        let refs: Vec<&str> = labels.iter().map(|s| s.as_str()).collect();
-                        hz_dd.set_model(Some(&StringList::new(&refs)));
-                        hz_dd.set_selected(0);
-                        let is_pref = mapping.map(|m| m.resolution == "preferred").unwrap_or(false);
-                        hz_dd.set_sensitive(!is_pref && !managed_overlay);
                         rebuild_preview_c(&read_c());
+                    });
+
+                    let rebuild_preview_c = rebuild_preview.clone();
+                    let read_c = read_current_configs.clone();
+                    let win_w_c = win.downgrade();
+                    let dirty_c = displays_dirty.clone();
+                    scale_dd.connect_selected_notify(move |_| {
+                        dirty_c.set(true);
+                        rebuild_preview_c(&read_c());
+                        if let Some(w) = win_w_c.upgrade() {
+                            clamp_window_to_screen(&w);
+                        }
+                    });
+
+                    let rebuild_preview_c = rebuild_preview.clone();
+                    let read_c = read_current_configs.clone();
+                    let dirty_c = displays_dirty.clone();
+                    pos_entry.connect_changed(move |_| {
+                        dirty_c.set(true);
+                        rebuild_preview_c(&read_c());
+                    });
+
+                    let dirty_c = displays_dirty.clone();
+                    vrr_switch.connect_state_set(move |_, _| {
+                        dirty_c.set(true);
+                        glib::Propagation::Proceed
+                    });
+
+                    row_widgets.borrow_mut().push(MonitorRowWidgets {
+                        output: cfg.output.clone(),
+                        modes: mode_mappings,
+                        res_dd,
+                        hz_dd,
+                        current_hz_options,
+                        scale_options,
+                        scale_dd,
+                        pos_entry,
+                        vrr_switch,
                     });
                 }
 
-                controls.insert(&labeled_field(tr(lang, "Resolution", "Разрешение"), &res_dd), -1);
-                controls.insert(&labeled_field(tr(lang, "Refresh rate", "Частота"), &hz_dd), -1);
-
-                // Scale dropdown
-                let mut scale_options = vec![1.0, 1.25, 1.5, 1.75, 2.0];
-                if !scale_options
-                    .iter()
-                    .any(|&s| (s - cfg.scale).abs() < 0.01)
-                {
-                    scale_options.push(cfg.scale);
-                    scale_options.sort_by(|a, b| a.total_cmp(b));
-                }
-                let scale_labels: Vec<String> =
-                    scale_options.iter().map(|&s| format_scale(s)).collect();
-                let scale_refs: Vec<&str> = scale_labels.iter().map(|s| s.as_str()).collect();
-                let scale_dd = DropDown::new(Some(StringList::new(&scale_refs)), gtk4::Expression::NONE);
-                scale_dd.add_css_class("setup-dropdown");
-                let scale_idx = scale_options
-                    .iter()
-                    .position(|&s| (s - cfg.scale).abs() < 0.01)
-                    .unwrap_or(0);
-                scale_dd.set_selected(scale_idx as u32);
-                controls.insert(&labeled_field(tr(lang, "Scale", "Масштаб"), &scale_dd), -1);
-
-                // Position entry
-                let pos_entry = Entry::new();
-                pos_entry.add_css_class("setup-entry");
-                pos_entry.set_width_chars(10);
-                pos_entry.set_text(&cfg.position);
-                controls.insert(&labeled_field(tr(lang, "Position (XxY)", "Позиция (XxY)"), &pos_entry), -1);
-
-                // VRR switch
-                let vrr_switch = Switch::new();
-                vrr_switch.add_css_class("setup-switch");
-                vrr_switch.set_active(cfg.vrr);
-                vrr_switch.set_valign(Align::Center);
-                controls.insert(&labeled_field("VRR", &vrr_switch), -1);
-
-                if managed_overlay {
-                    res_dd.set_sensitive(false);
-                    hz_dd.set_sensitive(false);
-                    scale_dd.set_sensitive(false);
-                    pos_entry.set_sensitive(false);
-                    vrr_switch.set_sensitive(false);
-                }
-
-                card.append(&controls);
-                list_box.append(&card);
-
-                // Keep preview live when editing
-                let rebuild_preview_c = rebuild_preview.clone();
-                let read_c = read_current_configs.clone();
-                let dirty_c = displays_dirty.clone();
-                hz_dd.connect_selected_notify(move |_| {
-                    dirty_c.set(true);
-                    rebuild_preview_c(&read_c());
-                });
-
-                let rebuild_preview_c = rebuild_preview.clone();
-                let read_c = read_current_configs.clone();
-                let win_c = win.clone();
-                let dirty_c = displays_dirty.clone();
-                scale_dd.connect_selected_notify(move |_| {
-                    dirty_c.set(true);
-                    rebuild_preview_c(&read_c());
-                    clamp_window_to_screen(&win_c);
-                });
-
-                let rebuild_preview_c = rebuild_preview.clone();
-                let read_c = read_current_configs.clone();
-                let dirty_c = displays_dirty.clone();
-                pos_entry.connect_changed(move |_| {
-                    dirty_c.set(true);
-                    rebuild_preview_c(&read_c());
-                });
-
-                let dirty_c = displays_dirty.clone();
-                vrr_switch.connect_state_set(move |_, _| {
-                    dirty_c.set(true);
-                    glib::Propagation::Proceed
-                });
-
-                row_widgets.borrow_mut().push(MonitorRowWidgets {
-                    output: cfg.output.clone(),
-                    modes: mode_mappings,
-                    res_dd,
-                    hz_dd,
-                    current_hz_options,
-                    scale_options,
-                    scale_dd,
-                    pos_entry,
-                    vrr_switch,
-                });
-            }
-
-            rebuild_preview(&configs);
+                rebuild_preview(&configs);
+            });
         })
     };
+
+    {
+        let gen_destroy = generation.clone();
+        let row_widgets_destroy = row_widgets.clone();
+        root.connect_destroy(move |_| {
+            gen_destroy.set(gen_destroy.get().wrapping_add(1));
+            row_widgets_destroy.borrow_mut().clear();
+        });
+    }
 
     populate();
 
