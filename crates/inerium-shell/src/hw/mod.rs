@@ -288,10 +288,12 @@ pub fn is_hotspot_active() -> bool {
 pub fn connect_enterprise_wifi(
     ssid: &str,
     identity: &str,
+    anonymous_identity: Option<&str>,
     password: &str,
+    eap: EapMethod,
     no_ca_cert: bool,
 ) -> Result<(), String> {
-    network::connect_enterprise_wifi(ssid, identity, password, no_ca_cert)
+    network::connect_enterprise_wifi(ssid, identity, anonymous_identity, password, eap, no_ca_cert)
 }
 
 pub fn has_bluetooth() -> bool {
@@ -300,7 +302,8 @@ pub fn has_bluetooth() -> bool {
 
 pub use network::{
     get_network_connectivity, get_wifi_connection_status, open_captive_portal,
-    refresh_network_connectivity, split_nmcli_escaped, ActiveWifiDetails, NetworkConnectivity,
+    refresh_network_connectivity, split_nmcli_escaped, ActiveWifiDetails, EapMethod,
+    NetworkConnectivity,
 };
 
 pub fn is_bluetooth_rfkill_unblocked() -> bool {

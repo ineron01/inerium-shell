@@ -36,9 +36,30 @@ pub struct PasswdFileGuard {
 }
 
 impl PasswdFileGuard {
+    #[allow(dead_code)]
     pub fn create(key: &str, secret: &str) -> Result<Self, String> {
-        if secret.contains('\n') || secret.contains('\r') {
-            return Err("Password must not contain newline characters".to_string());
+        Self::create_entries(&[(key, secret)])
+    }
+
+    pub fn create_entries(entries: &[(&str, &str)]) -> Result<Self, String> {
+        if entries.is_empty() {
+            return Err("Credential entries must not be empty".to_string());
+        }
+        let mut content = String::new();
+        for &(key, secret) in entries {
+            if key.is_empty() {
+                return Err("Credential key must not be empty".to_string());
+            }
+            if key.contains('\n') || key.contains('\r') {
+                return Err("Credential key must not contain newline characters".to_string());
+            }
+            if secret.contains('\n') || secret.contains('\r') {
+                return Err("Password must not contain newline characters".to_string());
+            }
+            content.push_str(key);
+            content.push(':');
+            content.push_str(secret);
+            content.push('\n');
         }
         let base_dir = std::env::var_os("XDG_RUNTIME_DIR")
             .map(PathBuf::from)
@@ -55,7 +76,6 @@ impl PasswdFileGuard {
             .open(&path)
             .map_err(|e| format!("Failed to create temporary credential file: {e}"))?;
 
-        let content = format!("{key}:{secret}\n");
         if let Err(e) = file.write_all(content.as_bytes()) {
             let _ = fs::remove_file(&path);
             return Err(format!("Failed to write temporary credential file: {e}"));
@@ -719,22 +739,149 @@ fn extract_uuid_from_nmcli_add(stdout: &str) -> Option<String> {
     None
 }
 
+pub fn clean_nmcli_error(raw: &str) -> String {
+    let mut cleaned_lines = Vec::new();
+    for line in raw.lines() {
+        let without_hint = match line.split_once("Hint:") {
+            Some((before, _)) if before.is_empty() || before.ends_with(char::is_whitespace) => {
+                before
+            }
+            _ => line,
+        };
+        let normalized = without_hint.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !normalized.is_empty() {
+            cleaned_lines.push(normalized);
+        }
+    }
+    cleaned_lines.join("\n")
+}
+
 fn nmcli_error_message(out: &Output) -> String {
-    let err_msg = String::from_utf8_lossy(&out.stderr).trim().to_string();
+    let err_msg = clean_nmcli_error(&String::from_utf8_lossy(&out.stderr));
     if err_msg.is_empty() {
-        String::from_utf8_lossy(&out.stdout).trim().to_string()
+        clean_nmcli_error(&String::from_utf8_lossy(&out.stdout))
     } else {
         err_msg
     }
 }
 
-fn activate_connection_with_secret(
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum EapMethod {
+    #[default]
+    PeapMschapv2,
+    #[allow(dead_code)]
+    TtlsPap,
+    #[allow(dead_code)]
+    TtlsMschapv2,
+}
+
+impl EapMethod {
+    pub fn eap_str(&self) -> &'static str {
+        match self {
+            Self::PeapMschapv2 => "peap",
+            Self::TtlsPap | Self::TtlsMschapv2 => "ttls",
+        }
+    }
+
+    pub fn phase2_auth_str(&self) -> &'static str {
+        match self {
+            Self::PeapMschapv2 | Self::TtlsMschapv2 => "mschapv2",
+            Self::TtlsPap => "pap",
+        }
+    }
+}
+
+fn push_enterprise_common_args(
+    args: &mut Vec<String>,
+    identity: &str,
+    anonymous_identity: Option<&str>,
+    eap: EapMethod,
+    no_ca_cert: bool,
+    clear_empty_anon: bool,
+) {
+    args.extend([
+        "wifi-sec.key-mgmt".to_string(),
+        "wpa-eap".to_string(),
+        "802-1x.eap".to_string(),
+        eap.eap_str().to_string(),
+        "802-1x.phase2-auth".to_string(),
+        eap.phase2_auth_str().to_string(),
+        "802-1x.identity".to_string(),
+        identity.to_string(),
+        "802-1x.password-flags".to_string(),
+        "0".to_string(),
+    ]);
+    let trimmed_anon = anonymous_identity.map(str::trim).filter(|s| !s.is_empty());
+    if let Some(anon) = trimmed_anon {
+        args.push("802-1x.anonymous-identity".to_string());
+        args.push(anon.to_string());
+    } else if clear_empty_anon {
+        args.push("802-1x.anonymous-identity".to_string());
+        args.push(String::new());
+    }
+    if no_ca_cert {
+        args.push("802-1x.ca-cert".to_string());
+        args.push(String::new());
+        args.push("802-1x.system-ca-certs".to_string());
+        args.push("no".to_string());
+    } else {
+        args.push("802-1x.system-ca-certs".to_string());
+        args.push("yes".to_string());
+    }
+}
+
+pub fn build_enterprise_modify_args(
     uuid: &str,
-    passwd_key: Option<(&str, &str)>,
+    identity: &str,
+    anonymous_identity: Option<&str>,
+    eap: EapMethod,
+    no_ca_cert: bool,
+) -> Vec<String> {
+    let mut args = vec![
+        "connection".to_string(),
+        "modify".to_string(),
+        "uuid".to_string(),
+        uuid.to_string(),
+        "wifi-sec.psk".to_string(),
+        String::new(),
+        "802-1x.password".to_string(),
+        String::new(),
+    ];
+    push_enterprise_common_args(&mut args, identity, anonymous_identity, eap, no_ca_cert, true);
+    args
+}
+
+pub fn build_enterprise_add_args(
+    ssid: &str,
+    identity: &str,
+    anonymous_identity: Option<&str>,
+    eap: EapMethod,
+    no_ca_cert: bool,
+) -> Vec<String> {
+    let mut args = vec![
+        "connection".to_string(),
+        "add".to_string(),
+        "type".to_string(),
+        "wifi".to_string(),
+        "con-name".to_string(),
+        ssid.to_string(),
+        "ifname".to_string(),
+        "*".to_string(),
+        "ssid".to_string(),
+        ssid.to_string(),
+    ];
+    push_enterprise_common_args(&mut args, identity, anonymous_identity, eap, no_ca_cert, false);
+    args
+}
+
+fn activate_connection_with_secrets(
+    uuid: &str,
+    secrets: &[(&str, &str)],
 ) -> Result<(), String> {
-    let _guard = match passwd_key {
-        Some((key, secret)) => Some(PasswdFileGuard::create(key, secret)?),
-        None => None,
+    let _guard = if secrets.is_empty() {
+        None
+    } else {
+        Some(PasswdFileGuard::create_entries(secrets)?)
     };
     let mut args = vec!["--wait", "15", "connection", "up", "uuid", uuid];
     if let Some(ref g) = _guard {
@@ -751,75 +898,26 @@ fn activate_connection_with_secret(
 pub fn connect_enterprise_wifi(
     ssid: &str,
     identity: &str,
+    anonymous_identity: Option<&str>,
     password: &str,
+    eap: EapMethod,
     no_ca_cert: bool,
 ) -> Result<(), String> {
     let existing_uuid = find_wifi_connection_uuid_by_ssid(ssid);
     let existed = existing_uuid.is_some();
 
     let uuid = if let Some(uuid) = existing_uuid {
-        let mut mod_args = vec![
-            "connection",
-            "modify",
-            "uuid",
-            &uuid,
-            "wifi-sec.key-mgmt",
-            "wpa-eap",
-            "wifi-sec.psk",
-            "",
-            "802-1x.eap",
-            "peap",
-            "802-1x.phase2-auth",
-            "mschapv2",
-            "802-1x.identity",
-            identity,
-            "802-1x.password-flags",
-            "0",
-        ];
-        if no_ca_cert {
-            mod_args.push("802-1x.ca-cert");
-            mod_args.push("");
-            mod_args.push("802-1x.system-ca-certs");
-            mod_args.push("no");
-        } else {
-            mod_args.push("802-1x.system-ca-certs");
-            mod_args.push("yes");
-        }
-        let out = run_nmcli(5, &mod_args).map_err(|e| e.to_string())?;
+        let mod_args = build_enterprise_modify_args(&uuid, identity, anonymous_identity, eap, no_ca_cert);
+        let mod_refs: Vec<&str> = mod_args.iter().map(String::as_str).collect();
+        let out = run_nmcli(5, &mod_refs).map_err(|e| e.to_string())?;
         if !out.status.success() {
             return Err(nmcli_error_message(&out));
         }
         uuid
     } else {
-        let mut add_args = vec![
-            "connection",
-            "add",
-            "type",
-            "wifi",
-            "con-name",
-            ssid,
-            "ifname",
-            "*",
-            "ssid",
-            ssid,
-            "wifi-sec.key-mgmt",
-            "wpa-eap",
-            "802-1x.eap",
-            "peap",
-            "802-1x.phase2-auth",
-            "mschapv2",
-            "802-1x.identity",
-            identity,
-            "802-1x.password-flags",
-            "0",
-        ];
-        if no_ca_cert {
-            add_args.push("802-1x.ca-cert");
-            add_args.push("");
-            add_args.push("802-1x.system-ca-certs");
-            add_args.push("no");
-        }
-        let out = run_nmcli(5, &add_args).map_err(|e| e.to_string())?;
+        let add_args = build_enterprise_add_args(ssid, identity, anonymous_identity, eap, no_ca_cert);
+        let add_refs: Vec<&str> = add_args.iter().map(String::as_str).collect();
+        let out = run_nmcli(5, &add_refs).map_err(|e| e.to_string())?;
         if !out.status.success() {
             return Err(nmcli_error_message(&out));
         }
@@ -829,7 +927,10 @@ pub fn connect_enterprise_wifi(
             .ok_or_else(|| "Failed to resolve UUID for created 802.1X profile".to_string())?
     };
 
-    let res = activate_connection_with_secret(&uuid, Some(("802-1x.password", password)));
+    let res = activate_connection_with_secrets(
+        &uuid,
+        &[("802-1x.identity", identity), ("802-1x.password", password)],
+    );
     if res.is_err() && !existed {
         let _ = delete_connection(&uuid);
     }
@@ -878,7 +979,7 @@ pub fn connect_psk_wifi(ssid: &str, password: &str, security: &str) -> Result<()
             .ok_or_else(|| "Failed to resolve UUID for created Wi-Fi profile".to_string())?
     };
 
-    let res = activate_connection_with_secret(&uuid, Some(("802-11-wireless-security.psk", password)));
+    let res = activate_connection_with_secrets(&uuid, &[("802-11-wireless-security.psk", password)]);
     if res.is_err() && !existed {
         let _ = delete_connection(&uuid);
     }
@@ -914,7 +1015,7 @@ pub fn connect_open_wifi(ssid: &str) -> Result<(), String> {
             .ok_or_else(|| "Failed to resolve UUID for created Wi-Fi profile".to_string())?
     };
 
-    let res = activate_connection_with_secret(&uuid, None);
+    let res = activate_connection_with_secrets(&uuid, &[]);
     if res.is_err() && !existed {
         let _ = delete_connection(&uuid);
     }
@@ -1044,5 +1145,209 @@ mod tests {
             (false, Some("Home WiFi".to_string()))
         );
         assert_eq!(parse_wifi_connection_meta("\n\n"), (false, None));
+    }
+
+    fn pair_exists(args: &[String], key: &str, val: &str) -> bool {
+        args.windows(2).any(|w| w[0] == key && w[1] == val)
+    }
+
+    fn key_exists(args: &[String], key: &str) -> bool {
+        args.iter().any(|a| a == key)
+    }
+
+    #[test]
+    fn test_passwd_file_guard_create_entries_multiline_and_validation() {
+        let path_copy;
+        {
+            let guard = PasswdFileGuard::create_entries(&[
+                ("802-1x.identity", "alice@corp.local"),
+                ("802-1x.password", "s3cr3t:Pass!"),
+            ])
+            .expect("multi-entry passwd file should be created");
+            path_copy = PathBuf::from(guard.path_str());
+            assert!(path_copy.exists());
+            let content = fs::read_to_string(&path_copy).unwrap();
+            assert_eq!(
+                content,
+                "802-1x.identity:alice@corp.local\n802-1x.password:s3cr3t:Pass!\n"
+            );
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = fs::metadata(&path_copy).unwrap().permissions().mode() & 0o777;
+                assert_eq!(mode, 0o600);
+            }
+        }
+        assert!(!path_copy.exists());
+
+        assert!(PasswdFileGuard::create_entries(&[]).is_err());
+        assert!(PasswdFileGuard::create_entries(&[("", "secret")]).is_err());
+        assert!(PasswdFileGuard::create_entries(&[("bad\nkey", "secret")]).is_err());
+        assert!(PasswdFileGuard::create_entries(&[("bad\rkey", "secret")]).is_err());
+        assert!(
+            PasswdFileGuard::create_entries(&[
+                ("802-1x.identity", "alice"),
+                ("802-1x.password", "bad\npass"),
+            ])
+            .is_err()
+        );
+        assert!(
+            PasswdFileGuard::create_entries(&[
+                ("802-1x.identity", "alice\r"),
+                ("802-1x.password", "pass"),
+            ])
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn test_eap_method_strings() {
+        assert_eq!(EapMethod::default(), EapMethod::PeapMschapv2);
+        assert_eq!(EapMethod::PeapMschapv2.eap_str(), "peap");
+        assert_eq!(EapMethod::PeapMschapv2.phase2_auth_str(), "mschapv2");
+        assert_eq!(EapMethod::TtlsPap.eap_str(), "ttls");
+        assert_eq!(EapMethod::TtlsPap.phase2_auth_str(), "pap");
+        assert_eq!(EapMethod::TtlsMschapv2.eap_str(), "ttls");
+        assert_eq!(EapMethod::TtlsMschapv2.phase2_auth_str(), "mschapv2");
+    }
+
+    #[test]
+    fn test_build_enterprise_modify_args() {
+        let methods = [
+            (EapMethod::PeapMschapv2, "peap", "mschapv2"),
+            (EapMethod::TtlsPap, "ttls", "pap"),
+            (EapMethod::TtlsMschapv2, "ttls", "mschapv2"),
+        ];
+
+        for (method, eap, phase2) in methods {
+            let args_with_anon = build_enterprise_modify_args(
+                "uuid-1234",
+                "alice@corp.local",
+                Some("  anon@corp.local  "),
+                method,
+                false,
+            );
+            assert_eq!(
+                &args_with_anon[..4],
+                &["connection", "modify", "uuid", "uuid-1234"]
+            );
+            assert!(pair_exists(&args_with_anon, "wifi-sec.key-mgmt", "wpa-eap"));
+            assert!(pair_exists(&args_with_anon, "wifi-sec.psk", ""));
+            assert!(pair_exists(&args_with_anon, "802-1x.password", ""));
+            assert!(pair_exists(&args_with_anon, "802-1x.eap", eap));
+            assert!(pair_exists(&args_with_anon, "802-1x.phase2-auth", phase2));
+            assert!(pair_exists(
+                &args_with_anon,
+                "802-1x.identity",
+                "alice@corp.local"
+            ));
+            assert!(pair_exists(&args_with_anon, "802-1x.password-flags", "0"));
+            assert!(pair_exists(
+                &args_with_anon,
+                "802-1x.anonymous-identity",
+                "anon@corp.local"
+            ));
+            assert!(pair_exists(
+                &args_with_anon,
+                "802-1x.system-ca-certs",
+                "yes"
+            ));
+            assert!(!key_exists(&args_with_anon, "802-1x.ca-cert"));
+
+            let args_no_ca =
+                build_enterprise_modify_args("uuid-1234", "alice", Some("   "), method, true);
+            assert!(pair_exists(&args_no_ca, "802-1x.anonymous-identity", ""));
+            assert!(pair_exists(&args_no_ca, "802-1x.ca-cert", ""));
+            assert!(pair_exists(&args_no_ca, "802-1x.system-ca-certs", "no"));
+        }
+    }
+
+    #[test]
+    fn test_build_enterprise_add_args() {
+        let methods = [
+            (EapMethod::PeapMschapv2, "peap", "mschapv2"),
+            (EapMethod::TtlsPap, "ttls", "pap"),
+            (EapMethod::TtlsMschapv2, "ttls", "mschapv2"),
+        ];
+
+        for (method, eap, phase2) in methods {
+            let args_no_anon =
+                build_enterprise_add_args("CorpWiFi", "alice@corp.local", None, method, false);
+            assert_eq!(
+                &args_no_anon[..10],
+                &[
+                    "connection",
+                    "add",
+                    "type",
+                    "wifi",
+                    "con-name",
+                    "CorpWiFi",
+                    "ifname",
+                    "*",
+                    "ssid",
+                    "CorpWiFi",
+                ]
+            );
+            assert!(pair_exists(&args_no_anon, "wifi-sec.key-mgmt", "wpa-eap"));
+            assert!(pair_exists(&args_no_anon, "802-1x.eap", eap));
+            assert!(pair_exists(&args_no_anon, "802-1x.phase2-auth", phase2));
+            assert!(pair_exists(
+                &args_no_anon,
+                "802-1x.identity",
+                "alice@corp.local"
+            ));
+            assert!(pair_exists(&args_no_anon, "802-1x.password-flags", "0"));
+            assert!(!key_exists(&args_no_anon, "802-1x.anonymous-identity"));
+            assert!(pair_exists(&args_no_anon, "802-1x.system-ca-certs", "yes"));
+            assert!(!key_exists(&args_no_anon, "802-1x.ca-cert"));
+
+            let args_with_anon_no_ca = build_enterprise_add_args(
+                "CorpWiFi",
+                "alice",
+                Some("anonymous@corp.local"),
+                method,
+                true,
+            );
+            assert!(pair_exists(
+                &args_with_anon_no_ca,
+                "802-1x.anonymous-identity",
+                "anonymous@corp.local"
+            ));
+            assert!(pair_exists(&args_with_anon_no_ca, "802-1x.ca-cert", ""));
+            assert!(pair_exists(
+                &args_with_anon_no_ca,
+                "802-1x.system-ca-certs",
+                "no"
+            ));
+        }
+    }
+
+    #[test]
+    fn test_clean_nmcli_error() {
+        let multiline = "Error: Connection activation failed: Secrets were required, but not provided.\n\nHint: use 'journalctl -xe NM_CONNECTION=1234' to get more details.\n";
+        assert_eq!(
+            clean_nmcli_error(multiline),
+            "Error: Connection activation failed: Secrets were required, but not provided."
+        );
+
+        let inline = "Error:   Connection activation failed:   The Wi-Fi network could not be found.   Hint: use 'journalctl -xe' for more details.";
+        assert_eq!(
+            clean_nmcli_error(inline),
+            "Error: Connection activation failed: The Wi-Fi network could not be found."
+        );
+
+        let multi_error = "Error: First line.\n\n  \n  Hint: ignore this\nError:   Second   line.  \n";
+        assert_eq!(
+            clean_nmcli_error(multi_error),
+            "Error: First line.\nError: Second line."
+        );
+    }
+
+    #[test]
+    fn test_network_connectivity_needs_portal_login() {
+        assert!(!NetworkConnectivity::Full.needs_portal_login());
+        assert!(NetworkConnectivity::Portal.needs_portal_login());
+        assert!(NetworkConnectivity::Limited.needs_portal_login());
+        assert!(!NetworkConnectivity::Unknown.needs_portal_login());
     }
 }

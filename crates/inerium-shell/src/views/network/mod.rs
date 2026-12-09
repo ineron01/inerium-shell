@@ -846,7 +846,14 @@ fn handle_network_msg(
 
                 thread::spawn(move || {
                     let (success, err_msg) = if is_ent {
-                        match hw::connect_enterprise_wifi(&ssid_task, &identity, &pass, no_ca) {
+                        match hw::connect_enterprise_wifi(
+                            &ssid_task,
+                            &identity,
+                            None,
+                            &pass,
+                            hw::EapMethod::PeapMschapv2,
+                            no_ca,
+                        ) {
                             Ok(()) => (true, String::new()),
                             Err(e) => (false, e),
                         }
