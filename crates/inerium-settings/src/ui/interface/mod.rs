@@ -3,6 +3,7 @@ pub mod custom_bg;
 pub mod input_overrides;
 pub mod night_light_card;
 pub mod theme_card;
+pub mod theme_studio;
 pub mod tuning_card;
 pub mod wallpaper_card;
 

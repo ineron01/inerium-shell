@@ -4,8 +4,8 @@ use std::rc::Rc;
 
 use gtk4::prelude::*;
 use gtk4::{
-    Align, Box, Button, DropDown, Label, Orientation, PolicyType, ScrolledWindow, StringList, gio,
-    glib,
+    Align, Box, Button, DropDown, FlowBox, Label, Orientation, PolicyType, ScrolledWindow,
+    SelectionMode, StringList, gio, glib,
 };
 use inerium_tools::desktop::{build_terminal_args, resolve_terminal};
 use inerium_tools::tools::init::{CURRENT_STATE_VERSION, read_state_version, state_dir};
@@ -115,6 +115,7 @@ pub fn build_system_tab(
     )));
     lang_sub.add_css_class("card-muted");
     lang_sub.set_xalign(0.0);
+    lang_sub.set_wrap(true);
     lang_title_box.append(&lang_sub);
     lang_row.append(&lang_title_box);
 
@@ -182,14 +183,19 @@ pub fn build_system_tab(
         upd_summary.set_wrap(true);
         upd_card.append(&upd_summary);
 
-        let upd_actions = Box::new(Orientation::Horizontal, 8);
+        let upd_actions = FlowBox::new();
+        upd_actions.set_selection_mode(SelectionMode::None);
+        upd_actions.set_min_children_per_line(1);
+        upd_actions.set_max_children_per_line(2);
+        upd_actions.set_row_spacing(8);
+        upd_actions.set_column_spacing(8);
         let recheck_btn = Button::with_label(tr(lang, "󰑐 Recheck", "󰑐 Проверить"));
         recheck_btn.add_css_class("btn-secondary");
-        upd_actions.append(&recheck_btn);
+        upd_actions.insert(&recheck_btn, -1);
 
         let upgrade_btn = Button::with_label(tr(lang, "󰚰 Update System", "󰚰 Обновить систему"));
         upgrade_btn.add_css_class("btn-primary");
-        upd_actions.append(&upgrade_btn);
+        upd_actions.insert(&upgrade_btn, -1);
         upd_card.append(&upd_actions);
 
         {
@@ -306,10 +312,15 @@ pub fn build_system_tab(
     health_sub.set_wrap(true);
     health_card.append(&health_sub);
 
-    let health_actions = Box::new(Orientation::Horizontal, 8);
+    let health_actions = FlowBox::new();
+    health_actions.set_selection_mode(SelectionMode::None);
+    health_actions.set_min_children_per_line(1);
+    health_actions.set_max_children_per_line(2);
+    health_actions.set_row_spacing(8);
+    health_actions.set_column_spacing(8);
     let check_btn = Button::with_label(tr(lang, "󰁨 Run check", "󰁨 Диагностика"));
     check_btn.add_css_class("btn-secondary");
-    health_actions.append(&check_btn);
+    health_actions.insert(&check_btn, -1);
 
     let fix_btn = Button::with_label(tr(
         lang,
@@ -317,7 +328,7 @@ pub fn build_system_tab(
         "󰁪 Исправить (check --fix)",
     ));
     fix_btn.add_css_class("btn-primary");
-    health_actions.append(&fix_btn);
+    health_actions.insert(&fix_btn, -1);
     health_card.append(&health_actions);
 
     let out_scroll = ScrolledWindow::builder()
@@ -450,12 +461,11 @@ struct LoadedAppsData {
 }
 
 fn make_app_dropdown_row(label_text: &str) -> (Box, DropDown) {
-    let row = Box::new(Orientation::Horizontal, 12);
+    let row = Box::new(Orientation::Vertical, 4);
     let lbl = Label::new(Some(label_text));
     lbl.add_css_class("card-meta");
     lbl.set_xalign(0.0);
-    lbl.set_width_chars(18);
-    lbl.set_valign(Align::Center);
+    lbl.set_wrap(true);
     row.append(&lbl);
 
     let dd = DropDown::new(Some(StringList::new(&[])), gtk4::Expression::NONE);

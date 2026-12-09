@@ -578,6 +578,9 @@ impl BarModules {
                 "launcher-btn",
             ])
             .build();
+        if is_wide_distro_glyph(glyph) {
+            btn.add_css_class("launcher-wide");
+        }
         self.register_static_tooltip(&btn, StaticTooltipKind::Launcher);
 
         let mod_cfg = ctx.config.modules.get("launcher").cloned();
@@ -757,6 +760,11 @@ impl BarModules {
     }
 }
 
+/// Returns `true` for wide Nerd Font distro glyphs that need extra right padding.
+pub fn is_wide_distro_glyph(glyph: &str) -> bool {
+    matches!(glyph, "" | "" | "" | "" | "" | "")
+}
+
 fn action_for_button(cfg: Option<&BuiltinModuleConfig>, button: u32) -> Option<&str> {
     let cfg = cfg?;
     match button {
@@ -824,5 +832,15 @@ mod tests {
         assert_eq!(compute_monitor_x(8, 120.4, 15.0), 143);
         assert_eq!(compute_monitor_x(8, 120.6, 15.2), 144);
         assert_eq!(compute_monitor_x(0, 0.0, 0.0), 0);
+    }
+
+    #[test]
+    fn is_wide_distro_glyph_matches_wide_icons_only() {
+        for wide in ["", "", "", "", "", ""] {
+            assert!(is_wide_distro_glyph(wide), "expected wide: {wide}");
+        }
+        for normal in ["", "󰣇", "", "", "", ""] {
+            assert!(!is_wide_distro_glyph(normal), "expected normal: {normal}");
+        }
     }
 }

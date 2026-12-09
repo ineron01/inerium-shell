@@ -9,7 +9,7 @@ use std::rc::Rc;
 
 use gtk4::prelude::*;
 use gtk4::{
-    Box, Button, Label, Orientation, PolicyType, ScrolledWindow, glib, pango,
+    Align, Box, Button, Label, Orientation, PolicyType, ScrolledWindow, glib, pango,
 };
 use vte4::prelude::*;
 use vte4::Terminal;
@@ -38,7 +38,7 @@ where
     let root = Box::new(Orientation::Vertical, 10);
 
     // Header card
-    let head_card = Box::new(Orientation::Horizontal, 10);
+    let head_card = Box::new(Orientation::Vertical, 8);
     head_card.add_css_class("setup-card");
 
     let head_info = Box::new(Orientation::Vertical, 2);
@@ -50,6 +50,7 @@ where
     )));
     head_title.add_css_class("card-title");
     head_title.set_xalign(0.0);
+    head_title.set_wrap(true);
     head_info.append(&head_title);
 
     let head_sub = Label::new(Some(tr(
@@ -59,17 +60,22 @@ where
     )));
     head_sub.add_css_class("card-muted");
     head_sub.set_xalign(0.0);
+    head_sub.set_wrap(true);
     head_info.append(&head_sub);
     head_card.append(&head_info);
+
+    let head_actions = Box::new(Orientation::Horizontal, 6);
+    head_actions.set_halign(Align::Start);
 
     let vte_toggle_btn = Button::with_label(tr(lang, "Hide terminal", "Скрыть терминал"));
     vte_toggle_btn.add_css_class("btn-secondary");
     vte_toggle_btn.set_visible(false);
-    head_card.append(&vte_toggle_btn);
+    head_actions.append(&vte_toggle_btn);
 
     let recheck_btn = Button::with_label(tr(lang, "󰑐 Recheck", "󰑐 Проверить снова"));
     recheck_btn.add_css_class("btn-secondary");
-    head_card.append(&recheck_btn);
+    head_actions.append(&recheck_btn);
+    head_card.append(&head_actions);
     root.append(&head_card);
 
     // Modules & steps scroll
@@ -114,6 +120,7 @@ where
     )));
     steps_sub.add_css_class("card-muted");
     steps_sub.set_xalign(0.0);
+    steps_sub.set_wrap(true);
     steps_section.append(&steps_sub);
 
     let list_box = Box::new(Orientation::Vertical, 8);

@@ -73,7 +73,11 @@ pub fn init_theme(provider: &gtk4::CssProvider) {
 
     let cfg_dir = gio::File::for_path(config_inerium_dir());
     if let Ok(mon) = cfg_dir.monitor_directory(gio::FileMonitorFlags::WATCH_MOVES, gio::Cancellable::NONE) {
-        mon.connect_changed(move |_, file, _, event| {
+        mon.connect_changed(move |_, file, other_file, event| {
+            let is_theme_file = |f: &gio::File| {
+                f.basename()
+                    .is_some_and(|n| matches!(n.to_string_lossy().as_ref(), "theme-vars.css" | "current.json"))
+            };
             if matches!(
                 event,
                 gio::FileMonitorEvent::Changed
@@ -81,9 +85,8 @@ pub fn init_theme(provider: &gtk4::CssProvider) {
                     | gio::FileMonitorEvent::ChangesDoneHint
                     | gio::FileMonitorEvent::MovedIn
                     | gio::FileMonitorEvent::Renamed
-            ) && let Some(name) = file.basename() {
-                let s = name.to_string_lossy();
-                if s == "theme-vars.css" || s == "current.json" {
+            ) && (is_theme_file(file) || other_file.is_some_and(is_theme_file))
+            {
                     DEBOUNCE_SOURCE.with(|cell| {
                         if let Some(id) = cell.borrow_mut().take() {
                             id.remove();
@@ -99,7 +102,6 @@ pub fn init_theme(provider: &gtk4::CssProvider) {
                         );
                         *cell.borrow_mut() = Some(new_id);
                     });
-                }
             }
         });
         FILE_MONITOR.with(|m| {
@@ -145,7 +147,7 @@ window.setup-window {
 .setup-shell {
     background-color: @cc_bg;
     color: @cc_fg;
-    padding: 18px 20px 16px 20px;
+    padding: 12px 14px 12px 14px;
 }
 
 .setup-header {
@@ -226,7 +228,7 @@ window.setup-window {
     background-color: @cc_surface;
     border: 1px solid @cc_line;
     border-radius: 14px;
-    padding: 14px 16px;
+    padding: 12px 14px;
 }
 
 .setup-subcard {
@@ -372,6 +374,10 @@ window.setup-window {
     background-image: none;
     background-color: @cc_primary_bg;
     color: @cc_fg_bright;
+}
+.ws-seg-btn {
+    min-width: 20px;
+    padding: 4px 6px;
 }
 
 /* Inputs & Dropdowns */
@@ -676,6 +682,91 @@ scale slider {
 }
 .panel-zone-btn:disabled {
     opacity: 0.4;
+}
+
+/* Custom Color Picker */
+.color-picker-btn {
+    min-height: 28px;
+    padding: 3px 4px;
+    border-radius: 8px;
+    border: 1px solid @cc_line;
+    background-image: none;
+    background-color: @cc_bg;
+    box-shadow: none;
+    transition: border-color 140ms ease, background-color 140ms ease;
+}
+.color-picker-btn:hover {
+    background-image: none;
+    background-color: @cc_surface_hover;
+    border-color: @cc_primary_border;
+}
+.color-picker-btn:disabled {
+    opacity: 0.45;
+}
+
+popover.color-popover > contents {
+    background-color: @cc_surface;
+    border: 1px solid @cc_line;
+    border-radius: 12px;
+    padding: 12px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+}
+
+.color-sv-area {
+    border-radius: 8px;
+    border: 1px solid @cc_line;
+}
+
+.color-hue-area {
+    border-radius: 6px;
+    border: 1px solid @cc_line;
+}
+
+.color-preset-btn {
+    min-width: 20px;
+    min-height: 20px;
+    padding: 2px;
+    border-radius: 6px;
+    border: 1px solid @cc_line;
+    background-image: none;
+    background-color: @cc_bg;
+    box-shadow: none;
+    transition: border-color 120ms ease, background-color 120ms ease;
+}
+.color-preset-btn:hover {
+    background-image: none;
+    background-color: @cc_surface_hover;
+    border-color: @cc_primary;
+}
+
+.custom-preview-pill {
+    min-height: 28px;
+    padding: 4px 14px;
+    border-radius: 10px;
+    background-color: @cc_surface;
+    border: 1px solid @cc_primary_border;
+    color: @cc_fg_bright;
+    font-weight: 600;
+}
+
+.icon-pick-btn {
+    min-width: 28px;
+    min-height: 28px;
+    padding: 2px;
+    border-radius: 7px;
+    border: 1px solid @cc_line;
+    background-image: none;
+    background-color: @cc_bg;
+    box-shadow: none;
+    color: @cc_fg;
+    font-size: 14px;
+    transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease;
+}
+.icon-pick-btn:hover {
+    background-image: none;
+    background-color: @cc_surface_hover;
+    border-color: @cc_primary;
+    color: @cc_fg_bright;
 }
 "#;
 

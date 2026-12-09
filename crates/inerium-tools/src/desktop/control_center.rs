@@ -12,6 +12,28 @@ use std::time::Duration;
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
+pub const DEFAULT_SECTIONS_ORDER: &[&str] = &["tiles", "sliders", "power"];
+pub const DEFAULT_TILES_ORDER: &[&str] = &["wifi", "bluetooth", "dnd", "mic"];
+
+/// Normalizes an ordering list against canonical `defaults`:
+/// trims and ASCII-lowercases entries, keeps only known IDs from `defaults`,
+/// deduplicates preserving first occurrence, and appends any missing defaults.
+pub fn normalize_order_list(raw: &[String], defaults: &[&str]) -> Vec<String> {
+    let mut out = Vec::with_capacity(defaults.len());
+    for item in raw {
+        let norm = item.trim().to_ascii_lowercase();
+        if defaults.iter().any(|&d| d == norm) && !out.iter().any(|e| e == &norm) {
+            out.push(norm);
+        }
+    }
+    for &d in defaults {
+        if !out.iter().any(|e| e == d) {
+            out.push(d.to_string());
+        }
+    }
+    out
+}
+
 /// Visibility configuration for Control Center widgets and sections.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -40,6 +62,19 @@ pub struct ControlCenterConfig {
     pub show_fan_telemetry: bool,
     pub show_cooler_boost: bool,
     pub show_battery_limit: bool,
+
+    // Layout ordering
+    pub sections_order: Vec<String>,
+    pub tiles_order: Vec<String>,
+}
+
+impl ControlCenterConfig {
+    /// Normalizes `sections_order` and `tiles_order` against canonical defaults.
+    pub fn normalized(mut self) -> Self {
+        self.sections_order = normalize_order_list(&self.sections_order, DEFAULT_SECTIONS_ORDER);
+        self.tiles_order = normalize_order_list(&self.tiles_order, DEFAULT_TILES_ORDER);
+        self
+    }
 }
 
 impl Default for ControlCenterConfig {
@@ -62,6 +97,8 @@ impl Default for ControlCenterConfig {
             show_fan_telemetry: true,
             show_cooler_boost: true,
             show_battery_limit: true,
+            sections_order: DEFAULT_SECTIONS_ORDER.iter().map(|s| (*s).to_string()).collect(),
+            tiles_order: DEFAULT_TILES_ORDER.iter().map(|s| (*s).to_string()).collect(),
         }
     }
 }
@@ -71,9 +108,11 @@ pub fn control_center_toml_path() -> PathBuf {
     inerium_hw::sysfs::config_dir().join("inerium/control_center.toml")
 }
 
-/// Parses a `ControlCenterConfig` from a TOML string.
+/// Parses a `ControlCenterConfig` from a TOML string and normalizes order lists.
 pub fn parse_control_center_toml(raw: &str) -> Result<ControlCenterConfig, String> {
-    toml::from_str(raw).map_err(|e| format!("Failed to parse control_center.toml: {e}"))
+    toml::from_str::<ControlCenterConfig>(raw)
+        .map(ControlCenterConfig::normalized)
+        .map_err(|e| format!("Failed to parse control_center.toml: {e}"))
 }
 
 /// Loads `ControlCenterConfig` from `path`, falling back to `Default` on missing/invalid files.
@@ -116,7 +155,8 @@ pub fn save_control_center_config_to(path: &Path, cfg: &ControlCenterConfig) -> 
     fs::create_dir_all(parent)
         .map_err(|e| format!("Failed to create config directory {}: {e}", parent.display()))?;
 
-    let toml_str = toml::to_string_pretty(cfg)
+    let normalized = cfg.clone().normalized();
+    let toml_str = toml::to_string_pretty(&normalized)
         .map_err(|e| format!("Failed to serialize ControlCenterConfig: {e}"))?;
 
     let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
@@ -240,6 +280,66 @@ mod tests {
             show_updates: false,
             show_ddc: false,
             show_cooler_boost: false,
+            ..ControlCenterConfig::default()
+        };
+
+        save_control_center_config_to(&file_path, &cfg).expect("save should succeed");
+        let loaded = load_control_center_config_from(&file_path);
+        assert_eq!(loaded, cfg);
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn old_toml_without_order_fields_uses_default_orders() {
+        let raw = "show_wifi = false\nshow_night_light = false\n";
+        let cfg = parse_control_center_toml(raw).expect("old TOML should parse");
+        assert!(!cfg.show_wifi);
+        assert!(!cfg.show_night_light);
+        assert_eq!(cfg.sections_order, vec!["tiles", "sliders", "power"]);
+        assert_eq!(cfg.tiles_order, vec!["wifi", "bluetooth", "dnd", "mic"]);
+    }
+
+    #[test]
+    fn normalize_order_list_deduplicates_filters_unknown_and_appends_missing() {
+        let raw = vec![
+            "  POWER ".to_string(),
+            "".to_string(),
+            "unknown_section".to_string(),
+            "power".to_string(),
+            "tiles".to_string(),
+        ];
+        assert_eq!(
+            normalize_order_list(&raw, DEFAULT_SECTIONS_ORDER),
+            vec!["power", "tiles", "sliders"]
+        );
+
+        let tiles_raw = vec!["MIC".to_string(), "bogus".to_string(), "mic".to_string()];
+        assert_eq!(
+            normalize_order_list(&tiles_raw, DEFAULT_TILES_ORDER),
+            vec!["mic", "wifi", "bluetooth", "dnd"]
+        );
+    }
+
+    #[test]
+    fn save_and_load_roundtrip_preserves_custom_orders() {
+        let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let temp_dir =
+            std::env::temp_dir().join(format!("inerium_cc_order_{}_{seq}", std::process::id()));
+        let file_path = temp_dir.join("inerium/control_center.toml");
+
+        let cfg = ControlCenterConfig {
+            sections_order: vec![
+                "power".to_string(),
+                "tiles".to_string(),
+                "sliders".to_string(),
+            ],
+            tiles_order: vec![
+                "mic".to_string(),
+                "dnd".to_string(),
+                "wifi".to_string(),
+                "bluetooth".to_string(),
+            ],
             ..ControlCenterConfig::default()
         };
 

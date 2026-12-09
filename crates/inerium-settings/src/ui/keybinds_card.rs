@@ -252,7 +252,7 @@ pub fn build_keybinds_card(paths: &SetupPaths, status_cb: &StatusCallback, lang:
     card.add_css_class("setup-card");
 
     // Header
-    let head = Box::new(Orientation::Horizontal, 8);
+    let head = Box::new(Orientation::Vertical, 6);
     let title_box = Box::new(Orientation::Vertical, 2);
     title_box.set_hexpand(true);
 
@@ -272,21 +272,26 @@ pub fn build_keybinds_card(paths: &SetupPaths, status_cb: &StatusCallback, lang:
     )));
     sub.add_css_class("card-muted");
     sub.set_xalign(0.0);
+    sub.set_wrap(true);
     title_box.append(&sub);
     head.append(&title_box);
+
+    let head_actions = Box::new(Orientation::Horizontal, 6);
+    head_actions.set_halign(Align::Start);
 
     let refresh_btn = Button::builder()
         .label(tr(lang, "󰑐 Refresh", "󰑐 Обновить"))
         .build();
     refresh_btn.add_css_class("flat-btn");
-    head.append(&refresh_btn);
+    head_actions.append(&refresh_btn);
 
     let open_btn = Button::builder()
         .label(tr(lang, "󰌌 Open keybinds.lua", "󰌌 Открыть keybinds.lua"))
         .build();
     open_btn.add_css_class("flat-btn");
-    head.append(&open_btn);
+    head_actions.append(&open_btn);
 
+    head.append(&head_actions);
     card.append(&head);
 
     // Search bar + counter

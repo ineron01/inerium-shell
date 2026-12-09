@@ -1,7 +1,9 @@
+pub mod color_picker;
 pub mod displays;
 pub mod integrations;
 pub mod interface;
 pub mod keybinds_card;
+pub mod panel_dialogs;
 pub mod panel_tab;
 pub mod power;
 pub mod system_tab;
@@ -151,9 +153,11 @@ pub(crate) type RebuildWeakCb = Weak<RefCell<Option<RebuildFn>>>;
 fn make_sidebar_btn(text: &str) -> Button {
     let btn = Button::new();
     btn.add_css_class("sidebar-btn");
+    btn.set_tooltip_text(Some(text));
     let lbl = Label::new(Some(text));
     lbl.set_xalign(0.0);
     lbl.set_hexpand(true);
+    lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
     btn.set_child(Some(&lbl));
     btn
 }
@@ -203,6 +207,8 @@ fn build_shell(
     let subtitle = Label::new(Some(subtitle_text));
     subtitle.add_css_class("setup-subtitle");
     subtitle.set_xalign(0.0);
+    subtitle.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+    subtitle.set_tooltip_text(Some(subtitle_text));
     title_box.append(&subtitle);
     header.append(&title_box);
     shell.append(&header);
@@ -227,7 +233,7 @@ fn build_shell(
 
     let sidebar = Box::new(Orientation::Vertical, 4);
     sidebar.add_css_class("setup-sidebar");
-    sidebar.set_width_request(200);
+    sidebar.set_width_request(152);
     sidebar.set_vexpand(true);
 
     let tab_displays_btn = make_sidebar_btn(tr(lang, "󰍹  Displays", "󰍹  Мониторы"));
@@ -247,12 +253,15 @@ fn build_shell(
         .count();
     let has_steps = !initial_steps.is_empty();
 
+    let mod_label_text = tr(lang, "󰌆  Modules", "󰌆  Модули");
     let tab_modules_btn = Button::new();
     tab_modules_btn.add_css_class("sidebar-btn");
+    tab_modules_btn.set_tooltip_text(Some(mod_label_text));
     let mod_btn_inner = Box::new(Orientation::Horizontal, 6);
-    let mod_btn_lbl = Label::new(Some(tr(lang, "󰌆  Modules", "󰌆  Модули")));
+    let mod_btn_lbl = Label::new(Some(mod_label_text));
     mod_btn_lbl.set_xalign(0.0);
     mod_btn_lbl.set_hexpand(true);
+    mod_btn_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
     let int_badge = Label::new(Some(&initial_pending.to_string()));
     int_badge.add_css_class("setup-badge");
     int_badge.set_visible(initial_pending > 0);
@@ -273,12 +282,21 @@ fn build_shell(
     ] {
         sidebar.append(b);
     }
-    body.append(&sidebar);
+    let sidebar_scroll = ScrolledWindow::builder()
+        .hscrollbar_policy(PolicyType::Never)
+        .vscrollbar_policy(PolicyType::Automatic)
+        .vexpand(true)
+        .propagate_natural_width(true)
+        .build();
+    sidebar_scroll.set_child(Some(&sidebar));
+    body.append(&sidebar_scroll);
 
     // Content Stack
     let stack = Stack::builder()
         .transition_type(StackTransitionType::Crossfade)
         .transition_duration(140)
+        .hhomogeneous(false)
+        .vhomogeneous(false)
         .vexpand(true)
         .hexpand(true)
         .build();

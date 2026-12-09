@@ -2,7 +2,8 @@ use std::rc::Rc;
 
 use gtk4::prelude::*;
 use gtk4::{
-    Align, Box, Button, DropDown, Entry, Label, Orientation, Scale, StringList, Switch,
+    Align, Box, Button, DropDown, Entry, FlowBox, Label, Orientation, Scale, SelectionMode,
+    StringList, Switch,
 };
 
 use crate::i18n::{Lang, tr};
@@ -26,7 +27,7 @@ pub fn build_input_overrides_card(
     let ovr_card = Box::new(Orientation::Vertical, 10);
     ovr_card.add_css_class("setup-card");
 
-    let ovr_head = Box::new(Orientation::Horizontal, 8);
+    let ovr_head = Box::new(Orientation::Vertical, 6);
     let ovr_title_box = Box::new(Orientation::Vertical, 2);
     ovr_title_box.set_hexpand(true);
 
@@ -46,6 +47,7 @@ pub fn build_input_overrides_card(
     )));
     ovr_sub.add_css_class("card-muted");
     ovr_sub.set_xalign(0.0);
+    ovr_sub.set_wrap(true);
     ovr_title_box.append(&ovr_sub);
     ovr_head.append(&ovr_title_box);
 
@@ -53,6 +55,7 @@ pub fn build_input_overrides_card(
         .label(tr(lang, "󰌌 Keybinds", "󰌌 Хоткеи"))
         .build();
     open_binds_btn.add_css_class("flat-btn");
+    open_binds_btn.set_halign(Align::Start);
     open_binds_btn.set_tooltip_text(Some(tr(
         lang,
         "Open ~/.config/hypr/config/keybinds.lua in default editor",
@@ -89,7 +92,7 @@ pub fn build_input_overrides_card(
     kb_sec_title.set_xalign(0.0);
     kb_section.append(&kb_sec_title);
 
-    let kb_row = Box::new(Orientation::Horizontal, 10);
+    let kb_row = Box::new(Orientation::Vertical, 8);
     let kb_layout_box = Box::new(Orientation::Vertical, 4);
     kb_layout_box.set_hexpand(true);
     let kb_lbl = Label::new(Some(tr(
@@ -101,20 +104,23 @@ pub fn build_input_overrides_card(
     kb_lbl.set_xalign(0.0);
     kb_layout_box.append(&kb_lbl);
 
-    let kb_entry_row = Box::new(Orientation::Horizontal, 6);
+    let kb_entry_row = Box::new(Orientation::Vertical, 6);
     let kb_entry = Entry::new();
     kb_entry.add_css_class("setup-entry");
     kb_entry.set_hexpand(true);
     kb_entry.set_text(&saved_inputs.kb_layout);
     kb_entry_row.append(&kb_entry);
 
+    let kb_presets_row = Box::new(Orientation::Horizontal, 6);
+    kb_presets_row.set_halign(Align::Start);
     for preset in ["us,ru", "us", "us,ru,ua"] {
         let pbtn = Button::with_label(preset);
         pbtn.add_css_class("btn-secondary");
         let e_clone = kb_entry.clone();
         pbtn.connect_clicked(move |_| e_clone.set_text(preset));
-        kb_entry_row.append(&pbtn);
+        kb_presets_row.append(&pbtn);
     }
+    kb_entry_row.append(&kb_presets_row);
     kb_layout_box.append(&kb_entry_row);
     kb_row.append(&kb_layout_box);
 
@@ -213,14 +219,17 @@ pub fn build_input_overrides_card(
     mouse_section.append(&mouse_sec_title);
 
     // Sensitivity slider [-1.0 .. 1.0]
-    let sens_row = Box::new(Orientation::Horizontal, 10);
+    let sens_box = Box::new(Orientation::Vertical, 4);
     let sens_lbl = Label::new(Some(tr(
         lang,
         "Sensitivity [-1.0 .. 1.0]:",
         "Чувствительность [-1.0 .. 1.0]:",
     )));
     sens_lbl.add_css_class("card-meta");
-    sens_row.append(&sens_lbl);
+    sens_lbl.set_xalign(0.0);
+    sens_box.append(&sens_lbl);
+
+    let sens_row = Box::new(Orientation::Horizontal, 10);
 
     let sens_scale = Scale::with_range(Orientation::Horizontal, -1.0, 1.0, 0.05);
     sens_scale.set_hexpand(true);
@@ -251,7 +260,8 @@ pub fn build_input_overrides_card(
             sens_val_lbl_c.set_text(&format!("{:.2}", sc.value()));
         });
     }
-    mouse_section.append(&sens_row);
+    sens_box.append(&sens_row);
+    mouse_section.append(&sens_box);
 
     // Mouse Accel profile switch
     let sw_flat = make_switch_row(
@@ -272,14 +282,17 @@ pub fn build_input_overrides_card(
     }
 
     // Scroll speed slider [0.2 .. 3.0]
-    let scroll_row = Box::new(Orientation::Horizontal, 10);
+    let scroll_box = Box::new(Orientation::Vertical, 4);
     let scroll_lbl = Label::new(Some(tr(
         lang,
         "Scroll speed [0.2 .. 3.0]:",
         "Скорость прокрутки [0.2 .. 3.0]:",
     )));
     scroll_lbl.add_css_class("card-meta");
-    scroll_row.append(&scroll_lbl);
+    scroll_lbl.set_xalign(0.0);
+    scroll_box.append(&scroll_lbl);
+
+    let scroll_row = Box::new(Orientation::Horizontal, 10);
 
     let scroll_scale = Scale::with_range(Orientation::Horizontal, 0.2, 3.0, 0.1);
     scroll_scale.set_hexpand(true);
@@ -310,7 +323,8 @@ pub fn build_input_overrides_card(
             scroll_val_lbl_c.set_text(&format!("{:.1}", sc.value()));
         });
     }
-    mouse_section.append(&scroll_row);
+    scroll_box.append(&scroll_row);
+    mouse_section.append(&scroll_box);
 
     ovr_card.append(&mouse_section);
 
@@ -352,14 +366,19 @@ pub fn build_input_overrides_card(
     ovr_card.append(&tp_section);
 
     // Action buttons for settings
-    let ovr_actions = Box::new(Orientation::Horizontal, 8);
+    let ovr_actions = FlowBox::new();
+    ovr_actions.set_selection_mode(SelectionMode::None);
+    ovr_actions.set_min_children_per_line(1);
+    ovr_actions.set_max_children_per_line(2);
+    ovr_actions.set_row_spacing(8);
+    ovr_actions.set_column_spacing(8);
     let ovr_save_btn = Button::with_label(tr(lang, "󰄬 Save & Apply", "󰄬 Сохранить и применить"));
     ovr_save_btn.add_css_class("btn-primary");
-    ovr_actions.append(&ovr_save_btn);
+    ovr_actions.insert(&ovr_save_btn, -1);
 
     let ovr_reset_btn = Button::with_label(tr(lang, "Reset settings", "Сбросить настройки"));
     ovr_reset_btn.add_css_class("btn-danger");
-    ovr_actions.append(&ovr_reset_btn);
+    ovr_actions.insert(&ovr_reset_btn, -1);
     ovr_card.append(&ovr_actions);
 
     let apply_inputs = {
@@ -483,6 +502,7 @@ pub(crate) fn make_switch_row(parent: &Box, label: &str, active: bool) -> Switch
     lbl.add_css_class("card-meta");
     lbl.set_xalign(0.0);
     lbl.set_hexpand(true);
+    lbl.set_wrap(true);
     row.append(&lbl);
 
     let sw = Switch::new();

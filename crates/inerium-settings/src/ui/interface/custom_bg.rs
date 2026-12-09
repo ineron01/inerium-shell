@@ -13,14 +13,15 @@ use std::rc::Rc;
 
 use gtk4::prelude::*;
 use gtk4::{
-    Align, Box, Button, ColorDialog, ColorDialogButton, DrawingArea, Label, Orientation, Revealer,
-    RevealerTransitionType, ToggleButton, gdk, gio, glib,
+    Align, Box, Button, DrawingArea, FlowBox, Label, Orientation, Revealer,
+    RevealerTransitionType, SelectionMode, ToggleButton, gio, glib,
 };
 use inerium_tools::desktop::wallpaper::apply_wallpaper;
 
 use crate::bg_generator::{BackgroundSpec, BgMode, GradientDirection};
 use crate::i18n::{Lang, tr};
 use crate::ui::StatusCallback;
+use crate::ui::color_picker::IneriumColorPicker;
 use crate::ui::interface::wallpaper_card::WallpaperCardHandle;
 
 struct CustomBgState {
@@ -110,23 +111,6 @@ const GRADIENT_PRESETS: &[GradientPreset] = &[
         direction: GradientDirection::Radial,
     },
 ];
-
-fn rgb_to_rgba(rgb: (u8, u8, u8)) -> gdk::RGBA {
-    gdk::RGBA::new(
-        f32::from(rgb.0) / 255.0,
-        f32::from(rgb.1) / 255.0,
-        f32::from(rgb.2) / 255.0,
-        1.0,
-    )
-}
-
-fn rgba_to_rgb(rgba: &gdk::RGBA) -> (u8, u8, u8) {
-    (
-        (rgba.red().clamp(0.0, 1.0) * 255.0).round() as u8,
-        (rgba.green().clamp(0.0, 1.0) * 255.0).round() as u8,
-        (rgba.blue().clamp(0.0, 1.0) * 255.0).round() as u8,
-    )
-}
 
 fn connect_generate_action(
     btn: &Button,
@@ -237,11 +221,12 @@ pub fn build_custom_bg_card(
 
     let sub = Label::new(Some(tr(
         lang,
-        "Generate solid or dithered gradient 1920×1080 wallpapers",
-        "Генерация однотонных и градиентных обоев 1920×1080 с дизерингом",
+        "Generate solid or dithered gradient wallpapers",
+        "Генерация однотонных и градиентных обоев с дизерингом",
     )));
     sub.add_css_class("card-muted");
     sub.set_xalign(0.0);
+    sub.set_wrap(true);
     info.append(&sub);
     head.append(&info);
 
@@ -285,37 +270,45 @@ pub fn build_custom_bg_card(
     body.append(&mode_row);
 
     // Color pickers row
-    let colors_row = Box::new(Orientation::Horizontal, 12);
-    let color_dialog = ColorDialog::builder().with_alpha(false).build();
+    let colors_row = FlowBox::new();
+    colors_row.set_selection_mode(SelectionMode::None);
+    colors_row.set_min_children_per_line(1);
+    colors_row.set_max_children_per_line(2);
+    colors_row.set_row_spacing(6);
+    colors_row.set_column_spacing(12);
 
+    let start_box = Box::new(Orientation::Horizontal, 6);
     let start_lbl = Label::new(Some(tr(lang, "Start color:", "Цвет 1:")));
     start_lbl.add_css_class("card-meta");
-    let start_color_btn = ColorDialogButton::new(Some(color_dialog.clone()));
-    start_color_btn.set_rgba(&rgb_to_rgba(state.color_start.get()));
+    let start_color_btn = IneriumColorPicker::new(state.color_start.get());
+    start_box.append(&start_lbl);
+    start_box.append(start_color_btn.widget());
 
     let end_box = Box::new(Orientation::Horizontal, 6);
     let end_lbl = Label::new(Some(tr(lang, "End color:", "Цвет 2:")));
     end_lbl.add_css_class("card-meta");
-    let end_color_btn = ColorDialogButton::new(Some(color_dialog));
-    end_color_btn.set_rgba(&rgb_to_rgba(state.color_end.get()));
+    let end_color_btn = IneriumColorPicker::new(state.color_end.get());
     end_box.append(&end_lbl);
-    end_box.append(&end_color_btn);
+    end_box.append(end_color_btn.widget());
 
-    colors_row.append(&start_lbl);
-    colors_row.append(&start_color_btn);
-    colors_row.append(&end_box);
+    colors_row.insert(&start_box, -1);
+    colors_row.insert(&end_box, -1);
     body.append(&colors_row);
 
     // Gradient direction row
-    let dir_row = Box::new(Orientation::Horizontal, 10);
+    let dir_row = Box::new(Orientation::Vertical, 4);
     let dir_lbl = Label::new(Some(tr(lang, "Direction", "Направление")));
     dir_lbl.add_css_class("card-meta");
     dir_lbl.set_xalign(0.0);
-    dir_lbl.set_hexpand(true);
     dir_row.append(&dir_lbl);
 
-    let dir_group = Box::new(Orientation::Horizontal, 2);
+    let dir_group = FlowBox::new();
     dir_group.add_css_class("seg-group");
+    dir_group.set_selection_mode(SelectionMode::None);
+    dir_group.set_min_children_per_line(2);
+    dir_group.set_max_children_per_line(4);
+    dir_group.set_row_spacing(2);
+    dir_group.set_column_spacing(2);
     let dir_v_btn = Button::with_label(tr(lang, "Vertical", "Вертикальный"));
     let dir_h_btn = Button::with_label(tr(lang, "Horizontal", "Горизонтальный"));
     let dir_d_btn = Button::with_label(tr(lang, "Diagonal", "Диагональный"));
@@ -331,22 +324,38 @@ pub fn build_custom_bg_card(
         if *dir == GradientDirection::Diagonal {
             btn.add_css_class("active");
         }
-        dir_group.append(btn);
+        dir_group.insert(btn, -1);
     }
     dir_row.append(&dir_group);
     body.append(&dir_row);
 
     // Presets rows
-    let solid_presets_box = Box::new(Orientation::Horizontal, 6);
+    let solid_presets_box = Box::new(Orientation::Vertical, 4);
     solid_presets_box.set_visible(false);
     let solid_p_lbl = Label::new(Some(tr(lang, "Presets:", "Пресеты:")));
     solid_p_lbl.add_css_class("card-muted");
+    solid_p_lbl.set_xalign(0.0);
     solid_presets_box.append(&solid_p_lbl);
+    let solid_presets_flow = FlowBox::new();
+    solid_presets_flow.set_selection_mode(SelectionMode::None);
+    solid_presets_flow.set_min_children_per_line(2);
+    solid_presets_flow.set_max_children_per_line(6);
+    solid_presets_flow.set_row_spacing(6);
+    solid_presets_flow.set_column_spacing(6);
+    solid_presets_box.append(&solid_presets_flow);
 
-    let grad_presets_box = Box::new(Orientation::Horizontal, 6);
+    let grad_presets_box = Box::new(Orientation::Vertical, 4);
     let grad_p_lbl = Label::new(Some(tr(lang, "Presets:", "Пресеты:")));
     grad_p_lbl.add_css_class("card-muted");
+    grad_p_lbl.set_xalign(0.0);
     grad_presets_box.append(&grad_p_lbl);
+    let grad_presets_flow = FlowBox::new();
+    grad_presets_flow.set_selection_mode(SelectionMode::None);
+    grad_presets_flow.set_min_children_per_line(2);
+    grad_presets_flow.set_max_children_per_line(6);
+    grad_presets_flow.set_row_spacing(6);
+    grad_presets_flow.set_column_spacing(6);
+    grad_presets_box.append(&grad_presets_flow);
 
     body.append(&solid_presets_box);
     body.append(&grad_presets_box);
@@ -517,10 +526,10 @@ pub fn build_custom_bg_card(
 
             state_c.syncing.set(true);
             if let Some(btn) = start_c_w.upgrade() {
-                btn.set_rgba(&rgb_to_rgba(state_c.color_start.get()));
+                btn.set_rgb(state_c.color_start.get());
             }
             if let Some(btn) = end_c_w.upgrade() {
-                btn.set_rgba(&rgb_to_rgba(state_c.color_end.get()));
+                btn.set_rgb(state_c.color_end.get());
             }
             state_c.syncing.set(false);
 
@@ -552,11 +561,11 @@ pub fn build_custom_bg_card(
     {
         let state_c = Rc::clone(&state);
         let preview_w = preview_area.downgrade();
-        start_color_btn.connect_rgba_notify(move |btn| {
+        start_color_btn.connect_changed(move |rgb| {
             if state_c.syncing.get() {
                 return;
             }
-            state_c.color_start.set(rgba_to_rgb(&btn.rgba()));
+            state_c.color_start.set(rgb);
             if let Some(p) = preview_w.upgrade() {
                 p.queue_draw();
             }
@@ -565,11 +574,11 @@ pub fn build_custom_bg_card(
     {
         let state_c = Rc::clone(&state);
         let preview_w = preview_area.downgrade();
-        end_color_btn.connect_rgba_notify(move |btn| {
+        end_color_btn.connect_changed(move |rgb| {
             if state_c.syncing.get() {
                 return;
             }
-            state_c.color_end.set(rgba_to_rgb(&btn.rgba()));
+            state_c.color_end.set(rgb);
             if let Some(p) = preview_w.upgrade() {
                 p.queue_draw();
             }
@@ -598,7 +607,7 @@ pub fn build_custom_bg_card(
             state_c.color_start.set(color);
             sync_c();
         });
-        solid_presets_box.append(&btn);
+        solid_presets_flow.insert(&btn, -1);
     }
 
     // Populate Gradient presets
@@ -617,7 +626,7 @@ pub fn build_custom_bg_card(
             state_c.direction.set(dir);
             sync_c();
         });
-        grad_presets_box.append(&btn);
+        grad_presets_flow.insert(&btn, -1);
     }
 
     // Apply (cache) & Save & Apply (wallpapers dir + refresh strip)

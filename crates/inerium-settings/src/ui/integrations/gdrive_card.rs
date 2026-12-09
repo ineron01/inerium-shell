@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use std::rc::Rc;
 
 use gtk4::prelude::*;
-use gtk4::{Align, Box, Button, Entry, Label, Orientation, glib};
+use gtk4::{Align, Box, Button, Entry, FlowBox, Label, Orientation, SelectionMode, glib};
 use vte4::prelude::*;
 use vte4::{PtyFlags, Terminal};
 
@@ -47,6 +47,7 @@ pub fn build_gdrive_card(
     )));
     meta.add_css_class("card-muted");
     meta.set_xalign(0.0);
+    meta.set_wrap(true);
     info.append(&meta);
     top_row.append(&info);
 
@@ -60,6 +61,10 @@ pub fn build_gdrive_card(
     pill.add_css_class("pill-deferred");
     pill.set_valign(Align::Center);
     top_row.append(&pill);
+    card.append(&top_row);
+
+    let top_actions = Box::new(Orientation::Horizontal, 6);
+    top_actions.set_halign(Align::Start);
 
     let toggle_btn = Button::with_label(tr(
         lang,
@@ -68,18 +73,18 @@ pub fn build_gdrive_card(
     ));
     toggle_btn.add_css_class("btn-secondary");
     toggle_btn.set_valign(Align::Center);
-    top_row.append(&toggle_btn);
+    top_actions.append(&toggle_btn);
 
     let defer_btn = if step.status == StepStatus::Pending {
         let btn = Button::with_label(tr(lang, "Later", "Отложить"));
         btn.add_css_class("btn-secondary");
         btn.set_valign(Align::Center);
-        top_row.append(&btn);
+        top_actions.append(&btn);
         Some(btn)
     } else {
         None
     };
-    card.append(&top_row);
+    card.append(&top_actions);
 
     // Expandable guide & input form
     let guide_box = Box::new(Orientation::Vertical, 8);
@@ -96,7 +101,7 @@ pub fn build_gdrive_card(
     guide_text.set_xalign(0.0);
     guide_box.append(&guide_text);
 
-    let creds_row = Box::new(Orientation::Horizontal, 8);
+    let creds_row = Box::new(Orientation::Vertical, 6);
     let id_entry = Entry::new();
     id_entry.add_css_class("setup-entry");
     id_entry.set_hexpand(true);
@@ -111,14 +116,19 @@ pub fn build_gdrive_card(
     creds_row.append(&secret_entry);
     guide_box.append(&creds_row);
 
-    let action_row = Box::new(Orientation::Horizontal, 8);
+    let action_row = FlowBox::new();
+    action_row.set_selection_mode(SelectionMode::None);
+    action_row.set_min_children_per_line(1);
+    action_row.set_max_children_per_line(2);
+    action_row.set_row_spacing(6);
+    action_row.set_column_spacing(6);
     let auth_btn = Button::with_label(tr(lang, "󰌆 Authorize in Browser", "󰌆 Авторизоваться в браузере"));
     auth_btn.add_css_class("btn-primary");
-    action_row.append(&auth_btn);
+    action_row.insert(&auth_btn, -1);
 
     let skip_btn = Button::with_label(tr(lang, "Skip (Don't ask again)", "Пропустить (больше не спрашивать)"));
     skip_btn.add_css_class("btn-secondary");
-    action_row.append(&skip_btn);
+    action_row.insert(&skip_btn, -1);
     guide_box.append(&action_row);
     card.append(&guide_box);
 

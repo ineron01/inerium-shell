@@ -71,7 +71,7 @@ pub fn build_wallpaper_card(
     let wall_card = Box::new(Orientation::Vertical, 8);
     wall_card.add_css_class("setup-card");
 
-    let wall_head = Box::new(Orientation::Horizontal, 8);
+    let wall_head = Box::new(Orientation::Vertical, 8);
     let wall_info = Box::new(Orientation::Vertical, 2);
     wall_info.set_hexpand(true);
     let wall_title = Label::new(Some(tr(
@@ -90,8 +90,12 @@ pub fn build_wallpaper_card(
     )));
     wall_sub.add_css_class("card-muted");
     wall_sub.set_xalign(0.0);
+    wall_sub.set_wrap(true);
     wall_info.append(&wall_sub);
     wall_head.append(&wall_info);
+
+    let wall_actions = Box::new(Orientation::Horizontal, 6);
+    wall_actions.set_halign(Align::Start);
 
     let monitor_dd = DropDown::new(
         Some(StringList::new(&[tr(lang, "All displays", "Все экраны")])),
@@ -105,7 +109,7 @@ pub fn build_wallpaper_card(
         "Target display for wallpaper",
         "Целевой монитор для обоев",
     )));
-    wall_head.append(&monitor_dd);
+    wall_actions.append(&monitor_dd);
 
     let open_wall_btn = Button::builder()
         .label(tr(lang, "󰉋 Folder", "󰉋 Папка обоев"))
@@ -131,14 +135,15 @@ pub fn build_wallpaper_card(
             });
         });
     }
-    wall_head.append(&open_wall_btn);
+    wall_actions.append(&open_wall_btn);
 
     let add_btn = Button::builder()
         .label(tr(lang, "+ Add", "+ Добавить"))
         .tooltip_text(tr(lang, "Add wallpapers from files", "Добавить свои обои из файлов"))
         .build();
     add_btn.add_css_class("flat-btn");
-    wall_head.append(&add_btn);
+    wall_actions.append(&add_btn);
+    wall_head.append(&wall_actions);
     wall_card.append(&wall_head);
 
     let wall_scroll = ScrolledWindow::builder()

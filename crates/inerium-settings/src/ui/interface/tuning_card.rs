@@ -16,13 +16,13 @@ use std::time::Duration;
 
 use gtk4::prelude::*;
 use gtk4::{
-    Align, Box, Button, ColorDialog, ColorDialogButton, Label, Orientation, Scale, Switch, gio,
-    glib,
+    Align, Box, Button, Label, Orientation, Scale, Switch, gio, glib,
 };
 use inerium_theme::AppearanceConfig;
 
 use crate::i18n::{Lang, tr};
 use crate::ui::StatusCallback;
+use crate::ui::color_picker::{IneriumColorPicker, WeakColorPicker, format_hex, parse_hex_rgb};
 
 static HYPRCTL_TX: OnceLock<mpsc::Sender<AppearanceConfig>> = OnceLock::new();
 
@@ -48,47 +48,6 @@ fn send_hyprctl_live(cfg: AppearanceConfig) {
         tx
     });
     let _ = tx.send(cfg);
-}
-
-fn rgb_to_hex(r: u8, g: u8, b: u8) -> String {
-    format!("#{r:02x}{g:02x}{b:02x}")
-}
-
-fn hex_to_rgb(hex: &str) -> Option<(u8, u8, u8)> {
-    let norm = inerium_theme::normalize_accent_hex(hex)?;
-    let r = u8::from_str_radix(norm.get(1..3)?, 16).ok()?;
-    let g = u8::from_str_radix(norm.get(3..5)?, 16).ok()?;
-    let b = u8::from_str_radix(norm.get(5..7)?, 16).ok()?;
-    Some((r, g, b))
-}
-
-fn rgba_to_rgb(rgba: &gdk4::RGBA) -> (u8, u8, u8) {
-    let ch = |v: f32| -> u8 {
-        if v.is_finite() {
-            (v.clamp(0.0, 1.0) * 255.0).round() as u8
-        } else {
-            0
-        }
-    };
-    (ch(rgba.red()), ch(rgba.green()), ch(rgba.blue()))
-}
-
-fn rgb_to_rgba(r: u8, g: u8, b: u8) -> gdk4::RGBA {
-    gdk4::RGBA::new(
-        f32::from(r) / 255.0,
-        f32::from(g) / 255.0,
-        f32::from(b) / 255.0,
-        1.0,
-    )
-}
-
-fn rgba_to_hex(rgba: &gdk4::RGBA) -> String {
-    let (r, g, b) = rgba_to_rgb(rgba);
-    rgb_to_hex(r, g, b)
-}
-
-fn hex_to_rgba(hex: &str) -> Option<gdk4::RGBA> {
-    hex_to_rgb(hex).map(|(r, g, b)| rgb_to_rgba(r, g, b))
 }
 
 fn round_opacity(val: f64, min: f64, max: f64) -> f32 {
@@ -146,7 +105,7 @@ fn schedule_save_config(
 #[derive(Clone)]
 struct TuningRefs {
     variant_lbl: glib::WeakRef<Label>,
-    color_btn: glib::WeakRef<ColorDialogButton>,
+    color_btn: WeakColorPicker,
     reset_accent_btn: glib::WeakRef<Button>,
     accent_badge: glib::WeakRef<Label>,
     gaps_in_scale: glib::WeakRef<Scale>,
@@ -184,9 +143,9 @@ fn update_accent_ui(
     let override_hex = cfg.accent_for_variant(variant);
     let display_hex = override_hex.unwrap_or(theme_primary);
     if let Some(btn) = refs.color_btn.upgrade()
-        && let Some(rgba) = hex_to_rgba(display_hex)
+        && let Some(rgb) = parse_hex_rgb(display_hex)
     {
-        btn.set_rgba(&rgba);
+        btn.set_rgb(rgb);
     }
 
     if let Some(badge) = refs.accent_badge.upgrade() {
@@ -267,7 +226,8 @@ fn build_slider_row(title: &str, min: f64, max: f64, step: f64) -> (Box, Scale, 
     let lbl = Label::new(Some(title));
     lbl.add_css_class("card-meta");
     lbl.set_xalign(0.0);
-    lbl.set_width_chars(18);
+    lbl.set_width_chars(14);
+    lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
     row.append(&lbl);
 
     let scale = Scale::with_range(Orientation::Horizontal, min, max, step);
@@ -402,9 +362,8 @@ pub fn build_tuning_card(status_cb: &StatusCallback, lang: Lang) -> Box {
     let accent_row = Box::new(Orientation::Horizontal, 10);
     accent_row.set_valign(Align::Center);
 
-    let dialog = ColorDialog::builder().with_alpha(false).build();
-    let color_btn = ColorDialogButton::new(Some(dialog));
-    accent_row.append(&color_btn);
+    let color_btn = IneriumColorPicker::new((0x87, 0xa9, 0x87));
+    accent_row.append(color_btn.widget());
 
     let accent_badge = Label::new(Some(tr(lang, "Theme default", "По умолчанию темы")));
     accent_badge.add_css_class("kbd-pill");
@@ -424,7 +383,7 @@ pub fn build_tuning_card(status_cb: &StatusCallback, lang: Lang) -> Box {
     let geom_sub = Box::new(Orientation::Vertical, 8);
     geom_sub.add_css_class("setup-subcard");
 
-    let geom_head = Box::new(Orientation::Horizontal, 8);
+    let geom_head = Box::new(Orientation::Vertical, 6);
     let geom_title = Label::new(Some(tr(
         lang,
         "Window Geometry & Blur",
@@ -437,6 +396,7 @@ pub fn build_tuning_card(status_cb: &StatusCallback, lang: Lang) -> Box {
 
     let reset_geom_btn = Button::with_label(tr(lang, "Reset geometry", "Сбросить геометрию"));
     reset_geom_btn.add_css_class("btn-secondary");
+    reset_geom_btn.set_halign(Align::Start);
     geom_head.append(&reset_geom_btn);
     geom_sub.append(&geom_head);
 
@@ -607,7 +567,20 @@ pub fn build_tuning_card(status_cb: &StatusCallback, lang: Lang) -> Box {
         });
     }
 
-    // Accent color picker signal
+    // Accent color picker signals
+    {
+        let syncing_c = Rc::clone(&syncing);
+        let applying_c = Rc::clone(&is_applying_accent);
+        let refs_c = refs.clone();
+        color_btn.connect_changed(move |rgb| {
+            if syncing_c.get() || applying_c.get() {
+                return;
+            }
+            if let Some(badge) = refs_c.accent_badge.upgrade() {
+                badge.set_text(&format_hex(rgb));
+            }
+        });
+    }
     {
         let state_c = Rc::clone(&state);
         let variant_c = Rc::clone(&current_variant);
@@ -617,14 +590,14 @@ pub fn build_tuning_card(status_cb: &StatusCallback, lang: Lang) -> Box {
         let timer_c = Rc::clone(&save_timer);
         let refs_c = refs.clone();
         let status_c = status_cb.clone();
-        color_btn.connect_rgba_notify(move |btn| {
+        color_btn.connect_committed(move |rgb| {
             if syncing_c.get() || applying_c.get() {
                 return;
             }
             if let Some(id) = timer_c.borrow_mut().take() {
                 id.remove();
             }
-            let hex = rgba_to_hex(&btn.rgba());
+            let hex = format_hex(rgb);
             let (prev_cfg, cfg_snapshot) = {
                 let mut st = state_c.borrow_mut();
                 let prev = st.clone();
@@ -857,23 +830,11 @@ mod tests {
 
     #[test]
     fn rgb_hex_roundtrip() {
-        let hex = rgb_to_hex(135, 169, 135);
+        let hex = format_hex((135, 169, 135));
         assert_eq!(hex, "#87a987");
-        assert_eq!(hex_to_rgb(&hex), Some((135, 169, 135)));
-        assert_eq!(hex_to_rgb("#abc"), Some((0xaa, 0xbb, 0xcc)));
-        assert_eq!(hex_to_rgb("invalid"), None);
-    }
-
-    #[test]
-    fn rgba_hex_roundtrip() {
-        let rgba = hex_to_rgba("#2563eb").expect("valid hex");
-        assert_eq!(rgba_to_hex(&rgba), "#2563eb");
-
-        let black = hex_to_rgba("#000000").expect("black");
-        assert_eq!(rgba_to_hex(&black), "#000000");
-
-        let white = hex_to_rgba("#ffffff").expect("white");
-        assert_eq!(rgba_to_hex(&white), "#ffffff");
+        assert_eq!(parse_hex_rgb(&hex), Some((135, 169, 135)));
+        assert_eq!(parse_hex_rgb("#abc"), Some((0xaa, 0xbb, 0xcc)));
+        assert_eq!(parse_hex_rgb("invalid"), None);
     }
 
     #[test]
