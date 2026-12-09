@@ -340,7 +340,15 @@ fn sync_zone(ctx: &SharedCtx, zone: ZoneKind, cfg: &BarConfig, sensitive: bool) 
                 let row = Box::new(Orientation::Horizontal, 8);
                 row.add_css_class("kbd-row");
 
-                let name_lbl = Label::new(Some(&format_module_label(item_id, ctx.lang)));
+                let display_label = item_id
+                    .strip_prefix("custom/")
+                    .and_then(|id| cfg.custom.get(id))
+                    .and_then(|c| c.format.as_deref())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| format_module_label(item_id, ctx.lang));
+                let name_lbl = Label::new(Some(&display_label));
                 name_lbl.add_css_class("card-meta");
                 name_lbl.set_xalign(0.0);
                 name_lbl.set_hexpand(true);
@@ -558,19 +566,22 @@ fn build_zone_subcard(parent: &Box, zone: ZoneKind, lang: Lang) -> ZoneUiRefs {
     let sub = Box::new(Orientation::Vertical, 8);
     sub.add_css_class("setup-subcard");
 
+    let header = Box::new(Orientation::Horizontal, 8);
     let title = Label::new(Some(zone.title(lang)));
     title.add_css_class("section-label");
     title.set_xalign(0.0);
-    sub.append(&title);
+    title.set_hexpand(true);
+    header.append(&title);
+
+    let add_btn = Button::with_label(tr(lang, "+ Add", "+ Добавить"));
+    add_btn.add_css_class("flat-btn");
+    add_btn.set_valign(Align::Center);
+    add_btn.set_sensitive(false);
+    header.append(&add_btn);
+    sub.append(&header);
 
     let list_box = Box::new(Orientation::Vertical, 6);
     sub.append(&list_box);
-
-    let add_btn = Button::with_label(tr(lang, "+ Add module", "+ Добавить модуль"));
-    add_btn.add_css_class("btn-secondary");
-    add_btn.set_halign(Align::Start);
-    add_btn.set_sensitive(false);
-    sub.append(&add_btn);
     parent.append(&sub);
 
     ZoneUiRefs {

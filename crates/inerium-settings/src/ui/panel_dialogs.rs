@@ -8,15 +8,15 @@
     )
 )]
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use gtk4::prelude::*;
 use gtk4::{
-    Align, Box, Button, Entry, EventControllerKey, GestureClick, Label, Orientation, PolicyType,
-    Revealer, RevealerTransitionType, ScrolledWindow, Stack, StackTransitionType, ToggleButton,
-    Window, gdk, glib,
+    Align, Box, Button, Entry, EventControllerKey, FlowBox, GestureClick, Label, Orientation,
+    PolicyType, Revealer, RevealerTransitionType, ScrolledWindow, SelectionMode, Stack,
+    StackTransitionType, ToggleButton, Window, gdk, glib,
 };
 use inerium_tools::bar::{BUILTIN_MODULES, BarConfig, CustomModuleConfig, CustomReturnType};
 
@@ -24,6 +24,100 @@ use crate::i18n::{Lang, tr};
 use crate::ui::panel_tab::format_module_label;
 
 const MAX_CUSTOM_ID_LEN: usize = 32;
+const MAX_SUGGESTED_BASE_LEN: usize = 28;
+
+/// Combines optional icon glyph and optional label text into a single bar label.
+pub fn compose_custom_label(icon: &str, text: &str) -> String {
+    let icon = icon.trim();
+    let text = text.trim();
+    match (icon.is_empty(), text.is_empty()) {
+        (false, false) => format!("{icon} {text}"),
+        (false, true) => icon.to_string(),
+        (true, false) => text.to_string(),
+        (true, true) => String::new(),
+    }
+}
+
+fn slugify_ascii(raw: &str, max_len: usize) -> String {
+    let mut slug = String::new();
+    for ch in raw.trim().chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch.to_ascii_lowercase());
+        } else if ch == '_' || ch == '-' {
+            if !slug.is_empty() && !slug.ends_with(['-', '_']) {
+                slug.push(ch);
+            }
+        } else if !slug.is_empty() && !slug.ends_with(['-', '_']) {
+            slug.push('-');
+        }
+        if slug.len() >= max_len {
+            break;
+        }
+    }
+    while slug.ends_with(['-', '_']) {
+        slug.pop();
+    }
+    slug
+}
+
+fn first_cmd_token(cmd: &str) -> Option<&str> {
+    for raw in cmd.split_whitespace() {
+        let token = raw.trim_matches(|c| c == '"' || c == '\'');
+        if token.is_empty()
+            || matches!(
+                token,
+                "uwsm" | "app" | "--" | "env" | "sh" | "-c" | "bash"
+            )
+        {
+            continue;
+        }
+        let base = token.rsplit('/').next().unwrap_or(token);
+        if !base.is_empty() {
+            return Some(base);
+        }
+    }
+    None
+}
+
+/// Suggests a unique `[custom.<id>]` identifier from `text` or `cmd`, avoiding collisions
+/// in `existing` by appending `-2`, `-3`, ... within `MAX_CUSTOM_ID_LEN`.
+pub fn suggest_custom_id(text: &str, cmd: &str, existing: &BTreeSet<String>) -> String {
+    let from_text = if text.chars().any(|c| c.is_ascii_alphanumeric()) {
+        let s = slugify_ascii(text, MAX_SUGGESTED_BASE_LEN);
+        (!s.is_empty()).then_some(s)
+    } else {
+        None
+    };
+
+    let base = from_text
+        .or_else(|| {
+            first_cmd_token(cmd)
+                .map(|tok| slugify_ascii(tok, MAX_SUGGESTED_BASE_LEN))
+                .filter(|s| s.chars().any(|c| c.is_ascii_alphanumeric()))
+        })
+        .unwrap_or_else(|| "button".to_string());
+
+    if !existing.contains(&base) {
+        return base;
+    }
+
+    for n in 2usize.. {
+        let suffix = format!("-{n}");
+        let prefix_max = MAX_CUSTOM_ID_LEN.saturating_sub(suffix.len());
+        let prefix: String = base.chars().take(prefix_max).collect();
+        let prefix = prefix.trim_end_matches(['-', '_']);
+        let candidate = if prefix.is_empty() {
+            format!("button{suffix}")
+        } else {
+            format!("{prefix}{suffix}")
+        };
+        if !existing.contains(&candidate) {
+            return candidate;
+        }
+    }
+
+    "button".to_string()
+}
 
 /// Normalizes and validates a `[custom.<id>]` identifier:
 /// trimmed, ASCII-lowercased, spaces replaced with `-`, non-empty, `<= 32` chars,
@@ -331,10 +425,6 @@ pub fn open_add_module_dialog(
     shell.set_margin_start(12);
     shell.set_margin_end(12);
 
-    let card = Box::new(Orientation::Vertical, 10);
-    card.add_css_class("setup-card");
-    card.set_vexpand(true);
-
     let stack = Stack::builder()
         .transition_type(StackTransitionType::SlideLeftRight)
         .transition_duration(180)
@@ -344,6 +434,32 @@ pub fn open_add_module_dialog(
 
     // --- Page 1: Picker ---
     let picker_page = Box::new(Orientation::Vertical, 10);
+
+    let picker_header = Box::new(Orientation::Horizontal, 8);
+    let zone_lbl = Label::new(Some(zone_title));
+    zone_lbl.add_css_class("section-label");
+    zone_lbl.set_xalign(0.0);
+    zone_lbl.set_hexpand(true);
+    picker_header.append(&zone_lbl);
+
+    let open_builder_btn = Button::with_label(tr(
+        lang,
+        "+ Custom button",
+        "+ Своя кнопка",
+    ));
+    open_builder_btn.add_css_class("btn-primary");
+    open_builder_btn.set_valign(Align::Center);
+    {
+        let stack_weak = stack.downgrade();
+        open_builder_btn.connect_clicked(move |_| {
+            if let Some(s) = stack_weak.upgrade() {
+                s.set_visible_child_name("builder");
+            }
+        });
+    }
+    picker_header.append(&open_builder_btn);
+    picker_page.append(&picker_header);
+
     let scroll = ScrolledWindow::builder()
         .hscrollbar_policy(PolicyType::Never)
         .vscrollbar_policy(PolicyType::Automatic)
@@ -354,115 +470,17 @@ pub fn open_add_module_dialog(
     let list_root = Box::new(Orientation::Vertical, 12);
     list_root.set_margin_end(4);
 
-    // 1. Built-in modules
-    let builtins_box = Box::new(Orientation::Vertical, 6);
-    builtins_box.add_css_class("setup-subcard");
-    builtins_box.append(&make_section_header(tr(
-        lang,
-        "Built-in modules",
-        "Встроенные модули",
-    )));
-
-    let mut builtin_count = 0usize;
-    for &id in BUILTIN_MODULES {
-        if id != "spacer" && current_zone_items.iter().any(|existing| existing == id) {
-            continue;
-        }
-        builtin_count += 1;
-        let (glyph, desc) = builtin_module_meta(id, lang);
-        let label = format_module_label(id, lang);
-        let win_weak = win.downgrade();
-        let on_select_c = Rc::clone(&on_select_rc);
-        let id_owned = id.to_string();
-        let on_add: Rc<dyn Fn()> = Rc::new(move || {
-            on_select_c(id_owned.clone());
-            if let Some(w) = win_weak.upgrade() {
-                w.close();
-            }
-        });
-        builtins_box.append(&make_picker_row(
-            glyph,
-            &label,
-            id,
-            desc,
-            false,
-            on_add,
-            None,
-        ));
-    }
-    if builtin_count == 0 {
-        let empty = Label::new(Some(tr(
+    // 1. Custom buttons & scripts (shown first when non-empty)
+    if !cfg.custom.is_empty() {
+        let custom_box = Box::new(Orientation::Vertical, 6);
+        custom_box.add_css_class("setup-subcard");
+        custom_box.append(&make_section_header(tr(
             lang,
-            "All built-in modules are already in this zone",
-            "Все встроенные модули уже добавлены в эту зону",
+            "Custom buttons & scripts",
+            "Мои кнопки и скрипты",
         )));
-        empty.add_css_class("card-muted");
-        empty.set_xalign(0.0);
-        builtins_box.append(&empty);
-    }
-    list_root.append(&builtins_box);
 
-    // 2. Groups
-    let available_groups: Vec<(&String, &inerium_tools::bar::BarGroupConfig)> = cfg
-        .groups
-        .iter()
-        .filter(|(name, _)| {
-            let token = format!("group/{name}");
-            !current_zone_items.iter().any(|existing| existing == &token)
-        })
-        .collect();
-
-    if !available_groups.is_empty() {
-        let groups_box = Box::new(Orientation::Vertical, 6);
-        groups_box.add_css_class("setup-subcard");
-        groups_box.append(&make_section_header(tr(lang, "Groups", "Группы")));
-
-        for (name, group_cfg) in available_groups {
-            let token = format!("group/{name}");
-            let label = format_module_label(&token, lang);
-            let members = group_cfg.modules.join(", ");
-            let win_weak = win.downgrade();
-            let on_select_c = Rc::clone(&on_select_rc);
-            let token_c = token.clone();
-            let on_add: Rc<dyn Fn()> = Rc::new(move || {
-                on_select_c(token_c.clone());
-                if let Some(w) = win_weak.upgrade() {
-                    w.close();
-                }
-            });
-            groups_box.append(&make_picker_row(
-                "󰮫",
-                &label,
-                &token,
-                &members,
-                false,
-                on_add,
-                None,
-            ));
-        }
-        list_root.append(&groups_box);
-    }
-
-    // 3. Custom buttons & scripts
-    let custom_box = Box::new(Orientation::Vertical, 6);
-    custom_box.add_css_class("setup-subcard");
-    custom_box.append(&make_section_header(tr(
-        lang,
-        "Custom buttons & scripts",
-        "Мои кнопки и скрипты",
-    )));
-
-    let custom_rows = Box::new(Orientation::Vertical, 6);
-    if cfg.custom.is_empty() {
-        let empty = Label::new(Some(tr(
-            lang,
-            "No custom buttons yet",
-            "Пока нет пользовательских кнопок",
-        )));
-        empty.add_css_class("card-muted");
-        empty.set_xalign(0.0);
-        custom_rows.append(&empty);
-    } else {
+        let custom_rows = Box::new(Orientation::Vertical, 6);
         for (id, custom_cfg) in &cfg.custom {
             let token = format!("custom/{id}");
             let in_zone = current_zone_items.iter().any(|existing| existing == &token);
@@ -526,26 +544,98 @@ pub fn open_add_module_dialog(
 
             custom_rows.append(&row);
         }
+        custom_box.append(&custom_rows);
+        list_root.append(&custom_box);
     }
-    custom_box.append(&custom_rows);
 
-    let open_builder_btn = Button::with_label(tr(
+    // 2. Built-in modules
+    let builtins_box = Box::new(Orientation::Vertical, 6);
+    builtins_box.add_css_class("setup-subcard");
+    builtins_box.append(&make_section_header(tr(
         lang,
-        "+ Create custom button",
-        "+ Создать свою кнопку",
-    ));
-    open_builder_btn.add_css_class("btn-secondary");
-    open_builder_btn.set_halign(Align::Start);
-    {
-        let stack_weak = stack.downgrade();
-        open_builder_btn.connect_clicked(move |_| {
-            if let Some(s) = stack_weak.upgrade() {
-                s.set_visible_child_name("builder");
+        "Built-in modules",
+        "Встроенные модули",
+    )));
+
+    let mut builtin_count = 0usize;
+    for &id in BUILTIN_MODULES {
+        if id != "spacer" && current_zone_items.iter().any(|existing| existing == id) {
+            continue;
+        }
+        builtin_count += 1;
+        let (glyph, desc) = builtin_module_meta(id, lang);
+        let label = format_module_label(id, lang);
+        let win_weak = win.downgrade();
+        let on_select_c = Rc::clone(&on_select_rc);
+        let id_owned = id.to_string();
+        let on_add: Rc<dyn Fn()> = Rc::new(move || {
+            on_select_c(id_owned.clone());
+            if let Some(w) = win_weak.upgrade() {
+                w.close();
             }
         });
+        builtins_box.append(&make_picker_row(
+            glyph,
+            &label,
+            id,
+            desc,
+            false,
+            on_add,
+            None,
+        ));
     }
-    custom_box.append(&open_builder_btn);
-    list_root.append(&custom_box);
+    if builtin_count == 0 {
+        let empty = Label::new(Some(tr(
+            lang,
+            "All built-in modules are already in this zone",
+            "Все встроенные модули уже добавлены в эту зону",
+        )));
+        empty.add_css_class("card-muted");
+        empty.set_xalign(0.0);
+        builtins_box.append(&empty);
+    }
+    list_root.append(&builtins_box);
+
+    // 3. Groups
+    let available_groups: Vec<(&String, &inerium_tools::bar::BarGroupConfig)> = cfg
+        .groups
+        .iter()
+        .filter(|(name, _)| {
+            let token = format!("group/{name}");
+            !current_zone_items.iter().any(|existing| existing == &token)
+        })
+        .collect();
+
+    if !available_groups.is_empty() {
+        let groups_box = Box::new(Orientation::Vertical, 6);
+        groups_box.add_css_class("setup-subcard");
+        groups_box.append(&make_section_header(tr(lang, "Groups", "Группы")));
+
+        for (name, group_cfg) in available_groups {
+            let token = format!("group/{name}");
+            let label = format_module_label(&token, lang);
+            let members = group_cfg.modules.join(", ");
+            let win_weak = win.downgrade();
+            let on_select_c = Rc::clone(&on_select_rc);
+            let token_c = token.clone();
+            let on_add: Rc<dyn Fn()> = Rc::new(move || {
+                on_select_c(token_c.clone());
+                if let Some(w) = win_weak.upgrade() {
+                    w.close();
+                }
+            });
+            groups_box.append(&make_picker_row(
+                "󰮫",
+                &label,
+                &token,
+                &members,
+                false,
+                on_add,
+                None,
+            ));
+        }
+        list_root.append(&groups_box);
+    }
 
     scroll.set_child(Some(&list_root));
     picker_page.append(&scroll);
@@ -569,8 +659,8 @@ pub fn open_add_module_dialog(
 
     let builder_title = Label::new(Some(tr(
         lang,
-        "New custom button",
-        "Новая кастомная кнопка",
+        "New panel button",
+        "Новая кнопка для панели",
     )));
     builder_title.add_css_class("section-label");
     builder_title.set_xalign(0.0);
@@ -585,48 +675,312 @@ pub fn open_add_module_dialog(
         .hexpand(true)
         .build();
 
-    let form = Box::new(Orientation::Vertical, 8);
+    let form = Box::new(Orientation::Vertical, 10);
     form.add_css_class("setup-subcard");
 
-    form.append(&make_form_label(tr(lang, "Button ID", "ID кнопки")));
-    let id_entry = Entry::builder()
-        .placeholder_text("screenshot")
+    // Live panel pill preview
+    let preview_wrap = Box::new(Orientation::Horizontal, 0);
+    preview_wrap.set_halign(Align::Center);
+    let preview_lbl = Label::new(Some(tr(lang, "Preview", "Предпросмотр")));
+    preview_lbl.add_css_class("custom-preview-pill");
+    preview_lbl.add_css_class("card-muted");
+    preview_wrap.append(&preview_lbl);
+    form.append(&preview_wrap);
+
+    // Entries created upfront so presets, icon palette, and preview can wire cleanly
+    let icon_entry = Entry::builder()
+        .width_chars(6)
+        .placeholder_text("󰄀 / ★")
         .css_classes(["setup-entry"])
         .build();
-    form.append(&id_entry);
-
-    form.append(&make_form_label(tr(
-        lang,
-        "Icon or label text",
-        "Иконка или текст",
-    )));
-    let label_entry = Entry::builder()
-        .placeholder_text(tr(lang, "󰄀 or 󰄀 Shot", "󰄀 или 󰄀 Скриншот"))
+    let text_entry = Entry::builder()
+        .hexpand(true)
+        .placeholder_text(tr(lang, "Text (optional)", "Текст (необязательно)"))
         .css_classes(["setup-entry"])
         .build();
-    form.append(&label_entry);
-
-    form.append(&make_form_label(tr(
-        lang,
-        "Click command (optional)",
-        "Команда при клике (необязательно)",
-    )));
     let click_entry = Entry::builder()
         .placeholder_text("uwsm app -- hypr-screenshot area")
         .css_classes(["setup-entry"])
         .build();
-    form.append(&click_entry);
-
-    form.append(&make_form_label(tr(
-        lang,
-        "Tooltip (optional)",
-        "Подсказка / Tooltip (необязательно)",
-    )));
     let tooltip_entry = Entry::builder()
         .placeholder_text(tr(lang, "Take screenshot", "Сделать скриншот"))
         .css_classes(["setup-entry"])
         .build();
+    let id_entry = Entry::builder()
+        .placeholder_text("screenshot")
+        .css_classes(["setup-entry"])
+        .build();
+
+    let id_manual = Rc::new(Cell::new(false));
+    let syncing_id = Rc::new(Cell::new(false));
+
+    // Quick templates (1 click)
+    form.append(&make_form_label(tr(
+        lang,
+        "Quick templates",
+        "Быстрые шаблоны",
+    )));
+    let presets_flow = FlowBox::builder()
+        .selection_mode(SelectionMode::None)
+        .min_children_per_line(2)
+        .max_children_per_line(4)
+        .row_spacing(6)
+        .column_spacing(6)
+        .build();
+
+    struct ButtonPreset {
+        chip_en: &'static str,
+        chip_ru: &'static str,
+        icon: &'static str,
+        text: &'static str,
+        cmd: &'static str,
+        tooltip_en: &'static str,
+        tooltip_ru: &'static str,
+        id: &'static str,
+    }
+    const PRESETS: [ButtonPreset; 4] = [
+        ButtonPreset {
+            chip_en: "󰄀 Screenshot",
+            chip_ru: "󰄀 Скриншот",
+            icon: "󰄀",
+            text: "",
+            cmd: "uwsm app -- hypr-screenshot area",
+            tooltip_en: "Area screenshot",
+            tooltip_ru: "Скриншот области",
+            id: "screenshot",
+        },
+        ButtonPreset {
+            chip_en: "󰆍 Terminal",
+            chip_ru: "󰆍 Терминал",
+            icon: "󰆍",
+            text: "",
+            cmd: "uwsm app -- kitty",
+            tooltip_en: "Terminal",
+            tooltip_ru: "Терминал",
+            id: "terminal",
+        },
+        ButtonPreset {
+            chip_en: "󰉋 Files",
+            chip_ru: "󰉋 Файлы",
+            icon: "󰉋",
+            text: "",
+            cmd: "uwsm app -- dolphin",
+            tooltip_en: "File manager",
+            tooltip_ru: "Файловый менеджер",
+            id: "files",
+        },
+        ButtonPreset {
+            chip_en: "󰅌 Clipboard",
+            chip_ru: "󰅌 Буфер",
+            icon: "󰅌",
+            text: "",
+            cmd: "uwsm app -- inerium-clipboard",
+            tooltip_en: "Clipboard history",
+            tooltip_ru: "История буфера",
+            id: "clipboard",
+        },
+    ];
+
+    for preset in PRESETS {
+        let chip = Button::with_label(tr(lang, preset.chip_en, preset.chip_ru));
+        chip.add_css_class("bg-preset-chip");
+        let icon_w = icon_entry.downgrade();
+        let text_w = text_entry.downgrade();
+        let click_w = click_entry.downgrade();
+        let tooltip_w = tooltip_entry.downgrade();
+        let id_w = id_entry.downgrade();
+        let existing_c = Rc::clone(&existing_custom_ids);
+        let id_manual_c = Rc::clone(&id_manual);
+        let syncing_c = Rc::clone(&syncing_id);
+        chip.connect_clicked(move |_| {
+            if let Some(e) = icon_w.upgrade() {
+                e.set_text(preset.icon);
+            }
+            if let Some(e) = text_w.upgrade() {
+                e.set_text(preset.text);
+            }
+            if let Some(e) = click_w.upgrade() {
+                e.set_text(preset.cmd);
+            }
+            if let Some(e) = tooltip_w.upgrade() {
+                e.set_text(tr(lang, preset.tooltip_en, preset.tooltip_ru));
+            }
+            if let Some(e) = id_w.upgrade() {
+                let suggested = suggest_custom_id(preset.id, preset.cmd, &existing_c.borrow());
+                syncing_c.set(true);
+                e.set_text(&suggested);
+                syncing_c.set(false);
+                id_manual_c.set(false);
+            }
+        });
+        presets_flow.insert(&chip, -1);
+    }
+    form.append(&presets_flow);
+
+    // Icon + Text row
+    form.append(&make_form_label(tr(
+        lang,
+        "Icon and label text",
+        "Символ и текст кнопки",
+    )));
+    let label_row = Box::new(Orientation::Horizontal, 6);
+    label_row.append(&icon_entry);
+
+    let clear_icon_btn = Button::with_label("✕");
+    clear_icon_btn.add_css_class("panel-zone-btn");
+    clear_icon_btn.set_valign(Align::Center);
+    clear_icon_btn.set_tooltip_text(Some(tr(lang, "Clear icon", "Очистить иконку")));
+    {
+        let icon_w = icon_entry.downgrade();
+        clear_icon_btn.connect_clicked(move |_| {
+            if let Some(e) = icon_w.upgrade() {
+                e.set_text("");
+            }
+        });
+    }
+    label_row.append(&clear_icon_btn);
+    label_row.append(&text_entry);
+    form.append(&label_row);
+
+    // 20-icon palette
+    let icon_palette = FlowBox::builder()
+        .selection_mode(SelectionMode::None)
+        .min_children_per_line(6)
+        .max_children_per_line(10)
+        .row_spacing(4)
+        .column_spacing(4)
+        .build();
+
+    const ICON_CHOICES: [(&str, &str, &str); 20] = [
+        ("󰄀", "Screenshot / Camera", "Скриншот / Камера"),
+        ("󰆍", "Terminal", "Терминал"),
+        ("󰉋", "Files / Folder", "Файлы / Папка"),
+        ("󰅌", "Clipboard", "Буфер обмена"),
+        ("󰖟", "Browser / Web", "Браузер / Сеть"),
+        ("󰎈", "Media / Music", "Медиа / Музыка"),
+        ("󰕾", "Audio / Volume", "Звук / Громкость"),
+        ("󰌾", "Lock", "Блокировка"),
+        ("⏻", "Power", "Питание"),
+        ("󰒓", "Settings", "Настройки"),
+        ("󰍉", "Search", "Поиск"),
+        ("󰂚", "Notifications", "Уведомления"),
+        ("󰖩", "Wi-Fi / Network", "Wi-Fi / Сеть"),
+        ("󰂯", "Bluetooth", "Bluetooth"),
+        ("󰍹", "Display", "Экран"),
+        ("󰃭", "Calendar", "Календарь"),
+        ("󰈙", "Notes / Document", "Заметки / Документ"),
+        ("󰑐", "Refresh / Sync", "Обновить / Синхронизация"),
+        ("󰓎", "Star / Favorite", "Избранное"),
+        ("󰐊", "Run / Play", "Запуск / Воспроизведение"),
+    ];
+
+    for (glyph, tip_en, tip_ru) in ICON_CHOICES {
+        let pick_btn = Button::with_label(glyph);
+        pick_btn.add_css_class("icon-pick-btn");
+        pick_btn.set_tooltip_text(Some(tr(lang, tip_en, tip_ru)));
+        let icon_w = icon_entry.downgrade();
+        pick_btn.connect_clicked(move |_| {
+            if let Some(e) = icon_w.upgrade() {
+                e.set_text(glyph);
+            }
+        });
+        icon_palette.insert(&pick_btn, -1);
+    }
+    form.append(&icon_palette);
+
+    // Live preview updates
+    let update_preview = {
+        let icon_w = icon_entry.downgrade();
+        let text_w = text_entry.downgrade();
+        let preview_w = preview_lbl.downgrade();
+        Rc::new(move || {
+            let (Some(i_e), Some(t_e), Some(p_l)) =
+                (icon_w.upgrade(), text_w.upgrade(), preview_w.upgrade())
+            else {
+                return;
+            };
+            let composed = compose_custom_label(&i_e.text(), &t_e.text());
+            if composed.is_empty() {
+                p_l.set_text(tr(lang, "Preview", "Предпросмотр"));
+                p_l.add_css_class("card-muted");
+            } else {
+                p_l.set_text(&composed);
+                p_l.remove_css_class("card-muted");
+            }
+        })
+    };
+    {
+        let upd = Rc::clone(&update_preview);
+        icon_entry.connect_changed(move |_| upd());
+    }
+
+    // Action & details
+    form.append(&make_form_label(tr(
+        lang,
+        "Click command (optional)",
+        "Команда при клике",
+    )));
+    form.append(&click_entry);
+
+    form.append(&make_form_label(tr(
+        lang,
+        "Hover tooltip (optional)",
+        "Подсказка при наведении",
+    )));
     form.append(&tooltip_entry);
+
+    form.append(&make_form_label(tr(
+        lang,
+        "Button ID (bar.toml)",
+        "ID кнопки (bar.toml)",
+    )));
+    form.append(&id_entry);
+
+    // Auto-suggest ID while user hasn't edited id_entry manually
+    {
+        let id_manual_c = Rc::clone(&id_manual);
+        let syncing_c = Rc::clone(&syncing_id);
+        id_entry.connect_changed(move |e| {
+            if !syncing_c.get() {
+                id_manual_c.set(!e.text().trim().is_empty());
+            }
+        });
+    }
+
+    let refresh_suggested_id = {
+        let text_w = text_entry.downgrade();
+        let click_w = click_entry.downgrade();
+        let id_w = id_entry.downgrade();
+        let existing_c = Rc::clone(&existing_custom_ids);
+        let id_manual_c = Rc::clone(&id_manual);
+        let syncing_c = Rc::clone(&syncing_id);
+        Rc::new(move || {
+            if id_manual_c.get() {
+                return;
+            }
+            let (Some(t_e), Some(c_e), Some(i_e)) =
+                (text_w.upgrade(), click_w.upgrade(), id_w.upgrade())
+            else {
+                return;
+            };
+            let suggested = suggest_custom_id(&t_e.text(), &c_e.text(), &existing_c.borrow());
+            syncing_c.set(true);
+            i_e.set_text(&suggested);
+            syncing_c.set(false);
+        })
+    };
+    {
+        let upd = Rc::clone(&update_preview);
+        let ref_id = Rc::clone(&refresh_suggested_id);
+        text_entry.connect_changed(move |_| {
+            upd();
+            ref_id();
+        });
+    }
+    {
+        let ref_id = Rc::clone(&refresh_suggested_id);
+        click_entry.connect_changed(move |_| ref_id());
+    }
 
     // Optional dynamic script section
     let script_toggle = ToggleButton::with_label(tr(
@@ -710,7 +1064,14 @@ pub fn open_add_module_dialog(
                 err_lbl.set_visible(true);
             };
 
-            let id = match normalize_custom_id(&id_entry.text()) {
+            let raw_id = id_entry.text();
+            let id_candidate = if raw_id.trim().is_empty() {
+                suggest_custom_id(&text_entry.text(), &click_entry.text(), &existing_ids_c.borrow())
+            } else {
+                raw_id.to_string()
+            };
+
+            let id = match normalize_custom_id(&id_candidate) {
                 Ok(id) => id,
                 Err(_) => {
                     show_err(tr(
@@ -749,8 +1110,9 @@ pub fn open_add_module_dialog(
                 }
             };
 
+            let label = compose_custom_label(&icon_entry.text(), &text_entry.text());
             let custom_cfg = match build_custom_module_config(
-                &label_entry.text(),
+                &label,
                 &click_entry.text(),
                 &tooltip_entry.text(),
                 &exec_entry.text(),
@@ -778,8 +1140,7 @@ pub fn open_add_module_dialog(
     stack.add_named(&builder_page, Some("builder"));
     stack.set_visible_child_name("picker");
 
-    card.append(&stack);
-    shell.append(&card);
+    shell.append(&stack);
     win.set_child(Some(&shell));
     win.present();
 }
@@ -896,5 +1257,46 @@ mod tests {
             assert!(!desc_ru.is_empty(), "missing RU desc for {id}");
         }
         assert_eq!(builtin_module_meta("unknown", Lang::En), ("", ""));
+    }
+
+    #[test]
+    fn compose_custom_label_joins_and_trims_parts() {
+        assert_eq!(compose_custom_label(" 󰄀 ", " Shot "), "󰄀 Shot");
+        assert_eq!(compose_custom_label(" 󰄀 ", "   "), "󰄀");
+        assert_eq!(compose_custom_label("  ", " Shot "), "Shot");
+        assert_eq!(compose_custom_label("  ", "  "), "");
+    }
+
+    #[test]
+    fn suggest_custom_id_uses_text_or_cmd_and_resolves_collisions() {
+        let mut existing = BTreeSet::new();
+        assert_eq!(
+            suggest_custom_id("My Shot!", "uwsm app -- hypr-screenshot area", &existing),
+            "my-shot"
+        );
+        assert_eq!(
+            suggest_custom_id("Скриншот", "uwsm app -- hypr-screenshot area", &existing),
+            "hypr-screenshot"
+        );
+        assert_eq!(
+            suggest_custom_id("", "env sh -c /usr/bin/kitty --title hi", &existing),
+            "kitty"
+        );
+        assert_eq!(suggest_custom_id("", "   ", &existing), "button");
+
+        existing.insert("hypr-screenshot".to_string());
+        existing.insert("hypr-screenshot-2".to_string());
+        assert_eq!(
+            suggest_custom_id("", "uwsm app -- hypr-screenshot area", &existing),
+            "hypr-screenshot-3"
+        );
+
+        let long_text = "abcdefghijklmnopqrstuvwxyz0123456789";
+        let first_long = suggest_custom_id(long_text, "", &existing);
+        assert!(first_long.len() <= 28);
+        existing.insert(first_long.clone());
+        let second_long = suggest_custom_id(long_text, "", &existing);
+        assert!(second_long.len() <= MAX_CUSTOM_ID_LEN);
+        assert!(second_long.ends_with("-2"));
     }
 }

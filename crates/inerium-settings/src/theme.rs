@@ -738,6 +738,36 @@ popover.color-popover > contents {
     background-color: @cc_surface_hover;
     border-color: @cc_primary;
 }
+
+.custom-preview-pill {
+    min-height: 28px;
+    padding: 4px 14px;
+    border-radius: 10px;
+    background-color: @cc_surface;
+    border: 1px solid @cc_primary_border;
+    color: @cc_fg_bright;
+    font-weight: 600;
+}
+
+.icon-pick-btn {
+    min-width: 28px;
+    min-height: 28px;
+    padding: 2px;
+    border-radius: 7px;
+    border: 1px solid @cc_line;
+    background-image: none;
+    background-color: @cc_bg;
+    box-shadow: none;
+    color: @cc_fg;
+    font-size: 14px;
+    transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease;
+}
+.icon-pick-btn:hover {
+    background-image: none;
+    background-color: @cc_surface_hover;
+    border-color: @cc_primary;
+    color: @cc_fg_bright;
+}
 "#;
 
 #[allow(dead_code)]
