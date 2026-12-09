@@ -25,7 +25,7 @@ case "${1:-}" in
         else
             echo -n "Isolated Network (novpn / Direct Internet): "
         fi
-        if ip netns list | grep -qw "novpn"; then
+        if grep -qw "novpn" < <(ip netns list); then
             sudo /usr/bin/novpn-exec curl -s --max-time 3 https://ifconfig.me 2>/dev/null || { if is_ru; then echo "нет связи в novpn"; else echo "no connection in novpn"; fi; }
         else
             if is_ru; then echo "служба novpn остановлена"; else echo "novpn service stopped"; fi

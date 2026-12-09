@@ -19,7 +19,7 @@ while iptables -D FORWARD -o veth-host -m conntrack --ctstate RELATED,ESTABLISHE
 
 # Flush any novpn nat masquerade rules
 while iptables -t nat -D POSTROUTING -s 10.200.1.0/24 ! -o amn0 -j MASQUERADE 2>/dev/null; do :; done
-while iptables -t nat -S POSTROUTING 2>/dev/null | grep -q -- "-s 10.200.1.0/24"; do
+while grep -q -- "-s 10.200.1.0/24" < <(iptables -t nat -S POSTROUTING 2>/dev/null); do
     rule_str="$(iptables -t nat -S POSTROUTING 2>/dev/null | grep -- "-s 10.200.1.0/24" | head -n1 | sed 's/^-A //')"
     [[ -n "$rule_str" ]] || break
     read -ra rule_args <<< "$rule_str"

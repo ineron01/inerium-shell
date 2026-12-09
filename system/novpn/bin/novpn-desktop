@@ -56,7 +56,7 @@ find_installed_browsers() {
                 fi
 
                 local exec_line
-                exec_line="$(echo "$entry_section" | grep -m1 '^Exec=' | cut -d= -f2- || true)"
+                exec_line="$(grep -m1 '^Exec=' <<< "$entry_section" | cut -d= -f2- || true)"
                 [[ -z "$exec_line" ]] && continue
 
                 local -a exec_words=()
@@ -86,12 +86,12 @@ find_installed_browsers() {
 
                 local name=""
                 if is_ru; then
-                    name="$(echo "$entry_section" | grep -m1 '^Name\[ru\]=' | cut -d= -f2- || true)"
+                    name="$(grep -m1 '^Name\[ru\]=' <<< "$entry_section" | cut -d= -f2- || true)"
                 fi
-                [[ -z "$name" ]] && name="$(echo "$entry_section" | grep -m1 '^Name=' | cut -d= -f2- || echo "$bin_name")"
+                [[ -z "$name" ]] && name="$(grep -m1 '^Name=' <<< "$entry_section" | cut -d= -f2- || echo "$bin_name")"
 
                 local icon
-                icon="$(echo "$entry_section" | grep -m1 '^Icon=' | cut -d= -f2- || echo "$bin_name")"
+                icon="$(grep -m1 '^Icon=' <<< "$entry_section" | cut -d= -f2- || echo "$bin_name")"
 
                 echo "$bin_name|$name|$icon|$f"
             fi
@@ -321,8 +321,8 @@ NAME_EN=""
 NAME_RU=""
 if [[ -n "$DESKTOP_PATH" && -f "$DESKTOP_PATH" ]]; then
     DESKTOP_ENTRY_CONTENT="$(sed -e '/^\[Desktop Action/,$d' "$DESKTOP_PATH" 2>/dev/null || true)"
-    NAME_EN="$(printf '%s\n' "$DESKTOP_ENTRY_CONTENT" | grep -m1 '^Name=' | cut -d= -f2- || true)"
-    NAME_RU="$(printf '%s\n' "$DESKTOP_ENTRY_CONTENT" | grep -m1 '^Name\[ru\]=' | cut -d= -f2- || true)"
+    NAME_EN="$(grep -m1 '^Name=' <<< "$DESKTOP_ENTRY_CONTENT" | cut -d= -f2- || true)"
+    NAME_RU="$(grep -m1 '^Name\[ru\]=' <<< "$DESKTOP_ENTRY_CONTENT" | cut -d= -f2- || true)"
 fi
 [[ -z "$NAME_EN" ]] && NAME_EN="$DISPLAY_NAME"
 [[ -z "$NAME_RU" ]] && NAME_RU="$NAME_EN"

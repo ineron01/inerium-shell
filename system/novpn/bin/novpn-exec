@@ -7,7 +7,7 @@ if [[ $# -eq 0 ]]; then
 fi
 
 # 1. Ensure novpn is active
-if ! ip netns list | grep -qw "novpn"; then
+if ! grep -qw "novpn" < <(ip netns list); then
     systemctl start novpn.service
 fi
 
