@@ -210,8 +210,10 @@ struct UiRefs {
     height_val: glib::WeakRef<Label>,
     margin_top_scale: glib::WeakRef<Scale>,
     margin_top_val: glib::WeakRef<Label>,
+    mtop_row: glib::WeakRef<Box>,
     margin_bottom_scale: glib::WeakRef<Scale>,
     margin_bottom_val: glib::WeakRef<Label>,
+    mbot_row: glib::WeakRef<Box>,
     margin_x_scale: glib::WeakRef<Scale>,
     margin_x_val: glib::WeakRef<Label>,
     spacing_scale: glib::WeakRef<Scale>,
@@ -466,6 +468,12 @@ fn sync_all_ui(ctx: &SharedCtx, cfg: &BarConfig, sensitive: Option<bool>) {
         if let Some(s) = sensitive {
             bottom.set_sensitive(s);
         }
+    }
+    if let Some(mtop_row) = ctx.refs.mtop_row.upgrade() {
+        mtop_row.set_visible(cfg.bar.position == BarPosition::Top);
+    }
+    if let Some(mbot_row) = ctx.refs.mbot_row.upgrade() {
+        mbot_row.set_visible(cfg.bar.position == BarPosition::Bottom);
     }
 
     if let Some(dd) = ctx.refs.distro_dd.upgrade() {
@@ -878,8 +886,10 @@ pub fn build_panel_tab(status_cb: StatusCallback, lang: Lang) -> ScrolledWindow 
         height_val: height_val.downgrade(),
         margin_top_scale: margin_top_scale.downgrade(),
         margin_top_val: margin_top_val.downgrade(),
+        mtop_row: mtop_row.downgrade(),
         margin_bottom_scale: margin_bottom_scale.downgrade(),
         margin_bottom_val: margin_bottom_val.downgrade(),
+        mbot_row: mbot_row.downgrade(),
         margin_x_scale: margin_x_scale.downgrade(),
         margin_x_val: margin_x_val.downgrade(),
         spacing_scale: spacing_scale.downgrade(),

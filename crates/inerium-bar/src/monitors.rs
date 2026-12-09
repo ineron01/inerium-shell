@@ -392,14 +392,14 @@ fn apply_bar_geometry(
             window.set_anchor(Edge::Bottom, false);
             window.set_margin(Edge::Top, resolved.margin_top);
             window.set_margin(Edge::Bottom, 0);
-            window.set_exclusive_zone(height + resolved.margin_top);
+            window.set_exclusive_zone(height);
         }
         BarPosition::Bottom => {
             window.set_anchor(Edge::Top, false);
             window.set_anchor(Edge::Bottom, true);
             window.set_margin(Edge::Top, 0);
             window.set_margin(Edge::Bottom, resolved.margin_bottom);
-            window.set_exclusive_zone(height + resolved.margin_bottom);
+            window.set_exclusive_zone(height);
         }
     }
 
@@ -411,6 +411,7 @@ fn apply_bar_geometry(
     left_box.set_spacing(resolved.spacing);
     center_box.set_spacing(resolved.spacing);
     right_box.set_spacing(resolved.spacing);
+    window.queue_resize();
 }
 
 fn create_bar_window(

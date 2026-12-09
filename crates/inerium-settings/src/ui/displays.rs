@@ -730,6 +730,7 @@ pub fn build_displays_tab(
                     vrr_switch.add_css_class("setup-switch");
                     vrr_switch.set_active(cfg.vrr);
                     vrr_switch.set_valign(Align::Center);
+                    vrr_switch.set_halign(Align::Start);
                     controls.insert(&labeled_field("VRR", &vrr_switch), -1);
 
                     if managed_overlay {

@@ -235,6 +235,7 @@ fn build_shell(
     sidebar.add_css_class("setup-sidebar");
     sidebar.set_width_request(152);
     sidebar.set_vexpand(true);
+    sidebar.set_hexpand(false);
 
     let tab_displays_btn = make_sidebar_btn(tr(lang, "󰍹  Displays", "󰍹  Мониторы"));
     let tab_appearance_btn = make_sidebar_btn(tr(lang, "󰸉  Appearance", "󰸉  Оформление"));
@@ -286,6 +287,7 @@ fn build_shell(
         .hscrollbar_policy(PolicyType::Never)
         .vscrollbar_policy(PolicyType::Automatic)
         .vexpand(true)
+        .hexpand(false)
         .propagate_natural_width(true)
         .build();
     sidebar_scroll.set_child(Some(&sidebar));
