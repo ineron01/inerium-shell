@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - **Inerium Bar & Settings (`window_gap`)**: Added a signed inner gap control (`-32..=32`) in `bar.toml`, `inerium-bar` exclusive-zone geometry, and the `inerium-settings` Panel tab so tiled windows can be pulled closer to (or pushed away from) the panel.
+- **Lock-Key OSD (`inerium-shell`)**: Added an event-driven `EV_LED` + `/dev/input` `inotify` watcher in `osd_watchers.rs` for `CapsLock`, `NumLock`, and `ScrollLock` OSD notifications across hotplugged keyboards.
 
 ### Fixed
 - **Launcher Duplicate Icon Cleanup**: Automatically remove stale `/usr/local/share/applications/inerium-setup.desktop` during package `post_upgrade` and detect it in `inerium check`.
