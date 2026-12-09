@@ -12,7 +12,7 @@ is_ru() {
     [[ "$loc" == ru* || "$loc" == RU* ]]
 }
 
-configured() { rclone listremotes 2>/dev/null | grep -qx 'gdrive:'; }
+configured() { grep -qx 'gdrive:' < <(rclone listremotes 2>/dev/null); }
 if [[ "${1:-}" == --check ]]; then
     configured || exit 1
     if systemctl --user cat gdrive.service >/dev/null 2>&1; then
