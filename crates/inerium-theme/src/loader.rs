@@ -15,6 +15,29 @@ pub fn parse_theme_toml(content: &str) -> Result<ThemeConfig, String> {
     toml::from_str::<ThemeConfig>(content).map_err(|e| format!("Failed to parse theme TOML: {e}"))
 }
 
+/// Serializes a theme configuration into pretty TOML with a trailing newline.
+pub fn serialize_theme_toml(theme: &ThemeConfig) -> Result<String, String> {
+    let mut out = toml::to_string_pretty(theme)
+        .map_err(|e| format!("Failed to serialize theme TOML: {e}"))?;
+    if !out.ends_with('\n') {
+        out.push('\n');
+    }
+    Ok(out)
+}
+
+/// Atomically writes a theme TOML file, refusing to overwrite symlinks.
+pub fn save_theme_toml_to(path: &Path, theme: &ThemeConfig) -> Result<(), String> {
+    if path.is_symlink() {
+        return Err(format!(
+            "Refusing to overwrite symlinked theme file: {}",
+            path.display()
+        ));
+    }
+    let content = serialize_theme_toml(theme)?;
+    crate::apply::atomic_write(path, &content)
+        .map_err(|e| format!("Failed to write theme file {}: {e}", path.display()))
+}
+
 pub fn get_home() -> PathBuf {
     std::env::var_os("HOME")
         .map(PathBuf::from)
@@ -279,5 +302,39 @@ mod tests {
 
             assert!(kitty.contains("font_size 11.0"), "Kitty config for {filename} should emit font_size 11.0");
         }
+    }
+
+    #[test]
+    fn test_serialize_and_save_theme_toml_roundtrip() {
+        let base = parse_theme_toml(EMBEDDED_DRAGON).expect("embedded dragon must parse");
+        let serialized = serialize_theme_toml(&base).expect("serialize_theme_toml must succeed");
+        assert!(serialized.ends_with('\n'));
+
+        let parsed = parse_theme_toml(&serialized).expect("roundtrip parse must succeed");
+        assert_eq!(parsed.theme.id, base.theme.id);
+        assert_eq!(parsed.theme.name, base.theme.name);
+        assert_eq!(parsed.palette.bg_canvas, base.palette.bg_canvas);
+        assert_eq!(parsed.palette.accent_blue, base.palette.accent_blue);
+
+        let temp_base = std::env::temp_dir().join(format!(
+            "inerium-test-save-theme-{}",
+            std::process::id()
+        ));
+        let _ = fs::create_dir_all(&temp_base);
+        let file_path = temp_base.join("roundtrip.toml");
+
+        save_theme_toml_to(&file_path, &base).expect("save_theme_toml_to must succeed");
+        let on_disk = fs::read_to_string(&file_path).expect("read saved theme");
+        assert_eq!(on_disk, serialized);
+
+        #[cfg(unix)]
+        {
+            let link_path = temp_base.join("linked.toml");
+            let _ = std::os::unix::fs::symlink(&file_path, &link_path);
+            let err = save_theme_toml_to(&link_path, &base).unwrap_err();
+            assert!(err.contains("symlink"));
+        }
+
+        let _ = fs::remove_dir_all(&temp_base);
     }
 }

@@ -342,6 +342,14 @@ impl WeakColorPicker {
 
 impl IneriumColorPicker {
     pub fn new(initial: (u8, u8, u8)) -> Self {
+        Self::build_picker(initial, true)
+    }
+
+    pub fn new_manual_presets(initial: (u8, u8, u8)) -> Self {
+        Self::build_picker(initial, false)
+    }
+
+    fn build_picker(initial: (u8, u8, u8), auto_presets: bool) -> Self {
         let (h, s, v) = rgb_to_hsv(initial.0, initial.1, initial.2);
 
         let button = Button::new();
@@ -714,36 +722,44 @@ impl IneriumColorPicker {
             });
         }
 
-        // Async initial preset load (no blocking I/O on GTK main thread)
-        {
-            let weak_c = inner_weak.clone();
-            glib::MainContext::default().spawn_local(async move {
-                let Ok(presets) = gio::spawn_blocking(load_active_theme_presets).await else {
-                    return;
-                };
-                PickerInner::populate_presets(&weak_c, &presets);
-            });
-        }
-
-        // Theme change listener to refresh presets asynchronously
-        {
-            let weak_c = inner_weak;
-            crate::theme::add_theme_listener(move || {
-                if weak_c.upgrade().is_none() {
-                    return false;
-                }
-                let weak_inner = weak_c.clone();
+        if auto_presets {
+            // Async initial preset load (no blocking I/O on GTK main thread)
+            {
+                let weak_c = inner_weak.clone();
                 glib::MainContext::default().spawn_local(async move {
                     let Ok(presets) = gio::spawn_blocking(load_active_theme_presets).await else {
                         return;
                     };
-                    PickerInner::populate_presets(&weak_inner, &presets);
+                    PickerInner::populate_presets(&weak_c, &presets);
                 });
-                true
-            });
+            }
+
+            // Theme change listener to refresh presets asynchronously
+            {
+                let weak_c = inner_weak;
+                crate::theme::add_theme_listener(move || {
+                    if weak_c.upgrade().is_none() {
+                        return false;
+                    }
+                    let weak_inner = weak_c.clone();
+                    glib::MainContext::default().spawn_local(async move {
+                        let Ok(presets) = gio::spawn_blocking(load_active_theme_presets).await
+                        else {
+                            return;
+                        };
+                        PickerInner::populate_presets(&weak_inner, &presets);
+                    });
+                    true
+                });
+            }
         }
 
         Self { button, inner }
+    }
+
+    pub fn set_presets(&self, presets: &[(u8, u8, u8)]) {
+        let weak = Rc::downgrade(&self.inner);
+        PickerInner::populate_presets(&weak, presets);
     }
 
     pub fn widget(&self) -> &Button {

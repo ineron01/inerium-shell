@@ -313,6 +313,63 @@ pub fn build_theme_card(status_cb: &StatusCallback, lang: Lang) -> Box {
 
     theme_card.append(&themes_flow);
 
+    let studio_toggle_btn = gtk4::ToggleButton::builder()
+        .label(tr(lang, "󰏘 Palette Studio ▾", "󰏘 Редактор палитры ▾"))
+        .active(false)
+        .halign(gtk4::Align::Start)
+        .build();
+    studio_toggle_btn.add_css_class("flat-btn");
+    theme_card.append(&studio_toggle_btn);
+
+    let refresh_themes_list: Rc<dyn Fn()> = {
+        let flow_w = themes_flow.downgrade();
+        let sel_id_c = selected_theme.clone();
+        let sel_name_c = selected_theme_name.clone();
+        let is_applying_c = is_applying.clone();
+        let watch_btn_w = watch_toggle_btn.downgrade();
+        let restart_watch_c = restart_watch.clone();
+        let status_c = status_cb.clone();
+        Rc::new(move || {
+            let (Some(flow), Some(watch_btn)) = (flow_w.upgrade(), watch_btn_w.upgrade()) else {
+                return;
+            };
+            populate_setup_themes(
+                &flow,
+                &sel_id_c,
+                &sel_name_c,
+                &is_applying_c,
+                &watch_btn,
+                &restart_watch_c,
+                &status_c,
+                lang,
+            );
+        })
+    };
+
+    let studio_revealer = gtk4::Revealer::builder()
+        .transition_type(gtk4::RevealerTransitionType::SlideDown)
+        .transition_duration(180)
+        .reveal_child(false)
+        .build();
+    let studio_widget = super::theme_studio::build_theme_studio(status_cb, lang, refresh_themes_list);
+    studio_revealer.set_child(Some(&studio_widget));
+    theme_card.append(&studio_revealer);
+
+    {
+        let rev_weak = studio_revealer.downgrade();
+        studio_toggle_btn.connect_toggled(move |btn| {
+            let expanded = btn.is_active();
+            if let Some(rev) = rev_weak.upgrade() {
+                rev.set_reveal_child(expanded);
+            }
+            btn.set_label(if expanded {
+                tr(lang, "󰏘 Palette Studio ▴", "󰏘 Редактор палитры ▴")
+            } else {
+                tr(lang, "󰏘 Palette Studio ▾", "󰏘 Редактор палитры ▾")
+            });
+        });
+    }
+
     let watch_child_cleanup = watch_child.clone();
     let watch_poll_cleanup = watch_poll_id.clone();
     theme_card.connect_destroy(move |_| {
