@@ -9,6 +9,12 @@ EOF
 }
 
 post_upgrade() {
+    if [[ -e /usr/local/share/applications/inerium-setup.desktop || -L /usr/local/share/applications/inerium-setup.desktop ]]; then
+        rm -f /usr/local/share/applications/inerium-setup.desktop
+        if command -v update-desktop-database >/dev/null 2>&1; then
+            update-desktop-database -q /usr/local/share/applications || true
+        fi
+    fi
     cat <<'EOF'
 ==> Inerium Shell upgraded.
     If you updated from an older version, run:

@@ -649,8 +649,11 @@ fn check_shadowing(home: &Path, fix: bool, counters: &mut CheckCounters) {
 
     let sys_settings_desktop = Path::new("/usr/share/applications/inerium-settings.desktop");
     let loc_setup_desktop = inerium_hw::sysfs::data_dir().join("applications/inerium-setup.desktop");
+    let sys_local_setup_desktop = Path::new("/usr/local/share/applications/inerium-setup.desktop");
     let desktop_shadow_exists =
         sys_settings_desktop.exists() && (loc_setup_desktop.exists() || loc_setup_desktop.is_symlink());
+    let sys_local_desktop_shadow = sys_settings_desktop.exists()
+        && (sys_local_setup_desktop.exists() || sys_local_setup_desktop.is_symlink());
     if desktop_shadow_exists {
         if fix {
             match clean_shadow_path(&loc_setup_desktop, home) {
@@ -676,8 +679,37 @@ fn check_shadowing(home: &Path, fix: bool, counters: &mut CheckCounters) {
             ));
         }
     }
+    if sys_local_desktop_shadow {
+        if fix {
+            match fs::remove_file(sys_local_setup_desktop) {
+                Ok(()) => counters.ok(&format!(
+                    "{}: {}",
+                    tr("Removed legacy desktop file", "Удалён устаревший desktop-файл"),
+                    sys_local_setup_desktop.display()
+                )),
+                Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => counters.warn(&format!(
+                    "{}: {} (sudo rm -f {})",
+                    tr("Legacy desktop shadow requires root", "Для удаления устаревшего desktop-файла нужны права root"),
+                    sys_local_setup_desktop.display(),
+                    sys_local_setup_desktop.display()
+                )),
+                Err(e) => counters.fail(&format!("{}: {e}", sys_local_setup_desktop.display())),
+            }
+        } else {
+            counters.warn(&format!(
+                "{}: {} (sudo rm -f {})",
+                tr("Legacy desktop shadow", "Устаревший теневой desktop-файл"),
+                sys_local_setup_desktop.display(),
+                sys_local_setup_desktop.display()
+            ));
+        }
+    }
 
-    if bin_shadows.is_empty() && unit_shadows.is_empty() && !desktop_shadow_exists {
+    if bin_shadows.is_empty()
+        && unit_shadows.is_empty()
+        && !desktop_shadow_exists
+        && !sys_local_desktop_shadow
+    {
         counters.ok(tr(
             "Shadowing: no local overrides shadowing system packages",
             "Тени: локальных перекрытий системных пакетов не обнаружено",
