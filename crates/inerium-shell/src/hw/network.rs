@@ -271,7 +271,6 @@ impl NetworkConnectivity {
         }
     }
 
-    #[allow(dead_code)]
     pub fn needs_portal_login(self) -> bool {
         matches!(self, Self::Portal | Self::Limited)
     }
@@ -769,9 +768,7 @@ fn nmcli_error_message(out: &Output) -> String {
 pub enum EapMethod {
     #[default]
     PeapMschapv2,
-    #[allow(dead_code)]
     TtlsPap,
-    #[allow(dead_code)]
     TtlsMschapv2,
 }
 
@@ -947,11 +944,32 @@ pub fn key_mgmt_for_security(security: &str) -> &'static str {
     }
 }
 
+pub fn build_psk_modify_args(uuid: &str, security: &str) -> Vec<String> {
+    vec![
+        "connection".to_string(),
+        "modify".to_string(),
+        "uuid".to_string(),
+        uuid.to_string(),
+        "wifi-sec.key-mgmt".to_string(),
+        key_mgmt_for_security(security).to_string(),
+        "wifi-sec.psk".to_string(),
+        String::new(),
+        "wifi-sec.psk-flags".to_string(),
+        "0".to_string(),
+    ]
+}
+
 pub fn connect_psk_wifi(ssid: &str, password: &str, security: &str) -> Result<(), String> {
     let existing_uuid = find_wifi_connection_uuid_by_ssid(ssid);
     let existed = existing_uuid.is_some();
 
     let uuid = if let Some(uuid) = existing_uuid {
+        let mod_args = build_psk_modify_args(&uuid, security);
+        let mod_refs: Vec<&str> = mod_args.iter().map(String::as_str).collect();
+        let out = run_nmcli(5, &mod_refs).map_err(|e| e.to_string())?;
+        if !out.status.success() {
+            return Err(nmcli_error_message(&out));
+        }
         uuid
     } else {
         let key_mgmt = key_mgmt_for_security(security);
@@ -1349,5 +1367,22 @@ mod tests {
         assert!(NetworkConnectivity::Portal.needs_portal_login());
         assert!(NetworkConnectivity::Limited.needs_portal_login());
         assert!(!NetworkConnectivity::Unknown.needs_portal_login());
+    }
+
+    #[test]
+    fn test_build_psk_modify_args() {
+        let wpa2 = build_psk_modify_args("uuid-wpa2", "WPA2");
+        assert_eq!(
+            &wpa2[..4],
+            &["connection", "modify", "uuid", "uuid-wpa2"]
+        );
+        assert!(pair_exists(&wpa2, "wifi-sec.key-mgmt", "wpa-psk"));
+        assert!(pair_exists(&wpa2, "wifi-sec.psk", ""));
+        assert!(pair_exists(&wpa2, "wifi-sec.psk-flags", "0"));
+
+        let wpa3 = build_psk_modify_args("uuid-wpa3", "WPA3 SAE");
+        assert!(pair_exists(&wpa3, "wifi-sec.key-mgmt", "sae"));
+        assert!(pair_exists(&wpa3, "wifi-sec.psk", ""));
+        assert!(pair_exists(&wpa3, "wifi-sec.psk-flags", "0"));
     }
 }

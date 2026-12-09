@@ -166,9 +166,9 @@ pub fn parse_cmd_output(res: Result<std::process::Output, std::io::Error>) -> (b
             if r.status.success() {
                 (true, String::new())
             } else {
-                let err = String::from_utf8_lossy(&r.stderr).trim().to_string();
+                let err = hw::network::clean_nmcli_error(&String::from_utf8_lossy(&r.stderr));
                 let msg = if err.is_empty() {
-                    String::from_utf8_lossy(&r.stdout).trim().to_string()
+                    hw::network::clean_nmcli_error(&String::from_utf8_lossy(&r.stdout))
                 } else {
                     err
                 };

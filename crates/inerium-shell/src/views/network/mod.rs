@@ -177,8 +177,11 @@ pub enum NetworkMsg {
         hotspot_active: bool,
     },
     SelectAp(WifiAp),
+    EditSavedCredentials(String),
     OpenCaptivePortal,
+    SelectEapMethod(hw::EapMethod),
     IdentityInput(String),
+    AnonymousIdentityInput(String),
     PasswordInput(String),
     ToggleNoCaCert,
     SubmitAuth(String),
@@ -241,6 +244,42 @@ fn sync_header_ui(widgets: &ViewWidgets, state: &NetworkState) {
     });
 }
 
+fn compute_scroll_target_for_card(
+    prev_val: f64,
+    viewport_h: f64,
+    max_val: f64,
+    card_top: f64,
+    card_bottom: f64,
+) -> f64 {
+    if card_bottom > prev_val + viewport_h {
+        (card_bottom - viewport_h + 12.0).clamp(0.0, max_val)
+    } else if card_top < prev_val {
+        card_top.clamp(0.0, max_val)
+    } else {
+        prev_val.clamp(0.0, max_val)
+    }
+}
+
+fn apply_card_scroll(
+    vadj: &gtk4::Adjustment,
+    list_box: &gtk4::Box,
+    exp: Option<&gtk4::Box>,
+    prev_val: f64,
+) {
+    let max_val = (vadj.upper() - vadj.page_size()).max(0.0);
+    if let Some(exp_w) = exp
+        && let Some(rect) = exp_w.compute_bounds(list_box)
+    {
+        let card_top = f64::from(rect.y());
+        let card_bottom = card_top + f64::from(rect.height());
+        let target =
+            compute_scroll_target_for_card(prev_val, vadj.page_size(), max_val, card_top, card_bottom);
+        vadj.set_value(target);
+    } else {
+        vadj.set_value(prev_val.clamp(0.0, max_val));
+    }
+}
+
 fn flush_list_rebuild(
     widgets: &ViewWidgets,
     state: &NetworkState,
@@ -269,28 +308,29 @@ fn flush_list_rebuild(
     );
 
     let vadj_weak = vadj.downgrade();
-    let scroll_weak = widgets.scroll_win.downgrade();
+    let list_weak = widgets.list_box.downgrade();
     let exp_weak = exp_widget.map(|w| w.downgrade());
+    let vadj_weak2 = vadj_weak.clone();
+    let list_weak2 = list_weak.clone();
+    let exp_weak2 = exp_weak.clone();
     glib::idle_add_local_once(move || {
-        let Some(vadj) = vadj_weak.upgrade() else {
+        let (Some(vadj), Some(list_box)) = (vadj_weak.upgrade(), list_weak.upgrade()) else {
             return;
         };
-        let max_val = (vadj.upper() - vadj.page_size()).max(0.0);
-        if let Some(scroll_win) = scroll_weak.upgrade()
-            && let Some(exp) = exp_weak.as_ref().and_then(|w| w.upgrade())
-            && let Some(rect) = exp.compute_bounds(&scroll_win)
-        {
-            let bottom = rect.y() + rect.height();
-            let viewport_h = vadj.page_size();
-            if (bottom as f64) > viewport_h {
-                let diff = (bottom as f64) - viewport_h + 12.0;
-                let new_val = (prev_val + diff).min(max_val);
-                vadj.set_value(new_val);
-                return;
-            }
-        }
-        vadj.set_value(prev_val.min(max_val));
+        let exp = exp_weak.as_ref().and_then(|w| w.upgrade());
+        apply_card_scroll(&vadj, &list_box, exp.as_ref(), prev_val);
     });
+    if exp_weak2.is_some() {
+        glib::timeout_add_local_once(Duration::from_millis(35), move || {
+            let (Some(vadj), Some(list_box)) = (vadj_weak2.upgrade(), list_weak2.upgrade()) else {
+                return;
+            };
+            let exp = exp_weak2.as_ref().and_then(|w| w.upgrade());
+            if exp.is_some() {
+                apply_card_scroll(&vadj, &list_box, exp.as_ref(), prev_val);
+            }
+        });
+    }
 }
 
 fn handle_network_msg(
@@ -498,7 +538,10 @@ fn handle_network_msg(
                     state.hotspot_active = hotspot;
                     state.active_details = details;
                     state.connectivity = connectivity;
-                    let editing_auth = state.auth_state.as_ref().is_some_and(|a| !a.is_connecting);
+                    let editing_auth = state
+                        .auth_state
+                        .as_ref()
+                        .is_some_and(|a| a.show_form && !a.is_connecting);
                     state.sync_active_network();
                     if editing_auth && !hotspot_changed && !wifi_changed {
                         state.needs_list_rebuild.set(false);
@@ -520,9 +563,12 @@ fn handle_network_msg(
                                 ssid: ssid.clone(),
                                 security: net.security.clone(),
                                 identity: String::new(),
+                                anonymous_identity: String::new(),
                                 password: String::new(),
+                                eap_method: hw::EapMethod::default(),
                                 no_ca_cert: true,
                                 is_enterprise: is_ent,
+                                show_form: true,
                                 error_msg: None,
                                 is_connecting: false,
                             });
@@ -534,10 +580,36 @@ fn handle_network_msg(
                     }
                 }
                 state.needs_list_rebuild.set(true);
-                let modal_active = state
+                let modal_active = state.auth_state.as_ref().is_some_and(|a| a.show_form);
+                state.sync_modal_lock(modal_active);
+            }
+            NetworkMsg::EditSavedCredentials(ssid) => {
+                state.action_error = None;
+                state.expanded_ssid = Some(ssid.clone());
+                let currently_showing = state
                     .auth_state
                     .as_ref()
-                    .is_some_and(|a| !state.saved_connections.contains_key(&a.ssid));
+                    .is_some_and(|a| a.ssid == ssid && a.show_form);
+                if currently_showing {
+                    state.auth_state = None;
+                } else if let Some(net) = state.networks.iter().find(|n| n.ssid == ssid) {
+                    let is_ent = net.security.contains("802.1X") || net.security.contains("EAP");
+                    state.auth_state = Some(AuthFormState {
+                        ssid,
+                        security: net.security.clone(),
+                        identity: String::new(),
+                        anonymous_identity: String::new(),
+                        password: String::new(),
+                        eap_method: hw::EapMethod::default(),
+                        no_ca_cert: true,
+                        is_enterprise: is_ent,
+                        show_form: true,
+                        error_msg: None,
+                        is_connecting: false,
+                    });
+                }
+                state.needs_list_rebuild.set(true);
+                let modal_active = state.auth_state.as_ref().is_some_and(|a| a.show_form);
                 state.sync_modal_lock(modal_active);
             }
             NetworkMsg::ToggleAutoconnect(uuid, enable) => {
@@ -797,9 +869,21 @@ fn handle_network_msg(
             NetworkMsg::OpenCaptivePortal => {
                 hw::open_captive_portal();
             }
+            NetworkMsg::SelectEapMethod(method) => {
+                if let Some(ref mut auth) = state.auth_state {
+                    auth.eap_method = method;
+                    auth.error_msg = None;
+                }
+            }
             NetworkMsg::IdentityInput(text) => {
                 if let Some(ref mut auth) = state.auth_state {
                     auth.identity = text;
+                    auth.error_msg = None;
+                }
+            }
+            NetworkMsg::AnonymousIdentityInput(text) => {
+                if let Some(ref mut auth) = state.auth_state {
+                    auth.anonymous_identity = text;
                     auth.error_msg = None;
                 }
             }
@@ -838,8 +922,10 @@ fn handle_network_msg(
 
                 let is_ent = auth.is_enterprise;
                 let security = auth.security.clone();
-                let identity = auth.identity.clone();
+                let identity = auth.identity.trim().to_string();
+                let anon_identity = auth.anonymous_identity.clone();
                 let pass = auth.password.clone();
+                let eap_method = auth.eap_method;
                 let no_ca = auth.no_ca_cert;
                 let tx_fin = tx.clone();
                 let ssid_task = ssid;
@@ -849,9 +935,9 @@ fn handle_network_msg(
                         match hw::connect_enterprise_wifi(
                             &ssid_task,
                             &identity,
-                            None,
+                            Some(anon_identity.as_str()),
                             &pass,
-                            hw::EapMethod::PeapMschapv2,
+                            eap_method,
                             no_ca,
                         ) {
                             Ok(()) => (true, String::new()),
@@ -914,7 +1000,7 @@ fn handle_network_msg(
                 state.sync_active_network();
                 hw::notify_network_changed();
                 if success {
-                    state.expanded_ssid = if connectivity == hw::NetworkConnectivity::Portal {
+                    state.expanded_ssid = if connectivity.needs_portal_login() {
                         Some(ssid)
                     } else {
                         None
@@ -924,17 +1010,15 @@ fn handle_network_msg(
                     let err_text = error.unwrap_or_else(|| {
                         tr("Connection error", "Ошибка подключения").to_string()
                     });
-                    let clean = err_text
+                    let clean_full = hw::network::clean_nmcli_error(&err_text);
+                    let clean = clean_full
                         .trim_start_matches("Error: ")
                         .trim_start_matches("Ошибка: ");
                     state.expanded_ssid = Some(ssid.clone());
                     update_auth_state_on_failure(&mut state.auth_state, &ssid, &state.networks, clean);
                 }
                 state.needs_list_rebuild.set(true);
-                let modal_active = state
-                    .auth_state
-                    .as_ref()
-                    .is_some_and(|a| !state.saved_connections.contains_key(&a.ssid));
+                let modal_active = state.auth_state.as_ref().is_some_and(|a| a.show_form);
                 state.sync_modal_lock(modal_active);
             }
             NetworkMsg::DisconnectFinished {
@@ -1006,24 +1090,33 @@ fn update_auth_state_on_failure(
     networks: &[WifiAp],
     clean_err: &str,
 ) {
+    let net_opt = networks.iter().find(|n| n.ssid == ssid);
     if let Some(auth) = auth_state.as_mut()
         && auth.ssid == ssid
     {
         auth.is_connecting = false;
+        if !is_open_security(&auth.security)
+            || net_opt.is_some_and(|n| !is_open_security(&n.security))
+        {
+            auth.show_form = true;
+        }
         auth.error_msg = Some(format!("󰅖 {}", clean_err));
     } else {
-        let net_opt = networks.iter().find(|n| n.ssid == ssid);
         let is_ent = net_opt
             .map(|n| n.security.contains("802.1X") || n.security.contains("EAP"))
             .unwrap_or(false);
         let security = net_opt.map(|n| n.security.clone()).unwrap_or_default();
+        let show_form = net_opt.is_some_and(|n| !is_open_security(&n.security));
         *auth_state = Some(AuthFormState {
             ssid: ssid.to_string(),
             security,
             identity: String::new(),
+            anonymous_identity: String::new(),
             password: String::new(),
+            eap_method: hw::EapMethod::default(),
             no_ca_cert: true,
             is_enterprise: is_ent,
+            show_form,
             error_msg: Some(format!("󰅖 {}", clean_err)),
             is_connecting: false,
         });
@@ -1306,31 +1399,57 @@ mod tests {
             },
         ];
 
-        // Same SSID preserves entered credentials and clears is_connecting
+        // Same SSID preserves entered credentials, EAP method, anonymous_identity, show_form, and clears is_connecting
         let mut state = Some(AuthFormState {
-            ssid: "NetA".to_string(),
-            security: "WPA2".to_string(),
-            identity: String::new(),
+            ssid: "EduNet".to_string(),
+            security: "WPA2 802.1X".to_string(),
+            identity: "alice".to_string(),
+            anonymous_identity: "anon@uni.edu".to_string(),
             password: "wrongpassword".to_string(),
+            eap_method: hw::EapMethod::TtlsPap,
             no_ca_cert: true,
-            is_enterprise: false,
+            is_enterprise: true,
+            show_form: true,
             error_msg: None,
             is_connecting: true,
         });
-        update_auth_state_on_failure(&mut state, "NetA", &nets, "Secrets were required");
+        update_auth_state_on_failure(&mut state, "EduNet", &nets, "Secrets were required");
         let a = state.as_ref().unwrap();
-        assert_eq!(a.ssid, "NetA");
+        assert_eq!(a.ssid, "EduNet");
+        assert_eq!(a.identity, "alice");
+        assert_eq!(a.anonymous_identity, "anon@uni.edu");
         assert_eq!(a.password, "wrongpassword");
+        assert_eq!(a.eap_method, hw::EapMethod::TtlsPap);
+        assert!(a.show_form);
         assert!(!a.is_connecting);
         assert!(a.error_msg.as_deref().unwrap().contains("Secrets were required"));
 
-        // Different SSID replaces auth_state cleanly without leaking NetA's password
-        update_auth_state_on_failure(&mut state, "EduNet", &nets, "Auth failed");
+        // Different SSID replaces auth_state cleanly without leaking previous credentials
+        update_auth_state_on_failure(&mut state, "NetA", &nets, "Auth failed");
         let b = state.as_ref().unwrap();
-        assert_eq!(b.ssid, "EduNet");
+        assert_eq!(b.ssid, "NetA");
+        assert!(b.identity.is_empty());
+        assert!(b.anonymous_identity.is_empty());
         assert!(b.password.is_empty());
-        assert!(b.is_enterprise);
+        assert_eq!(b.eap_method, hw::EapMethod::PeapMschapv2);
+        assert!(!b.is_enterprise);
+        assert!(b.show_form);
         assert!(!b.is_connecting);
+    }
+
+    #[test]
+    fn test_compute_scroll_target_for_card() {
+        // Card with error extends below viewport -> scrolls down to card_bottom + 12px padding
+        let target_below = compute_scroll_target_for_card(10.0, 200.0, 400.0, 120.0, 260.0);
+        assert_eq!(target_below, 72.0);
+
+        // Card starts above current scroll position -> scrolls up to card_top
+        let target_above = compute_scroll_target_for_card(150.0, 200.0, 400.0, 80.0, 180.0);
+        assert_eq!(target_above, 80.0);
+
+        // Card fits completely inside viewport -> keeps prev_val
+        let target_inside = compute_scroll_target_for_card(50.0, 200.0, 400.0, 60.0, 200.0);
+        assert_eq!(target_inside, 50.0);
     }
 
     #[test]

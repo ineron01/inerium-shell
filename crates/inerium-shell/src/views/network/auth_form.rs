@@ -12,6 +12,8 @@ use gtk4::prelude::*;
 use gtk4::{Button, CheckButton, Label, Orientation};
 use inerium_i18n::tr;
 
+use crate::hw;
+
 use super::backend::WifiAp;
 use super::NetworkMsg;
 
@@ -20,9 +22,12 @@ pub struct AuthFormState {
     pub ssid: String,
     pub security: String,
     pub identity: String,
+    pub anonymous_identity: String,
     pub password: String,
+    pub eap_method: hw::EapMethod,
     pub no_ca_cert: bool,
     pub is_enterprise: bool,
+    pub show_form: bool,
     pub error_msg: Option<String>,
     pub is_connecting: bool,
 }
@@ -47,7 +52,11 @@ pub fn build_auth_form(
     let scoped_auth = auth_state.filter(|a| a.ssid == net.ssid);
     let is_ent = net.security.contains("802.1X") || net.security.contains("EAP");
     let cur_identity = scoped_auth.map(|a| a.identity.as_str()).unwrap_or("");
+    let cur_anon = scoped_auth
+        .map(|a| a.anonymous_identity.as_str())
+        .unwrap_or("");
     let cur_pass = scoped_auth.map(|a| a.password.as_str()).unwrap_or("");
+    let cur_eap = scoped_auth.map(|a| a.eap_method).unwrap_or_default();
     let cur_no_ca = scoped_auth.map(|a| a.no_ca_cert).unwrap_or(true);
     let cur_err = scoped_auth.and_then(|a| a.error_msg.as_deref());
     let is_connecting = scoped_auth.map(|a| a.is_connecting).unwrap_or(false);
@@ -71,17 +80,50 @@ pub fn build_auth_form(
         let _ = tx_sub.try_send(NetworkMsg::SubmitAuth(ssid_sub.clone()));
     });
 
-    // 1. Identity field (Enterprise only)
-    let id_entry_opt = if is_ent {
+    // 1. Enterprise EAP method, Identity & Anonymous Identity
+    let (id_entry_opt, anon_entry_opt) = if is_ent {
+        let eap_drop =
+            gtk4::DropDown::from_strings(&["PEAP / MSCHAPv2", "TTLS / PAP", "TTLS / MSCHAPv2"]);
+        eap_drop.add_css_class("drawer-entry");
+        eap_drop.set_hexpand(true);
+        eap_drop.set_sensitive(!is_connecting);
+        let init_idx = match cur_eap {
+            hw::EapMethod::PeapMschapv2 => 0,
+            hw::EapMethod::TtlsPap => 1,
+            hw::EapMethod::TtlsMschapv2 => 2,
+        };
+        eap_drop.set_selected(init_idx);
+        let tx_eap = tx.clone();
+        eap_drop.connect_selected_notify(move |dd| {
+            let method = match dd.selected() {
+                1 => hw::EapMethod::TtlsPap,
+                2 => hw::EapMethod::TtlsMschapv2,
+                _ => hw::EapMethod::PeapMschapv2,
+            };
+            let _ = tx_eap.try_send(NetworkMsg::SelectEapMethod(method));
+        });
+        drawer.append(&eap_drop);
+
         let id_entry = gtk4::Entry::new();
         id_entry.add_css_class("drawer-entry");
         id_entry.set_placeholder_text(Some(tr("Username / Student ID", "Логин / ID студента")));
         id_entry.set_text(cur_identity);
         id_entry.set_sensitive(!is_connecting);
         drawer.append(&id_entry);
-        Some(id_entry)
+
+        let anon_entry = gtk4::Entry::new();
+        anon_entry.add_css_class("drawer-entry");
+        anon_entry.set_placeholder_text(Some(tr(
+            "Anonymous identity (optional)",
+            "Анонимный логин (необязательно)",
+        )));
+        anon_entry.set_text(cur_anon);
+        anon_entry.set_sensitive(!is_connecting);
+        drawer.append(&anon_entry);
+
+        (Some(id_entry), Some(anon_entry))
     } else {
-        None
+        (None, None)
     };
 
     // 2. Password field (Personal & Enterprise)
@@ -148,8 +190,30 @@ pub fn build_auth_form(
         });
         let tx_act_id = tx.clone();
         let ssid_act_id = net.ssid.clone();
+        let p_for_id = pass_entry.clone();
         id_entry.connect_activate(move |_| {
-            let _ = tx_act_id.try_send(NetworkMsg::SubmitAuth(ssid_act_id.clone()));
+            if p_for_id.text().is_empty() {
+                p_for_id.grab_focus();
+            } else {
+                let _ = tx_act_id.try_send(NetworkMsg::SubmitAuth(ssid_act_id.clone()));
+            }
+        });
+    }
+
+    if let Some(ref anon_entry) = anon_entry_opt {
+        let tx_anon = tx.clone();
+        anon_entry.connect_changed(move |e| {
+            let _ = tx_anon.try_send(NetworkMsg::AnonymousIdentityInput(e.text().to_string()));
+        });
+        let tx_act_anon = tx.clone();
+        let ssid_act_anon = net.ssid.clone();
+        let p_for_anon = pass_entry.clone();
+        anon_entry.connect_activate(move |_| {
+            if p_for_anon.text().is_empty() {
+                p_for_anon.grab_focus();
+            } else {
+                let _ = tx_act_anon.try_send(NetworkMsg::SubmitAuth(ssid_act_anon.clone()));
+            }
         });
     }
 

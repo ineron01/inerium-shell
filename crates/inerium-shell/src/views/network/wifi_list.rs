@@ -445,24 +445,59 @@ pub fn populate_wifi_list(
                 });
                 drawer.append(&forget_btn);
 
-                // 3. Connect / Disconnect chip
-                if net.is_active {
-                    if connectivity == hw::NetworkConnectivity::Portal {
-                        let portal_btn = Button::with_label(tr("󰖟  Sign in", "󰖟  Войти"));
-                        portal_btn.add_css_class("drawer-chip");
-                        portal_btn.add_css_class("on");
-                        portal_btn.set_hexpand(true);
-                        portal_btn.set_tooltip_text(Some(tr(
-                            "Open network sign-in page in browser",
-                            "Открыть страницу авторизации в браузере",
-                        )));
-                        let tx_portal = tx.clone();
-                        portal_btn.connect_clicked(move |_| {
-                            let _ = tx_portal.try_send(NetworkMsg::OpenCaptivePortal);
-                        });
-                        drawer.append(&portal_btn);
-                    }
+                // 3. Secondary actions (Credentials / Portal / Connect / Disconnect)
+                let show_portal = net.is_active && connectivity.needs_portal_login();
+                let show_creds = !is_open;
+                let editing_creds =
+                    auth_state.is_some_and(|a| a.ssid == net.ssid && a.show_form);
 
+                let actions_box = if show_portal || show_creds {
+                    card.append(&drawer);
+                    let row2 = gtk4::Box::new(Orientation::Horizontal, 6);
+                    row2.add_css_class("card-drawer-inner");
+                    row2.set_hexpand(true);
+                    row2.set_homogeneous(true);
+                    row2
+                } else {
+                    drawer
+                };
+
+                if show_portal {
+                    let portal_btn = Button::with_label(tr("󰖟  Sign in", "󰖟  Войти"));
+                    portal_btn.add_css_class("drawer-chip");
+                    portal_btn.add_css_class("on");
+                    portal_btn.set_hexpand(true);
+                    portal_btn.set_tooltip_text(Some(tr(
+                        "Open network sign-in page in browser",
+                        "Открыть страницу авторизации в браузере",
+                    )));
+                    let tx_portal = tx.clone();
+                    portal_btn.connect_clicked(move |_| {
+                        let _ = tx_portal.try_send(NetworkMsg::OpenCaptivePortal);
+                    });
+                    actions_box.append(&portal_btn);
+                }
+
+                if show_creds {
+                    let cred_btn = Button::with_label(tr("󰌋  Credentials", "󰌋  Пароль"));
+                    cred_btn.add_css_class("drawer-chip");
+                    if editing_creds {
+                        cred_btn.add_css_class("on");
+                    }
+                    cred_btn.set_hexpand(true);
+                    cred_btn.set_tooltip_text(Some(tr(
+                        "Re-enter password or login without deleting the saved profile",
+                        "Ввести пароль или логин заново без удаления профиля",
+                    )));
+                    let tx_cred = tx.clone();
+                    let ssid_cred = net.ssid.clone();
+                    cred_btn.connect_clicked(move |_| {
+                        let _ = tx_cred.try_send(NetworkMsg::EditSavedCredentials(ssid_cred.clone()));
+                    });
+                    actions_box.append(&cred_btn);
+                }
+
+                if net.is_active {
                     let disc_btn = Button::with_label(tr("󱚼  Disconnect", "󱚼  Отключиться"));
                     disc_btn.add_css_class("drawer-chip");
                     disc_btn.set_hexpand(true);
@@ -474,7 +509,7 @@ pub fn populate_wifi_list(
                         b_disc.set_label(tr("󰑐  Disconnecting...", "󰑐  Отключение..."));
                         let _ = tx_disc.try_send(NetworkMsg::SelectAp(net_disc.clone()));
                     });
-                    drawer.append(&disc_btn);
+                    actions_box.append(&disc_btn);
                 } else {
                     let conn_btn = Button::with_label(tr("󰄬  Connect", "󰄬  Подключить"));
                     conn_btn.add_css_class("drawer-chip");
@@ -487,11 +522,14 @@ pub fn populate_wifi_list(
                         b_conn.set_label(tr("󰑐  Connecting...", "󰑐  Подключение..."));
                         let _ = tx_c.try_send(NetworkMsg::SelectAp(net_c.clone()));
                     });
-                    drawer.append(&conn_btn);
+                    actions_box.append(&conn_btn);
                 }
-                card.append(&drawer);
+                card.append(&actions_box);
 
-                if let Some(auth) = auth_state
+                if editing_creds {
+                    let auth_box = build_auth_form(net, auth_state, tx);
+                    card.append(&auth_box);
+                } else if let Some(auth) = auth_state
                     && auth.ssid == net.ssid
                     && let Some(ref err) = auth.error_msg
                 {
@@ -508,7 +546,7 @@ pub fn populate_wifi_list(
                 drawer.set_homogeneous(true);
 
                 if net.is_active {
-                    if connectivity == hw::NetworkConnectivity::Portal {
+                    if connectivity.needs_portal_login() {
                         let portal_btn = Button::with_label(tr("󰖟  Sign in", "󰖟  Войти"));
                         portal_btn.add_css_class("drawer-chip");
                         portal_btn.add_css_class("on");
