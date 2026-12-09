@@ -285,15 +285,9 @@ fn compute_control_center_height(
 ) -> i32 {
     let mut h = 98;
 
-    let row1_vis = cfg.show_wifi || (cfg.show_bluetooth && has_bluetooth);
-    if row1_vis {
-        h += 64;
-    }
-
-    let row2_vis = cfg.show_dnd || cfg.show_mic;
-    if row2_vis {
-        h += 64;
-    }
+    let visible_tiles = tiles::ordered_visible_tiles(cfg, has_bluetooth).len() as i32;
+    let tile_rows = (visible_tiles + 1) / 2;
+    h += tile_rows * 64;
 
     let slider_count = [
         cfg.show_volume,
@@ -336,7 +330,7 @@ where
     FNav: Fn(&str) + 'static + Clone,
     FClose: Fn() + 'static + Clone,
 {
-    let cfg = load_control_center_config();
+    let cfg = load_control_center_config().normalized();
 
     let hostname = hw::get_hostname();
     let battery_line = hw::get_battery_line();
@@ -512,13 +506,29 @@ where
     body_box.set_hexpand(true);
 
     let tiles_widgets = tiles::build_tiles(&state, &tx);
-    body_box.append(&tiles_widgets.root);
-
     let sliders_widgets = sliders::build_sliders(&state, &tx);
-    body_box.append(&sliders_widgets.root);
-
     let power_widgets = power_cooling::build_power_cooling(&state, &tx);
-    body_box.append(&power_widgets.root);
+
+    let mut added_tiles = false;
+    let mut added_sliders = false;
+    let mut added_power = false;
+    for section in &state.cfg.sections_order {
+        match section.as_str() {
+            "tiles" if !added_tiles => {
+                body_box.append(&tiles_widgets.root);
+                added_tiles = true;
+            }
+            "sliders" if !added_sliders => {
+                body_box.append(&sliders_widgets.root);
+                added_sliders = true;
+            }
+            "power" if !added_power => {
+                body_box.append(&power_widgets.root);
+                added_power = true;
+            }
+            _ => {}
+        }
+    }
 
     scrolled.set_child(Some(&body_box));
     root.append(&scrolled);
@@ -769,9 +779,22 @@ mod tests {
             compute_control_center_height(&cfg, true, false, false, false, false, false, false),
             326
         );
-        // BT absent -> row1 collapses
+        // BT absent -> 2 visible tiles (dnd + mic) -> 1 row
         assert_eq!(
             compute_control_center_height(&cfg, false, false, false, false, false, false, false),
+            326 - 64
+        );
+    }
+
+    #[test]
+    fn height_packs_two_tiles_from_different_default_rows_into_one_row() {
+        let cfg = ControlCenterConfig {
+            show_bluetooth: false,
+            show_mic: false,
+            ..ControlCenterConfig::default()
+        };
+        assert_eq!(
+            compute_control_center_height(&cfg, true, false, false, false, false, false, false),
             326 - 64
         );
     }
