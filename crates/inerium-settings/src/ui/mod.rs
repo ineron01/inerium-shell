@@ -1,3 +1,4 @@
+pub mod color_picker;
 pub mod displays;
 pub mod integrations;
 pub mod interface;

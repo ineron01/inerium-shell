@@ -677,6 +677,61 @@ scale slider {
 .panel-zone-btn:disabled {
     opacity: 0.4;
 }
+
+/* Custom Color Picker */
+.color-picker-btn {
+    min-height: 28px;
+    padding: 3px 4px;
+    border-radius: 8px;
+    border: 1px solid @cc_line;
+    background-image: none;
+    background-color: @cc_bg;
+    box-shadow: none;
+    transition: border-color 140ms ease, background-color 140ms ease;
+}
+.color-picker-btn:hover {
+    background-image: none;
+    background-color: @cc_surface_hover;
+    border-color: @cc_primary_border;
+}
+.color-picker-btn:disabled {
+    opacity: 0.45;
+}
+
+popover.color-popover > contents {
+    background-color: @cc_surface;
+    border: 1px solid @cc_line;
+    border-radius: 12px;
+    padding: 12px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+}
+
+.color-sv-area {
+    border-radius: 8px;
+    border: 1px solid @cc_line;
+}
+
+.color-hue-area {
+    border-radius: 6px;
+    border: 1px solid @cc_line;
+}
+
+.color-preset-btn {
+    min-width: 20px;
+    min-height: 20px;
+    padding: 2px;
+    border-radius: 6px;
+    border: 1px solid @cc_line;
+    background-image: none;
+    background-color: @cc_bg;
+    box-shadow: none;
+    transition: border-color 120ms ease, background-color 120ms ease;
+}
+.color-preset-btn:hover {
+    background-image: none;
+    background-color: @cc_surface_hover;
+    border-color: @cc_primary;
+}
 "#;
 
 #[allow(dead_code)]

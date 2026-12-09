@@ -13,14 +13,15 @@ use std::rc::Rc;
 
 use gtk4::prelude::*;
 use gtk4::{
-    Align, Box, Button, ColorDialog, ColorDialogButton, DrawingArea, Label, Orientation, Revealer,
-    RevealerTransitionType, ToggleButton, gdk, gio, glib,
+    Align, Box, Button, DrawingArea, Label, Orientation, Revealer, RevealerTransitionType,
+    ToggleButton, gio, glib,
 };
 use inerium_tools::desktop::wallpaper::apply_wallpaper;
 
 use crate::bg_generator::{BackgroundSpec, BgMode, GradientDirection};
 use crate::i18n::{Lang, tr};
 use crate::ui::StatusCallback;
+use crate::ui::color_picker::IneriumColorPicker;
 use crate::ui::interface::wallpaper_card::WallpaperCardHandle;
 
 struct CustomBgState {
@@ -110,23 +111,6 @@ const GRADIENT_PRESETS: &[GradientPreset] = &[
         direction: GradientDirection::Radial,
     },
 ];
-
-fn rgb_to_rgba(rgb: (u8, u8, u8)) -> gdk::RGBA {
-    gdk::RGBA::new(
-        f32::from(rgb.0) / 255.0,
-        f32::from(rgb.1) / 255.0,
-        f32::from(rgb.2) / 255.0,
-        1.0,
-    )
-}
-
-fn rgba_to_rgb(rgba: &gdk::RGBA) -> (u8, u8, u8) {
-    (
-        (rgba.red().clamp(0.0, 1.0) * 255.0).round() as u8,
-        (rgba.green().clamp(0.0, 1.0) * 255.0).round() as u8,
-        (rgba.blue().clamp(0.0, 1.0) * 255.0).round() as u8,
-    )
-}
 
 fn connect_generate_action(
     btn: &Button,
@@ -286,23 +270,20 @@ pub fn build_custom_bg_card(
 
     // Color pickers row
     let colors_row = Box::new(Orientation::Horizontal, 12);
-    let color_dialog = ColorDialog::builder().with_alpha(false).build();
 
     let start_lbl = Label::new(Some(tr(lang, "Start color:", "Цвет 1:")));
     start_lbl.add_css_class("card-meta");
-    let start_color_btn = ColorDialogButton::new(Some(color_dialog.clone()));
-    start_color_btn.set_rgba(&rgb_to_rgba(state.color_start.get()));
+    let start_color_btn = IneriumColorPicker::new(state.color_start.get());
 
     let end_box = Box::new(Orientation::Horizontal, 6);
     let end_lbl = Label::new(Some(tr(lang, "End color:", "Цвет 2:")));
     end_lbl.add_css_class("card-meta");
-    let end_color_btn = ColorDialogButton::new(Some(color_dialog));
-    end_color_btn.set_rgba(&rgb_to_rgba(state.color_end.get()));
+    let end_color_btn = IneriumColorPicker::new(state.color_end.get());
     end_box.append(&end_lbl);
-    end_box.append(&end_color_btn);
+    end_box.append(end_color_btn.widget());
 
     colors_row.append(&start_lbl);
-    colors_row.append(&start_color_btn);
+    colors_row.append(start_color_btn.widget());
     colors_row.append(&end_box);
     body.append(&colors_row);
 
@@ -517,10 +498,10 @@ pub fn build_custom_bg_card(
 
             state_c.syncing.set(true);
             if let Some(btn) = start_c_w.upgrade() {
-                btn.set_rgba(&rgb_to_rgba(state_c.color_start.get()));
+                btn.set_rgb(state_c.color_start.get());
             }
             if let Some(btn) = end_c_w.upgrade() {
-                btn.set_rgba(&rgb_to_rgba(state_c.color_end.get()));
+                btn.set_rgb(state_c.color_end.get());
             }
             state_c.syncing.set(false);
 
@@ -552,11 +533,11 @@ pub fn build_custom_bg_card(
     {
         let state_c = Rc::clone(&state);
         let preview_w = preview_area.downgrade();
-        start_color_btn.connect_rgba_notify(move |btn| {
+        start_color_btn.connect_changed(move |rgb| {
             if state_c.syncing.get() {
                 return;
             }
-            state_c.color_start.set(rgba_to_rgb(&btn.rgba()));
+            state_c.color_start.set(rgb);
             if let Some(p) = preview_w.upgrade() {
                 p.queue_draw();
             }
@@ -565,11 +546,11 @@ pub fn build_custom_bg_card(
     {
         let state_c = Rc::clone(&state);
         let preview_w = preview_area.downgrade();
-        end_color_btn.connect_rgba_notify(move |btn| {
+        end_color_btn.connect_changed(move |rgb| {
             if state_c.syncing.get() {
                 return;
             }
-            state_c.color_end.set(rgba_to_rgb(&btn.rgba()));
+            state_c.color_end.set(rgb);
             if let Some(p) = preview_w.upgrade() {
                 p.queue_draw();
             }
