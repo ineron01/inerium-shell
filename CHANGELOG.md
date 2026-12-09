@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-09
+
+### Fixed
+- **Inerium Settings**: Fixed sidebar width, VRR switch alignment, and Hyprland tiling window rules for `inerium-settings`.
+- **Inerium Bar**: Fixed `exclusive_zone` handling and active margin slider behavior.
+
 ## [0.4.0] - 2026-12-09
 
 ### Added
