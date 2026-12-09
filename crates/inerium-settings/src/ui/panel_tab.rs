@@ -20,12 +20,12 @@ use gtk4::{
     StringList, gio, glib,
 };
 use inerium_tools::bar::{
-    BUILTIN_MODULES, BarConfig, BarPosition, DISTRO_ICONS, bar_css_path, bar_toml_path,
-    load_bar_config, resolve_distro_glyph, save_bar_config, send_bar_command,
+    BarConfig, BarPosition, DISTRO_ICONS, bar_css_path, bar_toml_path, load_bar_config,
+    resolve_distro_glyph, save_bar_config, send_bar_command,
 };
 
 use crate::i18n::{Lang, tr};
-use crate::ui::StatusCallback;
+use crate::ui::{StatusCallback, panel_dialogs};
 
 const SLIDER_DEBOUNCE_MS: u64 = 200;
 
@@ -96,7 +96,9 @@ pub fn remove_zone_item(items: &mut Vec<String>, idx: usize) -> bool {
     true
 }
 
+#[cfg(test)]
 pub fn available_zone_candidates(cfg: &BarConfig, current_zone: &[String]) -> Vec<String> {
+    use inerium_tools::bar::BUILTIN_MODULES;
     let mut pool: Vec<String> = BUILTIN_MODULES.iter().map(|m| (*m).to_string()).collect();
     for name in cfg.groups.keys() {
         pool.push(format!("group/{name}"));
@@ -194,9 +196,7 @@ fn save_and_reload(cfg: &BarConfig) -> Result<(), String> {
 #[derive(Clone)]
 struct ZoneUiRefs {
     list_box: glib::WeakRef<Box>,
-    add_dd: glib::WeakRef<DropDown>,
     add_btn: glib::WeakRef<Button>,
-    candidates: Rc<RefCell<Vec<String>>>,
 }
 
 #[derive(Clone)]
@@ -429,33 +429,8 @@ fn sync_zone(ctx: &SharedCtx, zone: ZoneKind, cfg: &BarConfig, sensitive: bool) 
         }
     }
 
-    let candidates = available_zone_candidates(cfg, current);
-    let labels: Vec<String> = candidates
-        .iter()
-        .map(|id| format!("{} ({id})", format_module_label(id, ctx.lang)))
-        .collect();
-    let label_refs: Vec<&str> = labels.iter().map(String::as_str).collect();
-    let has_candidates = !candidates.is_empty();
-
-    *zrefs.candidates.borrow_mut() = candidates;
-
-    if let Some(dd) = zrefs.add_dd.upgrade() {
-        if has_candidates {
-            dd.set_model(Some(&StringList::new(&label_refs)));
-            dd.set_selected(0);
-        } else {
-            dd.set_model(Some(&StringList::new(&[tr(
-                ctx.lang,
-                "All modules added",
-                "Все модули добавлены",
-            )])));
-            dd.set_selected(0);
-        }
-        dd.set_sensitive(sensitive && has_candidates);
-    }
-
     if let Some(btn) = zrefs.add_btn.upgrade() {
-        btn.set_sensitive(sensitive && has_candidates);
+        btn.set_sensitive(sensitive);
     }
 }
 
@@ -590,26 +565,16 @@ fn build_zone_subcard(parent: &Box, zone: ZoneKind, lang: Lang) -> ZoneUiRefs {
     let list_box = Box::new(Orientation::Vertical, 6);
     sub.append(&list_box);
 
-    let add_row = Box::new(Orientation::Horizontal, 8);
-    let add_dd = DropDown::new(Some(StringList::new(&[])), gtk4::Expression::NONE);
-    add_dd.add_css_class("setup-dropdown");
-    add_dd.set_hexpand(true);
-    add_dd.set_sensitive(false);
-    add_row.append(&add_dd);
-
-    let add_btn = Button::with_label(tr(lang, "+ Add", "+ Добавить"));
+    let add_btn = Button::with_label(tr(lang, "+ Add module", "+ Добавить модуль"));
     add_btn.add_css_class("btn-secondary");
+    add_btn.set_halign(Align::Start);
     add_btn.set_sensitive(false);
-    add_row.append(&add_btn);
-
-    sub.append(&add_row);
+    sub.append(&add_btn);
     parent.append(&sub);
 
     ZoneUiRefs {
         list_box: list_box.downgrade(),
-        add_dd: add_dd.downgrade(),
         add_btn: add_btn.downgrade(),
-        candidates: Rc::new(RefCell::new(Vec::new())),
     }
 }
 
@@ -642,38 +607,76 @@ fn connect_zone_add(ctx: &SharedCtx, zone: ZoneKind) {
     let Some(add_btn) = zrefs.add_btn.upgrade() else {
         return;
     };
-    let dd_weak = zrefs.add_dd.clone();
-    let candidates_rc = Rc::clone(&zrefs.candidates);
     let ctx_c = ctx.clone();
 
-    add_btn.connect_clicked(move |_| {
+    add_btn.connect_clicked(move |btn| {
         if ctx_c.syncing.get() || !ctx_c.loaded.get() {
             return;
         }
-        let Some(dd) = dd_weak.upgrade() else {
-            return;
-        };
-        let sel = dd.selected() as usize;
-        let chosen = {
-            let candidates = candidates_rc.borrow();
-            let Some(item) = candidates.get(sel) else {
-                return;
-            };
-            item.clone()
-        };
+        let parent = btn.root().and_then(|r| r.downcast::<gtk4::Window>().ok());
+        let cfg_snapshot = ctx_c.state.borrow().clone();
+        let current_items = zone.items(&cfg_snapshot).to_vec();
 
-        let snapshot = {
-            let mut st = ctx_c.state.borrow_mut();
-            if !add_zone_item(zone.items_mut(&mut st), &chosen) {
-                return;
-            }
-            st.clone()
-        };
+        let ctx_select = ctx_c.clone();
+        let ctx_create = ctx_c.clone();
+        let ctx_delete = ctx_c.clone();
 
-        ctx_c.syncing.set(true);
-        sync_zone(&ctx_c, zone, &snapshot, true);
-        ctx_c.syncing.set(false);
-        enqueue_save(&ctx_c, snapshot);
+        panel_dialogs::open_add_module_dialog(
+            parent.as_ref(),
+            zone.title(ctx_c.lang),
+            &cfg_snapshot,
+            &current_items,
+            ctx_c.lang,
+            move |chosen| {
+                let snapshot = {
+                    let mut st = ctx_select.state.borrow_mut();
+                    if !add_zone_item(zone.items_mut(&mut st), &chosen) {
+                        return;
+                    }
+                    st.clone()
+                };
+                ctx_select.syncing.set(true);
+                sync_zone(&ctx_select, zone, &snapshot, true);
+                ctx_select.syncing.set(false);
+                enqueue_save(&ctx_select, snapshot);
+            },
+            move |id, custom_cfg| {
+                let token = format!("custom/{id}");
+                let snapshot = {
+                    let mut st = ctx_create.state.borrow_mut();
+                    st.custom.insert(id.clone(), custom_cfg);
+                    add_zone_item(zone.items_mut(&mut st), &token);
+                    st.clone()
+                };
+                ctx_create.syncing.set(true);
+                sync_all_ui(&ctx_create, &snapshot, None);
+                ctx_create.syncing.set(false);
+                enqueue_save(&ctx_create, snapshot);
+                let msg = match ctx_create.lang {
+                    Lang::En => format!("Created and added custom/{id}"),
+                    Lang::Ru => format!("Создана и добавлена кнопка custom/{id}"),
+                };
+                ctx_create.status_cb.ok(&msg);
+            },
+            move |id| {
+                let snapshot = {
+                    let mut st = ctx_delete.state.borrow_mut();
+                    if !panel_dialogs::delete_custom_module(&mut st, &id) {
+                        return;
+                    }
+                    st.clone()
+                };
+                ctx_delete.syncing.set(true);
+                sync_all_ui(&ctx_delete, &snapshot, None);
+                ctx_delete.syncing.set(false);
+                enqueue_save(&ctx_delete, snapshot);
+                let msg = match ctx_delete.lang {
+                    Lang::En => format!("Deleted custom/{id}"),
+                    Lang::Ru => format!("Удалена кнопка custom/{id}"),
+                };
+                ctx_delete.status_cb.ok(&msg);
+            },
+        );
     });
 }
 

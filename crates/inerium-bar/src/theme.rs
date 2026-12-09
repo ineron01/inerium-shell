@@ -496,6 +496,10 @@ window.bar-window decoration {
     color: @cc_primary;
 }
 
+.launcher-btn.launcher-wide {
+    padding: 0 15px 0 9px;
+}
+
 .bar-island.launcher-btn {
     margin-left: 0;
 }

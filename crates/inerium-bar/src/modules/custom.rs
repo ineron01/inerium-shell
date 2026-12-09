@@ -110,6 +110,17 @@ pub fn render_custom_output(
     }
 }
 
+/// Returns the trimmed static button label when `exec` is empty and `format` is non-empty.
+pub fn static_button_label(cfg: &CustomModuleConfig) -> Option<&str> {
+    if !cfg.exec.trim().is_empty() {
+        return None;
+    }
+    cfg.format
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
 /// Returns `true` if any worker- or render-relevant field changed between `old` and `new`.
 pub fn runner_config_changed(old: &CustomModuleConfig, new: &CustomModuleConfig) -> bool {
     old.exec != new.exec
@@ -523,8 +534,30 @@ impl CustomModulesController {
         let Some(cfg) = ctx.config.custom.get(id).cloned() else {
             return false;
         };
+
         if cfg.exec.trim().is_empty() {
-            return false;
+            let Some(label) = static_button_label(&cfg) else {
+                return false;
+            };
+            let btn = Button::builder()
+                .label(label)
+                .focusable(false)
+                .visible(true)
+                .css_classes([
+                    if in_group { "bar-item" } else { "bar-island" },
+                    "custom-btn",
+                    &format!("custom-{id}"),
+                ])
+                .build();
+            let tooltip = cfg
+                .tooltip
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            btn.set_tooltip_text(tooltip);
+            attach_custom_interactions(&btn, &cfg);
+            container.append(&btn);
+            return true;
         }
 
         let btn = Button::builder()
@@ -537,56 +570,7 @@ impl CustomModulesController {
             ])
             .build();
 
-        if let Some(ref cmd) = cfg.on_click {
-            let cmd = cmd.clone();
-            btn.connect_clicked(move |_| {
-                ipc::spawn_shell_action(&cmd);
-            });
-        }
-
-        if let Some(ref cmd) = cfg.on_click_right {
-            let cmd = cmd.clone();
-            let rmb = GestureClick::builder().button(3).build();
-            rmb.connect_released(move |gesture, _, _, _| {
-                gesture.set_state(gtk4::EventSequenceState::Claimed);
-                ipc::spawn_shell_action(&cmd);
-            });
-            btn.add_controller(rmb);
-        }
-
-        if let Some(ref cmd) = cfg.on_click_middle {
-            let cmd = cmd.clone();
-            let mmb = GestureClick::builder().button(2).build();
-            mmb.connect_released(move |gesture, _, _, _| {
-                gesture.set_state(gtk4::EventSequenceState::Claimed);
-                ipc::spawn_shell_action(&cmd);
-            });
-            btn.add_controller(mmb);
-        }
-
-        if cfg.on_scroll_up.is_some() || cfg.on_scroll_down.is_some() {
-            let scroll_up = cfg.on_scroll_up.clone();
-            let scroll_down = cfg.on_scroll_down.clone();
-            let scroll = EventControllerScroll::new(
-                EventControllerScrollFlags::VERTICAL | EventControllerScrollFlags::DISCRETE,
-            );
-            scroll.connect_scroll(move |_, _dx, dy| {
-                if dy < 0.0 {
-                    if let Some(ref cmd) = scroll_up {
-                        ipc::spawn_shell_action(cmd);
-                    }
-                    glib::Propagation::Stop
-                } else if dy > 0.0 {
-                    if let Some(ref cmd) = scroll_down {
-                        ipc::spawn_shell_action(cmd);
-                    }
-                    glib::Propagation::Stop
-                } else {
-                    glib::Propagation::Proceed
-                }
-            });
-            btn.add_controller(scroll);
-        }
+        attach_custom_interactions(&btn, &cfg);
 
         container.append(&btn);
 
@@ -634,6 +618,59 @@ impl CustomModulesController {
             let is_streaming = entry.cfg.interval.is_none_or(|s| s == 0);
             entry.worker.trigger(is_streaming);
         }
+    }
+}
+
+fn attach_custom_interactions(btn: &Button, cfg: &CustomModuleConfig) {
+    if let Some(ref cmd) = cfg.on_click {
+        let cmd = cmd.clone();
+        btn.connect_clicked(move |_| {
+            ipc::spawn_shell_action(&cmd);
+        });
+    }
+
+    if let Some(ref cmd) = cfg.on_click_right {
+        let cmd = cmd.clone();
+        let rmb = GestureClick::builder().button(3).build();
+        rmb.connect_released(move |gesture, _, _, _| {
+            gesture.set_state(gtk4::EventSequenceState::Claimed);
+            ipc::spawn_shell_action(&cmd);
+        });
+        btn.add_controller(rmb);
+    }
+
+    if let Some(ref cmd) = cfg.on_click_middle {
+        let cmd = cmd.clone();
+        let mmb = GestureClick::builder().button(2).build();
+        mmb.connect_released(move |gesture, _, _, _| {
+            gesture.set_state(gtk4::EventSequenceState::Claimed);
+            ipc::spawn_shell_action(&cmd);
+        });
+        btn.add_controller(mmb);
+    }
+
+    if cfg.on_scroll_up.is_some() || cfg.on_scroll_down.is_some() {
+        let scroll_up = cfg.on_scroll_up.clone();
+        let scroll_down = cfg.on_scroll_down.clone();
+        let scroll = EventControllerScroll::new(
+            EventControllerScrollFlags::VERTICAL | EventControllerScrollFlags::DISCRETE,
+        );
+        scroll.connect_scroll(move |_, _dx, dy| {
+            if dy < 0.0 {
+                if let Some(ref cmd) = scroll_up {
+                    ipc::spawn_shell_action(cmd);
+                }
+                glib::Propagation::Stop
+            } else if dy > 0.0 {
+                if let Some(ref cmd) = scroll_down {
+                    ipc::spawn_shell_action(cmd);
+                }
+                glib::Propagation::Stop
+            } else {
+                glib::Propagation::Proceed
+            }
+        });
+        btn.add_controller(scroll);
     }
 }
 
@@ -805,5 +842,24 @@ mod tests {
         let mut diff_type = base.clone();
         diff_type.return_type = CustomReturnType::Json;
         assert!(runner_config_changed(&base, &diff_type));
+    }
+
+    #[test]
+    fn static_button_label_requires_empty_exec_and_nonempty_format() {
+        let mut static_cfg = mk_cfg("   ", CustomReturnType::Text);
+        static_cfg.format = Some("  󰄀 Shot  ".to_string());
+        assert_eq!(static_button_label(&static_cfg), Some("󰄀 Shot"));
+
+        let mut empty_fmt = mk_cfg("", CustomReturnType::Text);
+        empty_fmt.format = Some("   ".to_string());
+        assert_eq!(static_button_label(&empty_fmt), None);
+
+        let mut no_fmt = mk_cfg("", CustomReturnType::Text);
+        no_fmt.format = None;
+        assert_eq!(static_button_label(&no_fmt), None);
+
+        let mut dynamic_cfg = mk_cfg("echo hi", CustomReturnType::Text);
+        dynamic_cfg.format = Some("󰄀".to_string());
+        assert_eq!(static_button_label(&dynamic_cfg), None);
     }
 }

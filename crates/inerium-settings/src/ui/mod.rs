@@ -3,6 +3,7 @@ pub mod displays;
 pub mod integrations;
 pub mod interface;
 pub mod keybinds_card;
+pub mod panel_dialogs;
 pub mod panel_tab;
 pub mod power;
 pub mod system_tab;
