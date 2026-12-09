@@ -239,7 +239,7 @@ dependencies = [
 
 [[package]]
 name = "dolphin-convert"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "image",
  "inerium-hw",
@@ -988,7 +988,7 @@ dependencies = [
 
 [[package]]
 name = "inerium-bar"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "async-channel",
  "futures-lite",
@@ -1011,7 +1011,7 @@ dependencies = [
 
 [[package]]
 name = "inerium-camera"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "gdk4",
  "glib",
@@ -1028,7 +1028,7 @@ dependencies = [
 
 [[package]]
 name = "inerium-greeter"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "gdk4",
  "glib",
@@ -1040,18 +1040,18 @@ dependencies = [
 
 [[package]]
 name = "inerium-hw"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "inerium-i18n",
 ]
 
 [[package]]
 name = "inerium-i18n"
-version = "0.4.1"
+version = "0.4.2"
 
 [[package]]
 name = "inerium-polkit"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "etc-passwd",
  "eyre",
@@ -1070,7 +1070,7 @@ dependencies = [
 
 [[package]]
 name = "inerium-settings"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "gdk4",
  "gio",
@@ -1088,7 +1088,7 @@ dependencies = [
 
 [[package]]
 name = "inerium-shell"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "async-channel",
  "gdk4",
@@ -1106,7 +1106,7 @@ dependencies = [
 
 [[package]]
 name = "inerium-theme"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "inerium-i18n",
  "serde",
@@ -1116,7 +1116,7 @@ dependencies = [
 
 [[package]]
 name = "inerium-tools"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "inerium-hw",
  "inerium-i18n",

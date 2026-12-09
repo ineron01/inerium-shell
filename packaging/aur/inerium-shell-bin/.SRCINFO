@@ -1,12 +1,12 @@
 pkgbase = inerium-shell-bin
-	pkgver = 0.4.1
+	pkgver = 0.4.2
 	pkgrel = 1
 	url = https://github.com/ineron01/inerium-shell
 	arch = x86_64
 	license = GPL-3.0-or-later AND Apache-2.0
 	options = !strip
 	options = !debug
-	source = https://github.com/ineron01/inerium-shell/releases/download/v0.4.1/inerium-shell-0.4.1-1-x86_64.tar.zst
+	source = https://github.com/ineron01/inerium-shell/releases/download/v0.4.2/inerium-shell-0.4.2-1-x86_64.tar.zst
 	sha256sums = SKIP
 
 pkgname = inerium-shell-bin

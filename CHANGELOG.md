@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-09
+
+### Fixed
+- **Release Polish**: Included UI polish fixes in `inerium-settings`, `inerium-bar`, and Hyprland window rules.
+
 ## [0.4.1] - 2026-12-09
 
 ### Fixed
