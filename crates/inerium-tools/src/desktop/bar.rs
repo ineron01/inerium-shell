@@ -57,6 +57,11 @@ pub const DISTRO_ICONS: &[(&str, &str, &str)] = &[
     ("tux", "", "Linux (Tux)"),
 ];
 
+/// Minimum allowed signed offset (in pixels) between the bar and tiled windows.
+pub const WINDOW_GAP_MIN: i32 = -32;
+/// Maximum allowed signed offset (in pixels) between the bar and tiled windows.
+pub const WINDOW_GAP_MAX: i32 = 32;
+
 /// Screen edge where the bar is anchored.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -74,6 +79,7 @@ pub struct BarGeneralConfig {
     pub height: u32,
     pub margin_top: i32,
     pub margin_bottom: i32,
+    pub window_gap: i32,
     pub margin_x: i32,
     pub spacing: i32,
     pub distro_icon: String,
@@ -86,6 +92,7 @@ impl Default for BarGeneralConfig {
             height: 32,
             margin_top: 4,
             margin_bottom: 4,
+            window_gap: 0,
             margin_x: 8,
             spacing: 0,
             distro_icon: "auto".to_string(),
@@ -99,6 +106,7 @@ impl BarGeneralConfig {
         self.height = self.height.clamp(24, 64);
         self.margin_top = self.margin_top.clamp(0, 32);
         self.margin_bottom = self.margin_bottom.clamp(0, 32);
+        self.window_gap = self.window_gap.clamp(WINDOW_GAP_MIN, WINDOW_GAP_MAX);
         self.margin_x = self.margin_x.clamp(0, 64);
         self.spacing = self.spacing.clamp(0, 24);
         let trimmed_icon = self.distro_icon.trim();
@@ -126,6 +134,7 @@ pub struct OutputOverrideConfig {
     pub height: Option<u32>,
     pub margin_top: Option<i32>,
     pub margin_bottom: Option<i32>,
+    pub window_gap: Option<i32>,
     pub margin_x: Option<i32>,
     pub left: Option<Vec<String>>,
     pub center: Option<Vec<String>>,
@@ -138,6 +147,9 @@ impl OutputOverrideConfig {
         self.height = self.height.map(|v| v.clamp(24, 64));
         self.margin_top = self.margin_top.map(|v| v.clamp(0, 32));
         self.margin_bottom = self.margin_bottom.map(|v| v.clamp(0, 32));
+        self.window_gap = self
+            .window_gap
+            .map(|v| v.clamp(WINDOW_GAP_MIN, WINDOW_GAP_MAX));
         self.margin_x = self.margin_x.map(|v| v.clamp(0, 64));
         self
     }
@@ -150,6 +162,7 @@ pub struct ResolvedOutputBar {
     pub height: u32,
     pub margin_top: i32,
     pub margin_bottom: i32,
+    pub window_gap: i32,
     pub margin_x: i32,
     pub spacing: i32,
     pub left: Vec<String>,
@@ -404,6 +417,10 @@ impl BarConfig {
                 .and_then(|o| o.margin_bottom)
                 .map(|v| v.clamp(0, 32))
                 .unwrap_or(base.margin_bottom),
+            window_gap: ov
+                .and_then(|o| o.window_gap)
+                .map(|v| v.clamp(WINDOW_GAP_MIN, WINDOW_GAP_MAX))
+                .unwrap_or(base.window_gap),
             margin_x: ov
                 .and_then(|o| o.margin_x)
                 .map(|v| v.clamp(0, 64))
@@ -682,6 +699,7 @@ mod tests {
         assert_eq!(def.bar.height, 32);
         assert_eq!(def.bar.margin_top, 4);
         assert_eq!(def.bar.margin_bottom, 4);
+        assert_eq!(def.bar.window_gap, 0);
         assert_eq!(def.bar.margin_x, 8);
         assert_eq!(def.bar.spacing, 0);
         assert_eq!(def.bar.distro_icon, "auto");
@@ -717,6 +735,7 @@ mod tests {
         extreme.bar.height = 10;
         extreme.bar.margin_top = -5;
         extreme.bar.margin_bottom = 99;
+        extreme.bar.window_gap = -99;
         extreme.bar.margin_x = 120;
         extreme.bar.spacing = -2;
         extreme.bar.distro_icon = "   ".to_string();
@@ -725,16 +744,19 @@ mod tests {
         assert_eq!(clamped.bar.height, 24);
         assert_eq!(clamped.bar.margin_top, 0);
         assert_eq!(clamped.bar.margin_bottom, 32);
+        assert_eq!(clamped.bar.window_gap, WINDOW_GAP_MIN);
         assert_eq!(clamped.bar.margin_x, 64);
         assert_eq!(clamped.bar.spacing, 0);
         assert_eq!(clamped.bar.distro_icon, "auto");
 
         let mut upper = BarConfig::default();
         upper.bar.height = 200;
+        upper.bar.window_gap = 99;
         upper.bar.margin_x = -10;
         upper.bar.spacing = 100;
         let upper_clamped = upper.normalized();
         assert_eq!(upper_clamped.bar.height, 64);
+        assert_eq!(upper_clamped.bar.window_gap, WINDOW_GAP_MAX);
         assert_eq!(upper_clamped.bar.margin_x, 0);
         assert_eq!(upper_clamped.bar.spacing, 24);
     }
@@ -748,6 +770,7 @@ position = "bottom"
         let cfg = parse_bar_toml(raw).expect("partial TOML should parse");
         assert_eq!(cfg.bar.position, BarPosition::Bottom);
         assert_eq!(cfg.bar.height, 32);
+        assert_eq!(cfg.bar.window_gap, 0);
         assert_eq!(cfg.bar.distro_icon, "auto");
         assert_eq!(cfg.left, BarConfig::default().left);
         assert_eq!(cfg.center, BarConfig::default().center);
@@ -796,17 +819,20 @@ modules = ["audio"]
 [bar]
 position = "top"
 height = 36
+window_gap = -4
 margin_x = 12
 
 [outputs."HDMI-A-1"]
 position = "bottom"
 height = 100
+window_gap = -10
 center = ["clock", "mpris"]
 "#;
         let cfg = parse_bar_toml(raw).expect("output override TOML should parse");
         let hdmi = cfg.resolve_for_output("HDMI-A-1");
         assert_eq!(hdmi.position, BarPosition::Bottom);
         assert_eq!(hdmi.height, 64);
+        assert_eq!(hdmi.window_gap, -10);
         assert_eq!(hdmi.margin_x, 12);
         assert_eq!(hdmi.margin_top, 4);
         assert_eq!(hdmi.left, cfg.left);
@@ -816,6 +842,7 @@ center = ["clock", "mpris"]
         let dp = cfg.resolve_for_output("DP-1");
         assert_eq!(dp.position, BarPosition::Top);
         assert_eq!(dp.height, 36);
+        assert_eq!(dp.window_gap, -4);
         assert_eq!(dp.center, cfg.center);
     }
 
@@ -867,6 +894,7 @@ signal = "custom-sig"
         let mut cfg = BarConfig::default();
         cfg.bar.position = BarPosition::Bottom;
         cfg.bar.height = 40;
+        cfg.bar.window_gap = -8;
         cfg.bar.distro_icon = "cachyos".to_string();
 
         save_bar_config_to(&path, &cfg).expect("save should succeed");

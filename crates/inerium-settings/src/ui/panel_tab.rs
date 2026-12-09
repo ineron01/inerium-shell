@@ -20,8 +20,8 @@ use gtk4::{
     StringList, gio, glib,
 };
 use inerium_tools::bar::{
-    BarConfig, BarPosition, DISTRO_ICONS, bar_css_path, bar_toml_path, load_bar_config,
-    resolve_distro_glyph, save_bar_config, send_bar_command,
+    BarConfig, BarPosition, DISTRO_ICONS, WINDOW_GAP_MAX, WINDOW_GAP_MIN, bar_css_path,
+    bar_toml_path, load_bar_config, resolve_distro_glyph, save_bar_config, send_bar_command,
 };
 
 use crate::i18n::{Lang, tr};
@@ -214,6 +214,8 @@ struct UiRefs {
     margin_bottom_scale: glib::WeakRef<Scale>,
     margin_bottom_val: glib::WeakRef<Label>,
     mbot_row: glib::WeakRef<Box>,
+    window_gap_scale: glib::WeakRef<Scale>,
+    window_gap_val: glib::WeakRef<Label>,
     margin_x_scale: glib::WeakRef<Scale>,
     margin_x_val: glib::WeakRef<Label>,
     spacing_scale: glib::WeakRef<Scale>,
@@ -511,6 +513,11 @@ fn sync_all_ui(ctx: &SharedCtx, cfg: &BarConfig, sensitive: Option<bool>) {
         cfg.bar.margin_bottom,
     );
     sync_slider(
+        &ctx.refs.window_gap_scale,
+        &ctx.refs.window_gap_val,
+        cfg.bar.window_gap,
+    );
+    sync_slider(
         &ctx.refs.margin_x_scale,
         &ctx.refs.margin_x_val,
         cfg.bar.margin_x,
@@ -792,6 +799,20 @@ pub fn build_panel_tab(status_cb: StatusCallback, lang: Lang) -> ScrolledWindow 
         build_slider_row(tr(lang, "Bottom margin", "Отступ снизу"), 0.0, 32.0);
     geom_card.append(&mbot_row);
 
+    let (wgap_row, window_gap_scale, window_gap_val) = build_slider_row(
+        tr(lang, "Window gap", "Отступ до окон"),
+        f64::from(WINDOW_GAP_MIN),
+        f64::from(WINDOW_GAP_MAX),
+    );
+    window_gap_scale.set_has_origin(false);
+    window_gap_scale.add_mark(0.0, gtk4::PositionType::Bottom, None);
+    wgap_row.set_tooltip_text(Some(tr(
+        lang,
+        "Adjusts space between the bar and tiled windows (negative values pull windows closer; 0 uses compositor outer gaps).",
+        "Регулирует зазор между панелью и окнами (отрицательные значения подтягивают окна ближе; 0 — стандартный внешний отступ Hyprland).",
+    )));
+    geom_card.append(&wgap_row);
+
     let (mx_row, margin_x_scale, margin_x_val) =
         build_slider_row(tr(lang, "Horizontal margin", "Боковые отступы"), 0.0, 64.0);
     geom_card.append(&mx_row);
@@ -890,6 +911,8 @@ pub fn build_panel_tab(status_cb: StatusCallback, lang: Lang) -> ScrolledWindow 
         margin_bottom_scale: margin_bottom_scale.downgrade(),
         margin_bottom_val: margin_bottom_val.downgrade(),
         mbot_row: mbot_row.downgrade(),
+        window_gap_scale: window_gap_scale.downgrade(),
+        window_gap_val: window_gap_val.downgrade(),
         margin_x_scale: margin_x_scale.downgrade(),
         margin_x_val: margin_x_val.downgrade(),
         spacing_scale: spacing_scale.downgrade(),
@@ -982,6 +1005,9 @@ pub fn build_panel_tab(status_cb: StatusCallback, lang: Lang) -> ScrolledWindow 
     });
     connect_slider(&margin_bottom_scale, &margin_bottom_val, &ctx, |c, v| {
         c.bar.margin_bottom = v.clamp(0, 32);
+    });
+    connect_slider(&window_gap_scale, &window_gap_val, &ctx, |c, v| {
+        c.bar.window_gap = v.clamp(WINDOW_GAP_MIN, WINDOW_GAP_MAX);
     });
     connect_slider(&margin_x_scale, &margin_x_val, &ctx, |c, v| {
         c.bar.margin_x = v.clamp(0, 64);

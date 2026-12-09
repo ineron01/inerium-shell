@@ -359,8 +359,8 @@ fn sync_monitors(inner: &Rc<RefCell<ManagerInner>>) {
 }
 
 /// Returns `true` when `new` differs from `old` only in bar geometry
-/// (`height`, `margin_top`, `margin_bottom`, `margin_x`, `spacing`), so open
-/// windows can be updated in-place without closing and recreating them.
+/// (`height`, `margin_top`, `margin_bottom`, `window_gap`, `margin_x`, `spacing`),
+/// so open windows can be updated in-place without closing and recreating them.
 pub fn can_update_geometry_in_place(old: &BarConfig, new: &BarConfig) -> bool {
     old.bar.position == new.bar.position
         && old.bar.distro_icon == new.bar.distro_icon
@@ -373,6 +373,14 @@ pub fn can_update_geometry_in_place(old: &BarConfig, new: &BarConfig) -> bool {
         && old.outputs == new.outputs
 }
 
+/// Computes the layer-shell exclusive zone from bar `height` and signed `window_gap`.
+///
+/// Clamped to `>= 0` so negative offsets never emit `-1` (which disables exclusive-zone
+/// avoidance across all layers in `wlr-layer-shell`).
+pub fn compute_exclusive_zone(height: u32, window_gap: i32) -> i32 {
+    (height as i32).saturating_add(window_gap).max(0)
+}
+
 fn apply_bar_geometry(
     window: &ApplicationWindow,
     root: &CenterBox,
@@ -382,6 +390,7 @@ fn apply_bar_geometry(
     resolved: &inerium_tools::bar::ResolvedOutputBar,
 ) {
     let height = resolved.height as i32;
+    let exclusive_zone = compute_exclusive_zone(resolved.height, resolved.window_gap);
 
     window.set_anchor(Edge::Left, true);
     window.set_anchor(Edge::Right, true);
@@ -392,14 +401,14 @@ fn apply_bar_geometry(
             window.set_anchor(Edge::Bottom, false);
             window.set_margin(Edge::Top, resolved.margin_top);
             window.set_margin(Edge::Bottom, 0);
-            window.set_exclusive_zone(height);
+            window.set_exclusive_zone(exclusive_zone);
         }
         BarPosition::Bottom => {
             window.set_anchor(Edge::Top, false);
             window.set_anchor(Edge::Bottom, true);
             window.set_margin(Edge::Top, 0);
             window.set_margin(Edge::Bottom, resolved.margin_bottom);
-            window.set_exclusive_zone(height);
+            window.set_exclusive_zone(exclusive_zone);
         }
     }
 
@@ -502,10 +511,19 @@ mod tests {
         new.bar.height = 42;
         new.bar.margin_top = 12;
         new.bar.margin_bottom = 10;
+        new.bar.window_gap = -8;
         new.bar.margin_x = 14;
         new.bar.spacing = 8;
 
         assert!(can_update_geometry_in_place(&old, &new));
+    }
+
+    #[test]
+    fn compute_exclusive_zone_handles_signed_offsets_and_floor() {
+        assert_eq!(compute_exclusive_zone(32, 0), 32);
+        assert_eq!(compute_exclusive_zone(32, -10), 22);
+        assert_eq!(compute_exclusive_zone(32, 8), 40);
+        assert_eq!(compute_exclusive_zone(24, -32), 0);
     }
 
     #[test]
