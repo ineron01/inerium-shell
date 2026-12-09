@@ -1,8 +1,8 @@
-# 🚀 Inerium Desktop — Hotkeys, Gestures & Waybar Tutorial
+# 🚀 Inerium Desktop — Hotkeys, Gestures & Inerium Bar Tutorial
 
 [ English | [Русский](keybindings.ru.md) ]
 
-Welcome to **Inerium Desktop**! This desktop environment is built around the **Hyprland** Wayland compositor (Lua API), the **Waybar** status bar, and the native **Inerium** Rust utility suite.
+Welcome to **Inerium Desktop**! This desktop environment is built around the **Hyprland** Wayland compositor (Lua API), the native **Inerium Bar** status bar, and the **Inerium** Rust utility suite.
 
 The core design principle is **keyboard ergonomics and automatic tiling**: windows tile cleanly without clutter, and all primary actions are triggered instantly via shortcuts. The system also offers full mouse control and smooth multi-touch gestures for laptop touchpads.
 
@@ -44,8 +44,8 @@ Windows are automatically organized into an ergonomic tiling layout. You can adj
 | `Super + Q` | **Close** active window |
 | `Super + Shift + Q` | **Force kill** (SIGKILL) unresponsive window process |
 | `Super + Escape` | **Window Killer mode** — cursor turns into a crosshair; click any window to kill it |
-| `Super + F` | **Exclusive Fullscreen** (hides Waybar panel) |
-| `Super + D` | **Maximize** (fullscreen while keeping Waybar panel visible) |
+| `Super + F` | **Exclusive Fullscreen** (hides Inerium Bar) |
+| `Super + D` | **Maximize** (fullscreen while keeping Inerium Bar visible) |
 | `Super + Alt + Space` | **Toggle Floating mode** — detach window from tiling grid |
 | `Super + J` | **Toggle Split direction** — switch between horizontal and vertical split |
 | `Super + ← / → / ↑ / ↓` | **Change focus** — move focus to adjacent window in given direction |
@@ -100,7 +100,7 @@ For laptop users, native smooth multi-touch gestures are configured out of the b
 
 ## 🎵 5. Multimedia & Hardware Keys
 
-Hardware volume and brightness changes trigger smooth, non-intrusive on-screen displays (**SwayOSD**):
+Hardware volume and brightness changes trigger smooth, non-intrusive on-screen displays via the built-in **Inerium OSD** (`inerium-ctl osd`):
 
 - **Volume:** `Fn + Volume Up / Down` (or dedicated multimedia keys).
 - **Audio Mute:** `Mute` key (or `Fn + Mute`).
@@ -110,9 +110,9 @@ Hardware volume and brightness changes trigger smooth, non-intrusive on-screen d
 
 ---
 
-## 💡 6. Waybar Interactive Features & Secrets
+## 💡 6. Inerium Bar Interactive Features & Secrets
 
-The top Inerium Waybar status panel is fully interactive. Most modules respond to clicks, right-clicks, and wheel scrolling:
+The top **Inerium Bar** status panel is fully interactive. Most modules respond to clicks, right-clicks, and wheel scrolling, and can be customized via `inerium-settings --tab panel` (`~/.config/inerium/bar.toml` and `bar.css`):
 
 - **OS Icon (Left):**
   - *Left Click:* Open application launcher (Rofi).
@@ -130,26 +130,25 @@ The top Inerium Waybar status panel is fully interactive. Most modules respond t
 - **Empty Panel Space (Left & Right of Clock):**
   - *Left / Right Click:* Instantly open **Inerium Control Center** (`inerium-popup control`).
 - **Clock & Calendar (Center):**
-  - *Left Click:* Toggle between compact (`HH:MM`) and full (`Day, DD Mon HH:MM`) date format.
-  - *Middle Click:* Toggle seconds display (`inerium-clock --toggle-seconds`).
-  - *Right Click:* Reset calendar view to current month.
-  - *Scroll Wheel:* Browse calendar months forward and backward.
+  - *Left Click:* Open interactive calendar popover (scroll wheel or arrow buttons to browse months, `Home` or click date to jump to today, `Esc` to close).
+  - *Middle Click:* Toggle seconds display.
+  - *Right Click:* Toggle between compact (`HH:MM`) and full (`Day, DD Mon HH:MM`) date format.
 - **Keyboard Layout Indicator:**
   - *Left Click:* Toggle keyboard layout (US ↔ RU).
 - **Audio Module:**
   - *Left Click:* Open audio output / input device selector popup (`inerium-popup audio`).
   - *Right Click:* Mute / Unmute audio output.
   - *Middle Click:* Open advanced PulseAudio / PipeWire mixer (`pavucontrol`).
-  - *Scroll Wheel:* Fine-tune volume in 2% steps with SwayOSD feedback.
+  - *Scroll Wheel:* Fine-tune volume in 2% steps with built-in OSD feedback.
 - **Network / Wi-Fi Module:**
   - *Left Click:* Open Wi-Fi networks and connection menu (`inerium-popup network`).
-  - *Right Click:* Fast toggle Wi-Fi radio on / off (`inerium-toggle-network`).
+  - *Right Click:* Fast toggle Wi-Fi radio on / off.
   - *Middle Click:* Open Network Connections editor (`nm-connection-editor`).
 - **Wi-Fi Hotspot Module:**
   - *Left Click:* Fast toggle Wi-Fi hotspot on / off (`inerium-hotspot toggle`).
 - **Bluetooth Module:**
   - *Left Click:* Open list of paired Bluetooth devices for 1-click connection (`inerium-popup bluetooth`).
-  - *Right Click:* Fast toggle Bluetooth radio on / off (`inerium-toggle-bluetooth`).
+  - *Right Click:* Fast toggle Bluetooth radio on / off.
   - *Middle Click:* Open Bluetooth device manager (`blueman-manager`).
 - **Battery Module:**
   - *Left Click:* Toggle display between charge percentage (%) and estimated remaining battery runtime.

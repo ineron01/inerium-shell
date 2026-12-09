@@ -37,8 +37,9 @@ Guidelines and architectural principles for working on the Inerium Shell desktop
 ## 2. Inerium Shell Daemon (`crates/inerium-shell`)
 
 ### Architecture
-- GTK4 Layer-Shell daemon managing popups (Control Center, Audio, Network, BT, Media, Power).
-- IPC Client: `inerium-popup` sends commands via Unix domain socket.
+- Pure `gtk4-rs` Layer-Shell daemon (without Relm4) managing popups (Control Center, Audio, Network, BT, Media, Power) and built-in **OSD** (`views/osd.rs` + `views/osd_watchers.rs` for keyboard layout & webcam inotify).
+- Control Center configuration: `~/.config/inerium/control_center.toml`.
+- IPC Client: `inerium-popup` (and `inerium-ctl osd`) communicates via Unix domain socket (`/run/user/<uid>/inerium-popups.sock`).
 - Service: Managed via `inerium-popups.service` (`systemctl --user`).
 
 ### Engineering Guidelines
@@ -46,29 +47,38 @@ Guidelines and architectural principles for working on the Inerium Shell desktop
 2. **Dimension Constraints:** Popups must enforce maximum heights with `GtkScrolledWindow` to prevent stretching outside display bounds on high device counts.
 3. **Quality & Validation:**
    ```bash
-   cargo check --workspace
-   cargo clippy --workspace -- -D warnings
+   cargo check --workspace --all-targets -j 4
+   cargo clippy --workspace --all-targets -j 4 -- -D warnings
    ```
-4. **Reload Procedure:** Deploy binary to `~/.local/bin/inerium-shell` and run `systemctl --user restart inerium-popups`.
+4. **Reload Procedure:** Restart via `systemctl --user restart inerium-popups` after packaging/installation.
 
 ---
 
-## 3. Inerium Tools (`crates/inerium-tools`)
+## 3. Inerium Bar (`crates/inerium-bar`)
+
+### Architecture
+- Native GTK4 Layer-Shell status bar (`org.inerium.bar`) with per-monitor windows, workspaces, interactive clock + calendar popover, built-in status modules, custom buttons, and SNI system tray.
+- Runs with `GSK_RENDERER=cairo` by default to keep PSS/RSS low.
+- Async D-Bus / SNI runtime (`tokio`, `zbus`, `system-tray`) is isolated inside `inerium-bar`.
+- Configuration & Styling: `~/.config/inerium/bar.toml` and `~/.config/inerium/bar.css`.
+- IPC Socket: `/run/user/<uid>/inerium-bar.sock`.
+
+---
+
+## 4. Inerium Tools (`crates/inerium-tools`)
 
 ### Architecture & Codebase
-- Crate Type: Cargo workspace targeting lightweight native telemetry binaries and multicall dispatcher.
-- Core Library: `libinerium_tools` (shared telemetry, IPC, Waybar formatters, hardware abstractions).
-- Multicall Dispatcher: `inerium-ctl` — Single optimized binary handling commands via `argv[0]` symlink or explicit CLI subcommands.
-- Multicall Symlinks (15 tools): `inerium-battery`, `inerium-bluetooth`, `inerium-clock`, `inerium-dnd`, `inerium-hotspot`, `inerium-hwmon`, `inerium-layout`, `inerium-network`, `inerium-updates`, `inerium-clipboard`, `inerium-popup`, `hypr-ipc-bridge`, `inerium-osd-watcher`, `inerium-theme`, `inerium-wallpaper`.
+- Crate Type: Cargo workspace targeting lightweight native CLI/telemetry utilities and multicall dispatcher.
+- Core Library: `libinerium_tools` (shared telemetry, IPC, formatters, hardware abstractions).
+- Multicall Dispatcher: `inerium-ctl` — Single optimized binary handling commands via `argv[0]` symlink or explicit CLI subcommands (`notify`, `toggle-rofi`, `osd`).
+- Multicall Symlinks (14 tools): `inerium`, `inerium-battery`, `inerium-bluetooth`, `inerium-clock`, `inerium-dnd`, `inerium-hotspot`, `inerium-hwmon`, `inerium-layout`, `inerium-network`, `inerium-updates`, `inerium-clipboard`, `inerium-popup`, `inerium-theme`, `inerium-wallpaper` (plus `set-wallpaper`).
 - Hardware Regulator: `msi-fan-regulator` — Hardware-specific thermal curve regulator daemon built conditionally under `--features msi-ec`.
 
 ### Engineering & Output Protocol
-1. **Waybar JSON Schema:** Every `--waybar` output MUST be valid compact JSON adhering to:
-   `{"text": "...", "tooltip": "...", "class": "...", "percentage": 0}`
-2. **Non-blocking Execution:** Never perform unbounded I/O, heavy polling, or sleeping on the main execution thread. Use async tasks or event sockets.
-3. **Quality & Lint Gate:** Always ensure clean compilation before deploy:
+1. **Non-blocking Execution:** Never perform unbounded I/O, heavy polling, or sleeping on the main execution thread. Use async tasks or event sockets.
+2. **Quality & Lint Gate:** Always ensure clean compilation before packaging:
    ```bash
-   cargo check --workspace
-   cargo clippy --workspace -- -D warnings
+   cargo check --workspace --all-targets -j 4
+   cargo clippy --workspace --all-targets -j 4 -- -D warnings
    ```
-4. **Deployment:** Atomically copy `inerium-ctl` into `~/.local/bin/` and establish symlinks for all 15 applets pointing to `inerium-ctl`. System-wide `msi-fan-regulator` (when `--features msi-ec` is enabled) is packaged to `/usr/bin/msi-fan-regulator`.
+3. **Packaging:** Distributed via `[inerium]` Arch packages (`inerium-shell-bin` / `inerium-msi-cooling-bin`); do not shadow system binaries in `~/.local/bin/` on packaged dev hosts.

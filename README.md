@@ -10,7 +10,7 @@
 
 [English](README.md) | [Русский](README.ru.md)
 
-Universal CachyOS / Arch Linux desktop environment built around **Hyprland (Lua API)**, **Waybar**, **Rofi**, **Mako**, **SwayOSD**, **Dolphin KIO**, and a native **Rust / GTK4** utility suite themed in the **Inerium Dragon** palette.
+Universal CachyOS / Arch Linux desktop environment built around **Hyprland (Lua API)**, **Inerium Bar**, **Rofi**, **Mako**, **Dolphin KIO**, and a native **Rust / GTK4** utility suite (Control Center, popups, built-in OSD, and Settings) themed in the **Inerium Dragon** palette.
 
 <p align="center">
   <img src="assets/preview/desktop.webp" alt="Inerium Desktop" width="100%" />
@@ -40,15 +40,16 @@ inerium-shell/
 ├── config/                  # Deployed desktop configurations symlinked/deployed via inerium init (~/.config/*)
 ├── crates/                  # Unified Rust workspace suite
 │   ├── dolphin-converter/   # Fast document/media converter CLI with ONNX background removal
+│   ├── inerium-bar/         # Native GTK4 Layer-Shell status bar, workspaces, calendar & tray
 │   ├── inerium-camera/      # High-performance virtual webcam manager (Android to /dev/video0)
 │   ├── inerium-greeter/     # Lightweight GTK4 login screen and session picker for greetd
 │   ├── inerium-hw/          # Dynamic sysfs hardware discovery & battery/thermal telemetry
 │   ├── inerium-i18n/        # Bilingual localization catalog (Russian / English)
 │   ├── inerium-polkit/      # Native GTK4/Relm4 Polkit authentication agent
-│   ├── inerium-setup/       # GTK4 onboarding wizard, display calibration & sign-ins
-│   ├── inerium-shell/       # GTK4 / Layer Shell control center and Relm4 popups
+│   ├── inerium-settings/    # Unified GTK4 settings center, theme/background studio & onboarding
+│   ├── inerium-shell/       # Pure gtk4-rs Layer-Shell control center, popups & built-in OSD
 │   ├── inerium-theme/       # Centralized theming engine, palette generator & token compiler
-│   └── inerium-tools/       # Waybar telemetry daemons, IPC bridges & cooling regulator
+│   └── inerium-tools/       # Native CLI/IPC tools (`inerium-ctl`), telemetry providers & cooling regulator
 ├── docs/                    # Illustrated guides, keybindings, and module runbooks
 ├── first-login.d/           # Onboarding sign-in steps (GitHub CLI, Google Drive rclone, No-VPN routing)
 ├── local/                   # User executables (~/.local/bin/) and Dolphin KIO servicemenus
@@ -98,7 +99,7 @@ Optional split packages:
 
 > **3-Zone Configuration Ownership & Management:**
 > - **Zone A (System, `/usr/share/inerium-shell/` & `/usr/lib/systemd/user/`):** Package-owned immutable assets, defaults, and user units updated cleanly by `pacman`.
-> - **Zone B (User-owned, `~/.config/`):** Hyprland, Waybar, Kitty, Rofi, Mako, and themes are seeded once via `inerium init` and never overwritten on package upgrades.
+> - **Zone B (User-owned, `~/.config/`):** Hyprland, Inerium Bar (`bar.toml`/`bar.css`), Control Center (`control_center.toml`), Kitty, Rofi, Mako, and themes are seeded once via `inerium init` and never overwritten on package upgrades.
 > - **Zone C (Generated):** `theme-tokens.*` and local hardware overlays compiled automatically from your active theme and hardware.
 
 ### 3. Migration from legacy `install.sh`
@@ -117,7 +118,7 @@ Optional split packages:
 
 ## Documentation & Guides
 
-- **[Hotkeys, Gestures & Waybar Tutorial](docs/keybindings.md)** ([Русская версия](docs/keybindings.ru.md)) — Complete guide for system navigation, window tiling, shortcuts, touchpad gestures, and Waybar interactive features.
+- **[Hotkeys, Gestures & Inerium Bar Tutorial](docs/keybindings.md)** ([Русская версия](docs/keybindings.ru.md)) — Complete guide for system navigation, window tiling, shortcuts, touchpad gestures, and Inerium Bar interactive features.
 - **[Optional Modules & Add-ons Guide](docs/addons.md)** ([Русская версия](docs/addons.ru.md)) — Detailed documentation for Inerium Camera, MSI Cooling (`msi-ec` DKMS + fan regulator), and noVPN split-tunneling.
 - **[Android Phone Webcam Setup](docs/camera-setup.md)** ([Русская версия](docs/camera-setup.ru.md)) — One-time ADB setup instructions for using a smartphone as a Linux webcam.
 
@@ -139,19 +140,23 @@ Optional split packages:
 - `inerium abi`: Check dynamic library (`ldd`) compatibility for installed Inerium binaries.
 - `inerium status`: Show installation mode, version, Wayland session, active theme, and installed modules.
 - `inerium greeter enable|status`: Configure `greetd` + `inerium-greeter` or inspect greeter status.
-- `inerium distro [list|<name>|auto]`: View or select the distro icon shown in Waybar.
+- `inerium distro [list|<name>|auto]`: View or select the distro icon shown in Inerium Bar.
 - `inerium theme`: Manage active themes and regenerate tokens (see `inerium-theme` below).
 
 ---
 
-## First-Login Onboarding (`inerium-setup`)
+## Settings Center & First-Login Onboarding (`inerium-settings`)
 
-On first login, `inerium-setup` launches an interactive GTK4 wizard allowing you to:
-- Adjust display scaling, resolution, and refresh rate.
-- Select your preferred wallpaper and layout preferences.
-- Connect GitHub CLI and Google Drive via integrated terminal widgets.
+`inerium-settings` is the unified GTK4 configuration hub (also launched automatically on first login via `inerium-settings --autostart`) organized into 7 tabs:
+1. **Displays:** Monitor resolution, refresh rate, scaling, positioning, and `monitors.lua` quick access.
+2. **Appearance:** Theme gallery, **Theme Studio** (live token editor), **IneriumColorPicker**, **Background Studio** (wallpapers & procedural generator), and **Night Light** (`hyprsunset`).
+3. **Panel:** **Inerium Bar** layout, module ordering, custom buttons (`bar.toml`/`bar.css`), and **Control Center** (`control_center.toml`) visibility/sliders.
+4. **Input & Keybinds:** Keyboard layout, touchpad/mouse tuning, and interactive keybindings reference.
+5. **Power & Hardware:** Power profiles, battery charge limits, and thermal/fan curve controls (on supported hardware).
+6. **Modules:** Optional add-on status and embedded VTE4 sign-in steps (GitHub CLI, Google Drive `rclone`, No-VPN routing).
+7. **System:** Health checks, `inerium` CLI diagnostics, and system defaults.
 
-Re-run anytime from the application launcher or by running `inerium-setup`.
+Re-run anytime from the application launcher or by running `inerium-settings`.
 
 
 ---
@@ -165,7 +170,7 @@ Inerium Desktop includes a declarative, Single Source of Truth theme compiler an
 - **Kanagawa Dragon (`kanagawa-dragon`)**: Deep sumi-ink dark theme with warm dragon tones and subdued accents.
 
 ### Adaptive Control Center
-- **Appearance Button (`󰏘`) in Header**: Left-clicking opens the comprehensive **Themes & Wallpapers** view. Right-clicking the icon instantly performs a quick dark ↔ light mode toggle.
+- **Settings Button (`󰒓`) in Header**: Left-clicking opens **Inerium Settings** (`inerium-settings`). Right-clicking the icon instantly performs a quick dark ↔ light mode toggle.
 
 ### Adding Custom Themes
 Save your custom theme as a TOML file in `~/.config/inerium/themes/<id>.toml`. You can generate a pristine commented template with:
@@ -185,7 +190,7 @@ license = "MIT"
 description = "A short description of your theme palette"
 
 [typography]
-font_ui = "Inter"                       # UI font family (GTK, Popups, Waybar, Rofi, Mako)
+font_ui = "Inter"                       # UI font family (GTK, Popups, Inerium Bar, Rofi, Mako)
 font_mono = "JetBrainsMono Nerd Font"   # Monospace font (Kitty, editors, terminals)
 font_size = 11.0                        # Base UI font size (points)
 

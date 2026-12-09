@@ -1,20 +1,20 @@
 # inerium-shell
 
-Native Rust GTK4 Layer-Shell popup daemon and Control Center for Hyprland.
+Pure `gtk4-rs` Layer-Shell popup daemon, Control Center, and built-in OSD for Hyprland.
 
 ## Architecture
-- **Daemon:** `~/.local/bin/inerium-shell --daemon`
+- **Daemon:** `inerium-shell --daemon`
 - **Socket:** `/run/user/<uid>/inerium-popups.sock`
 - **Service:** `inerium-popups.service` (`systemd --user`)
+- **Config:** `~/.config/inerium/control_center.toml`
 - **Key Modules:**
-  - `hw.rs`: Async DDC/CI worker, MSI EC sysfs, PipeWire volume, EnvyControl.
-  - `views/`: `control_center`, `audio`, `network`, `bluetooth`, `media`, `power`, `appearance`.
-  - Cursor SafeZone (80 ms timer, 65 px margin).
-  - Batch IPC querying cursor position and monitor geometries.
+  - `hw/`: `audio.rs`, `backlight.rs`, `network.rs`, `system.rs` (PipeWire, DDC/CI & sysfs backlight, NetworkManager, sysfs power/thermals).
+  - `views/`: `control_center/`, `audio.rs`, `network/`, `bluetooth.rs`, `media.rs`, `power.rs`, `osd.rs`, `osd_watchers.rs`.
+  - `theme.rs`: Token-driven GTK4 CSS styling and live reload.
+  - Cursor SafeZone tracking and batch Hyprland IPC geometry queries.
 
-## Build & Deploy
+## Build & Check
 ```bash
-cargo build --release
-cp target/release/inerium-shell ~/.local/bin/
-systemctl --user restart inerium-popups.service
+cargo check -p inerium-shell -j 4
+cargo build --release -p inerium-shell -j 4
 ```

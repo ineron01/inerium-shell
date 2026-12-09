@@ -27,11 +27,11 @@ description = "My custom desktop theme"
 
 # ------------------------------------------------------------------------------
 # Typography (Optional)
-# Automatically configures GTK, Waybar, Rofi, Kitty, Mako, and desktop windows.
+# Automatically configures GTK, Inerium Bar, Rofi, Kitty, Mako, and desktop windows.
 # Includes protective fallback chain to "JetBrainsMono Nerd Font" for icon glyphs.
 # ------------------------------------------------------------------------------
 [typography]
-font_ui = "Inter"                    # Interface font (GTK, Waybar, menus)
+font_ui = "Inter"                    # Interface font (GTK, Inerium Bar, menus)
 font_mono = "JetBrainsMono Nerd Font"# Monospace font (Kitty terminal, code)
 font_size = 11.0                     # Base UI font size
 
@@ -40,7 +40,7 @@ font_size = 11.0                     # Base UI font size
 # ------------------------------------------------------------------------------
 [palette]
 # Canvas and background layers
-bg_canvas         = "#111216"        # Desktop backdrop, Waybar, and popup base background
+bg_canvas         = "#111216"        # Desktop backdrop, Inerium Bar, and popup base background
 bg_surface        = "#1e2029"        # Cards, dialogs, control center tiles
 # bg_surface_alt    = "#17181f"      # (optional) Contrasting secondary surfaces / lists
 # bg_surface_hover  = "#262935"      # (optional) Button and tile hover state

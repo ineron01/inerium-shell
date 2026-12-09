@@ -66,7 +66,7 @@ Inerium Shell includes optional system modules that can be installed as split pa
   - `~/.config/inerium/first-login.d/20-gdrive`
 - **Key Features:**
   - Mounts Google Drive at `~/GoogleDrive` with 10 GB VFS cache and automatic retry on network drops.
-  - Interactive authentication terminal widget integrated in `inerium-setup` onboarding wizard.
+  - Interactive authentication terminal widget integrated in `inerium-settings` (Modules tab).
 
 ---
 
@@ -91,6 +91,6 @@ Inerium Shell includes optional system modules that can be installed as split pa
   - `github-cli` package (`gh`)
   - `~/.config/inerium/first-login.d/10-github`
 - **Key Features:**
-  - Interactive GitHub authentication via `gh auth login` in terminal widget or `inerium-setup`.
+  - Interactive GitHub authentication via `gh auth login` in terminal widget or `inerium-settings`.
   - Automatic git credential helper configuration for HTTPS repositories.
   - SSH and GPG commit signing setup assistance.
