@@ -147,7 +147,7 @@ window.setup-window {
 .setup-shell {
     background-color: @cc_bg;
     color: @cc_fg;
-    padding: 18px 20px 16px 20px;
+    padding: 12px 14px 12px 14px;
 }
 
 .setup-header {
@@ -228,7 +228,7 @@ window.setup-window {
     background-color: @cc_surface;
     border: 1px solid @cc_line;
     border-radius: 14px;
-    padding: 14px 16px;
+    padding: 12px 14px;
 }
 
 .setup-subcard {

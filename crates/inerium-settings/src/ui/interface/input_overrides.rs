@@ -89,7 +89,7 @@ pub fn build_input_overrides_card(
     kb_sec_title.set_xalign(0.0);
     kb_section.append(&kb_sec_title);
 
-    let kb_row = Box::new(Orientation::Horizontal, 10);
+    let kb_row = Box::new(Orientation::Vertical, 8);
     let kb_layout_box = Box::new(Orientation::Vertical, 4);
     kb_layout_box.set_hexpand(true);
     let kb_lbl = Label::new(Some(tr(
@@ -213,14 +213,17 @@ pub fn build_input_overrides_card(
     mouse_section.append(&mouse_sec_title);
 
     // Sensitivity slider [-1.0 .. 1.0]
-    let sens_row = Box::new(Orientation::Horizontal, 10);
+    let sens_box = Box::new(Orientation::Vertical, 4);
     let sens_lbl = Label::new(Some(tr(
         lang,
         "Sensitivity [-1.0 .. 1.0]:",
         "Чувствительность [-1.0 .. 1.0]:",
     )));
     sens_lbl.add_css_class("card-meta");
-    sens_row.append(&sens_lbl);
+    sens_lbl.set_xalign(0.0);
+    sens_box.append(&sens_lbl);
+
+    let sens_row = Box::new(Orientation::Horizontal, 10);
 
     let sens_scale = Scale::with_range(Orientation::Horizontal, -1.0, 1.0, 0.05);
     sens_scale.set_hexpand(true);
@@ -251,7 +254,8 @@ pub fn build_input_overrides_card(
             sens_val_lbl_c.set_text(&format!("{:.2}", sc.value()));
         });
     }
-    mouse_section.append(&sens_row);
+    sens_box.append(&sens_row);
+    mouse_section.append(&sens_box);
 
     // Mouse Accel profile switch
     let sw_flat = make_switch_row(
@@ -272,14 +276,17 @@ pub fn build_input_overrides_card(
     }
 
     // Scroll speed slider [0.2 .. 3.0]
-    let scroll_row = Box::new(Orientation::Horizontal, 10);
+    let scroll_box = Box::new(Orientation::Vertical, 4);
     let scroll_lbl = Label::new(Some(tr(
         lang,
         "Scroll speed [0.2 .. 3.0]:",
         "Скорость прокрутки [0.2 .. 3.0]:",
     )));
     scroll_lbl.add_css_class("card-meta");
-    scroll_row.append(&scroll_lbl);
+    scroll_lbl.set_xalign(0.0);
+    scroll_box.append(&scroll_lbl);
+
+    let scroll_row = Box::new(Orientation::Horizontal, 10);
 
     let scroll_scale = Scale::with_range(Orientation::Horizontal, 0.2, 3.0, 0.1);
     scroll_scale.set_hexpand(true);
@@ -310,7 +317,8 @@ pub fn build_input_overrides_card(
             scroll_val_lbl_c.set_text(&format!("{:.1}", sc.value()));
         });
     }
-    mouse_section.append(&scroll_row);
+    scroll_box.append(&scroll_row);
+    mouse_section.append(&scroll_box);
 
     ovr_card.append(&mouse_section);
 
@@ -483,6 +491,7 @@ pub(crate) fn make_switch_row(parent: &Box, label: &str, active: bool) -> Switch
     lbl.add_css_class("card-meta");
     lbl.set_xalign(0.0);
     lbl.set_hexpand(true);
+    lbl.set_wrap(true);
     row.append(&lbl);
 
     let sw = Switch::new();

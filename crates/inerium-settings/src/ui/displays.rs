@@ -4,8 +4,8 @@ use std::rc::Rc;
 
 use gtk4::prelude::*;
 use gtk4::{
-    Align, ApplicationWindow, Box, Button, DropDown, Entry, Label, Orientation, PolicyType,
-    ScrolledWindow, StringList, Switch,
+    Align, ApplicationWindow, Box, Button, DropDown, Entry, FlowBox, Label, Orientation,
+    PolicyType, ScrolledWindow, SelectionMode, StringList, Switch,
 };
 
 use crate::i18n::{Lang, tr};
@@ -120,7 +120,6 @@ pub fn build_displays_tab(
     let ws_card = Box::new(Orientation::Vertical, 8);
     ws_card.add_css_class("setup-card");
 
-    let ws_head = Box::new(Orientation::Horizontal, 8);
     let ws_title_box = Box::new(Orientation::Vertical, 2);
     ws_title_box.set_hexpand(true);
 
@@ -140,8 +139,9 @@ pub fn build_displays_tab(
     )));
     ws_sub.add_css_class("card-muted");
     ws_sub.set_xalign(0.0);
+    ws_sub.set_wrap(true);
     ws_title_box.append(&ws_sub);
-    ws_head.append(&ws_title_box);
+    ws_card.append(&ws_title_box);
 
     let current_ws = Rc::new(RefCell::new(read_workspaces_count(
         &paths.workspaces_count_path(),
@@ -150,6 +150,7 @@ pub fn build_displays_tab(
 
     let seg = Box::new(Orientation::Horizontal, 2);
     seg.add_css_class("seg-group");
+    seg.set_halign(Align::Start);
     for n in 1u8..=9 {
         let btn = Button::with_label(&n.to_string());
         btn.add_css_class("seg-btn");
@@ -159,8 +160,7 @@ pub fn build_displays_tab(
         ws_buttons.borrow_mut().push((n, btn.clone()));
         seg.append(&btn);
     }
-    ws_head.append(&seg);
-    ws_card.append(&ws_head);
+    ws_card.append(&seg);
     root.append(&ws_card);
 
     for (n, btn) in ws_buttons.borrow().iter() {
@@ -200,7 +200,7 @@ pub fn build_displays_tab(
     mon_card.add_css_class("setup-card");
     mon_card.set_vexpand(true);
 
-    let mon_head = Box::new(Orientation::Horizontal, 8);
+    let mon_head = Box::new(Orientation::Vertical, 8);
     let mon_title_box = Box::new(Orientation::Vertical, 2);
     mon_title_box.set_hexpand(true);
 
@@ -230,12 +230,16 @@ pub fn build_displays_tab(
     let mon_sub = Label::new(Some(mon_sub_text));
     mon_sub.add_css_class("card-muted");
     mon_sub.set_xalign(0.0);
+    mon_sub.set_wrap(true);
     mon_title_box.append(&mon_sub);
     mon_head.append(&mon_title_box);
 
+    let mon_actions = Box::new(Orientation::Horizontal, 6);
+    mon_actions.set_halign(Align::Start);
+
     let refresh_btn = Button::with_label(tr(lang, "󰑐 Refresh", "󰑐 Обновить"));
     refresh_btn.add_css_class("btn-secondary");
-    mon_head.append(&refresh_btn);
+    mon_actions.append(&refresh_btn);
 
     let open_cfg_btn = Button::with_label(tr(lang, "󰏫 Open config", "󰏫 Конфиг"));
     open_cfg_btn.add_css_class("btn-secondary");
@@ -264,14 +268,20 @@ pub fn build_displays_tab(
             });
         });
     }
-    mon_head.append(&open_cfg_btn);
+    mon_actions.append(&open_cfg_btn);
+    mon_head.append(&mon_actions);
     mon_card.append(&mon_head);
 
     // Layout preset bar
-    let preset_row = Box::new(Orientation::Horizontal, 6);
+    let preset_row = FlowBox::new();
+    preset_row.set_selection_mode(SelectionMode::None);
+    preset_row.set_min_children_per_line(1);
+    preset_row.set_max_children_per_line(5);
+    preset_row.set_row_spacing(6);
+    preset_row.set_column_spacing(6);
     let preset_lbl = Label::new(Some(tr(lang, "Layout:", "Расположение:")));
     preset_lbl.add_css_class("card-meta");
-    preset_row.append(&preset_lbl);
+    preset_row.insert(&preset_lbl, -1);
 
     let btn_auto = Button::with_label(tr(lang, "Auto", "Авто"));
     let btn_htop = Button::with_label(tr(lang, "Side by side (top)", "Рядом (верх)"));
@@ -282,12 +292,17 @@ pub fn build_displays_tab(
         if managed_overlay {
             b.set_sensitive(false);
         }
-        preset_row.append(b);
+        preset_row.insert(b, -1);
     }
     mon_card.append(&preset_row);
 
     // Visual preview strip
-    let preview_box = Box::new(Orientation::Horizontal, 8);
+    let preview_box = FlowBox::new();
+    preview_box.set_selection_mode(SelectionMode::None);
+    preview_box.set_min_children_per_line(1);
+    preview_box.set_max_children_per_line(4);
+    preview_box.set_row_spacing(8);
+    preview_box.set_column_spacing(8);
     preview_box.add_css_class("layout-preview");
     mon_card.append(&preview_box);
 
@@ -384,7 +399,7 @@ pub fn build_displays_tab(
                     "Мониторы не обнаружены (нет ответа hyprctl)",
                 )));
                 lbl.add_css_class("card-muted");
-                preview_box.append(&lbl);
+                preview_box.insert(&lbl, -1);
                 return;
             }
             let live = live_monitors.borrow();
@@ -412,7 +427,7 @@ pub fn build_displays_tab(
                 details.add_css_class("card-muted");
                 details.set_xalign(0.0);
                 card.append(&details);
-                preview_box.append(&card);
+                preview_box.insert(&card, -1);
             }
         }
     };
@@ -496,8 +511,10 @@ pub fn build_displays_tab(
                 }
                 card.append(&hdr);
 
-                // Controls grid row
-                let controls = Box::new(Orientation::Horizontal, 10);
+                // Controls rows (2 rows to fit narrow tiling windows)
+                let controls = Box::new(Orientation::Vertical, 8);
+                let controls_row1 = Box::new(Orientation::Horizontal, 10);
+                let controls_row2 = Box::new(Orientation::Horizontal, 10);
 
                 // Split Mode into Resolution and Refresh Rate dropdowns
                 let mut raw_modes = vec!["preferred".to_string()];
@@ -585,8 +602,8 @@ pub fn build_displays_tab(
                     });
                 }
 
-                controls.append(&labeled_field(tr(lang, "Resolution", "Разрешение"), &res_dd));
-                controls.append(&labeled_field(tr(lang, "Refresh rate", "Частота"), &hz_dd));
+                controls_row1.append(&labeled_field(tr(lang, "Resolution", "Разрешение"), &res_dd));
+                controls_row1.append(&labeled_field(tr(lang, "Refresh rate", "Частота"), &hz_dd));
 
                 // Scale dropdown
                 let mut scale_options = vec![1.0, 1.25, 1.5, 1.75, 2.0];
@@ -607,21 +624,24 @@ pub fn build_displays_tab(
                     .position(|&s| (s - cfg.scale).abs() < 0.01)
                     .unwrap_or(0);
                 scale_dd.set_selected(scale_idx as u32);
-                controls.append(&labeled_field(tr(lang, "Scale", "Масштаб"), &scale_dd));
+                controls_row2.append(&labeled_field(tr(lang, "Scale", "Масштаб"), &scale_dd));
 
                 // Position entry
                 let pos_entry = Entry::new();
                 pos_entry.add_css_class("setup-entry");
                 pos_entry.set_width_chars(10);
                 pos_entry.set_text(&cfg.position);
-                controls.append(&labeled_field(tr(lang, "Position (XxY)", "Позиция (XxY)"), &pos_entry));
+                controls_row2.append(&labeled_field(tr(lang, "Position (XxY)", "Позиция (XxY)"), &pos_entry));
 
                 // VRR switch
                 let vrr_switch = Switch::new();
                 vrr_switch.add_css_class("setup-switch");
                 vrr_switch.set_active(cfg.vrr);
                 vrr_switch.set_valign(Align::Center);
-                controls.append(&labeled_field("VRR", &vrr_switch));
+                controls_row2.append(&labeled_field("VRR", &vrr_switch));
+
+                controls.append(&controls_row1);
+                controls.append(&controls_row2);
 
                 if managed_overlay {
                     res_dd.set_sensitive(false);

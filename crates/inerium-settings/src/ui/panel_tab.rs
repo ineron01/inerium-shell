@@ -534,7 +534,8 @@ fn build_slider_row(title: &str, min: f64, max: f64) -> (Box, Scale, Label) {
     let lbl = Label::new(Some(title));
     lbl.add_css_class("card-meta");
     lbl.set_xalign(0.0);
-    lbl.set_width_chars(20);
+    lbl.set_width_chars(15);
+    lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
     row.append(&lbl);
 
     let scale = Scale::with_range(Orientation::Horizontal, min, max, 1.0);
@@ -835,7 +836,7 @@ pub fn build_panel_tab(status_cb: StatusCallback, lang: Lang) -> ScrolledWindow 
     cfg_sub.set_wrap(true);
     cfg_card.append(&cfg_sub);
 
-    let actions_row = Box::new(Orientation::Horizontal, 8);
+    let files_row = Box::new(Orientation::Horizontal, 8);
     let open_toml_btn = Button::with_label(tr(lang, "Open bar.toml", "Открыть bar.toml"));
     open_toml_btn.add_css_class("btn-secondary");
     open_toml_btn.set_sensitive(false);
@@ -844,18 +845,15 @@ pub fn build_panel_tab(status_cb: StatusCallback, lang: Lang) -> ScrolledWindow 
     open_css_btn.add_css_class("btn-secondary");
     open_css_btn.set_sensitive(false);
 
-    let spacer = Box::new(Orientation::Horizontal, 0);
-    spacer.set_hexpand(true);
+    files_row.append(&open_toml_btn);
+    files_row.append(&open_css_btn);
+    cfg_card.append(&files_row);
 
     let reset_btn = Button::with_label(tr(lang, "Reset to defaults", "Сбросить на дефолт"));
     reset_btn.add_css_class("btn-danger");
     reset_btn.set_sensitive(false);
-
-    actions_row.append(&open_toml_btn);
-    actions_row.append(&open_css_btn);
-    actions_row.append(&spacer);
-    actions_row.append(&reset_btn);
-    cfg_card.append(&actions_row);
+    reset_btn.set_halign(Align::Start);
+    cfg_card.append(&reset_btn);
 
     root.append(&cfg_card);
 

@@ -11,7 +11,7 @@ pub fn build_theme_card(status_cb: &StatusCallback, lang: Lang) -> Box {
     let theme_card = Box::new(Orientation::Vertical, 8);
     theme_card.add_css_class("setup-card");
 
-    let theme_head = Box::new(Orientation::Horizontal, 8);
+    let theme_head = Box::new(Orientation::Vertical, 8);
     let theme_info = Box::new(Orientation::Vertical, 2);
     theme_info.set_hexpand(true);
     let theme_title = Label::new(Some(tr(
@@ -21,6 +21,7 @@ pub fn build_theme_card(status_cb: &StatusCallback, lang: Lang) -> Box {
     )));
     theme_title.add_css_class("card-title");
     theme_title.set_xalign(0.0);
+    theme_title.set_wrap(true);
     theme_info.append(&theme_title);
 
     let theme_sub = Label::new(Some(tr(
@@ -30,6 +31,7 @@ pub fn build_theme_card(status_cb: &StatusCallback, lang: Lang) -> Box {
     )));
     theme_sub.add_css_class("card-muted");
     theme_sub.set_xalign(0.0);
+    theme_sub.set_wrap(true);
     theme_info.append(&theme_sub);
 
     let selected_theme = Rc::new(RefCell::new(String::new()));
@@ -48,7 +50,8 @@ pub fn build_theme_card(status_cb: &StatusCallback, lang: Lang) -> Box {
     let themes_flow = gtk4::FlowBox::new();
     themes_flow.set_valign(gtk4::Align::Start);
     themes_flow.set_max_children_per_line(5);
-    themes_flow.set_min_children_per_line(2);
+    themes_flow.set_min_children_per_line(1);
+    themes_flow.set_homogeneous(true);
     themes_flow.set_selection_mode(gtk4::SelectionMode::None);
     themes_flow.set_row_spacing(8);
     themes_flow.set_column_spacing(8);
@@ -301,11 +304,16 @@ pub fn build_theme_card(status_cb: &StatusCallback, lang: Lang) -> Box {
         });
     });
 
-    let theme_actions = Box::new(Orientation::Horizontal, 6);
-    theme_actions.append(&new_theme_btn);
-    theme_actions.append(&edit_theme_btn);
-    theme_actions.append(&watch_toggle_btn);
-    theme_actions.append(&open_theme_btn);
+    let theme_actions = gtk4::FlowBox::new();
+    theme_actions.set_selection_mode(gtk4::SelectionMode::None);
+    theme_actions.set_min_children_per_line(2);
+    theme_actions.set_max_children_per_line(4);
+    theme_actions.set_row_spacing(6);
+    theme_actions.set_column_spacing(6);
+    theme_actions.insert(&new_theme_btn, -1);
+    theme_actions.insert(&edit_theme_btn, -1);
+    theme_actions.insert(&watch_toggle_btn, -1);
+    theme_actions.insert(&open_theme_btn, -1);
 
     theme_head.append(&theme_info);
     theme_head.append(&theme_actions);
@@ -420,7 +428,7 @@ fn populate_setup_themes(
     for (id, name, variant, is_active) in themes {
         let btn = Button::new();
         btn.add_css_class("wall-card");
-        btn.set_size_request(140, -1);
+        btn.set_size_request(116, -1);
         if is_active {
             btn.add_css_class("active");
         }

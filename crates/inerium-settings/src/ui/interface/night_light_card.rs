@@ -135,6 +135,7 @@ pub fn build_night_light_card(status_cb: &StatusCallback, lang: Lang) -> Box {
     )));
     sub.add_css_class("card-muted");
     sub.set_xalign(0.0);
+    sub.set_wrap(true);
     info.append(&sub);
     head.append(&info);
 
@@ -149,7 +150,8 @@ pub fn build_night_light_card(status_cb: &StatusCallback, lang: Lang) -> Box {
     let night_lbl = Label::new(Some(tr(lang, "Night temperature", "Ночная температура")));
     night_lbl.add_css_class("card-meta");
     night_lbl.set_xalign(0.0);
-    night_lbl.set_size_request(145, -1);
+    night_lbl.set_width_chars(15);
+    night_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
 
     let night_scale = Scale::with_range(
         Orientation::Horizontal,
@@ -177,7 +179,8 @@ pub fn build_night_light_card(status_cb: &StatusCallback, lang: Lang) -> Box {
     let day_lbl = Label::new(Some(tr(lang, "Day temperature", "Дневная температура")));
     day_lbl.add_css_class("card-meta");
     day_lbl.set_xalign(0.0);
-    day_lbl.set_size_request(145, -1);
+    day_lbl.set_width_chars(15);
+    day_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
 
     let day_scale = Scale::with_range(
         Orientation::Horizontal,
@@ -238,19 +241,16 @@ pub fn build_night_light_card(status_cb: &StatusCallback, lang: Lang) -> Box {
         .build();
     end_entry.add_css_class("setup-entry");
 
-    let spacer = Box::new(Orientation::Horizontal, 0);
-    spacer.set_hexpand(true);
-
     let apply_sched_btn = Button::with_label(tr(lang, "Apply schedule", "Применить расписание"));
     apply_sched_btn.add_css_class("btn-secondary");
+    apply_sched_btn.set_halign(Align::End);
 
     time_row.append(&start_lbl);
     time_row.append(&start_entry);
     time_row.append(&end_lbl);
     time_row.append(&end_entry);
-    time_row.append(&spacer);
-    time_row.append(&apply_sched_btn);
     sched_box.append(&time_row);
+    sched_box.append(&apply_sched_btn);
     card.append(&sched_box);
 
     let refs = NightLightRefs {

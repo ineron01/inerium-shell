@@ -298,7 +298,7 @@ fn build_group_subcard(
 
     let flow = FlowBox::new();
     flow.set_selection_mode(SelectionMode::None);
-    flow.set_min_children_per_line(2);
+    flow.set_min_children_per_line(1);
     flow.set_max_children_per_line(4);
     flow.set_row_spacing(6);
     flow.set_column_spacing(10);
@@ -410,17 +410,14 @@ pub fn build_theme_studio(
 
     let pickers = Rc::new(pickers_list);
 
-    // Bottom action bar
-    let actions_row = Box::new(Orientation::Horizontal, 8);
-    actions_row.set_valign(Align::Center);
-
+    // Bottom action bars (clone row + actions row)
     let revert_btn = Button::with_label(tr(lang, "Revert", "Сбросить"));
     revert_btn.add_css_class("flat-btn");
     revert_btn.set_sensitive(false);
 
     let new_id_entry = Entry::builder()
         .placeholder_text("my-theme")
-        .width_chars(14)
+        .width_chars(10)
         .hexpand(true)
         .sensitive(false)
         .build();
@@ -434,9 +431,18 @@ pub fn build_theme_studio(
     apply_btn.add_css_class("btn-primary");
     apply_btn.set_sensitive(false);
 
+    let clone_row = Box::new(Orientation::Horizontal, 8);
+    clone_row.set_valign(Align::Center);
+    clone_row.append(&new_id_entry);
+    clone_row.append(&save_new_btn);
+    root.append(&clone_row);
+
+    let actions_row = Box::new(Orientation::Horizontal, 8);
+    actions_row.set_valign(Align::Center);
+    let spacer = Box::new(Orientation::Horizontal, 0);
+    spacer.set_hexpand(true);
     actions_row.append(&revert_btn);
-    actions_row.append(&new_id_entry);
-    actions_row.append(&save_new_btn);
+    actions_row.append(&spacer);
     actions_row.append(&apply_btn);
     root.append(&actions_row);
 
