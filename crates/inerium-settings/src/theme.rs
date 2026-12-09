@@ -375,6 +375,10 @@ window.setup-window {
     background-color: @cc_primary_bg;
     color: @cc_fg_bright;
 }
+.ws-seg-btn {
+    min-width: 20px;
+    padding: 4px 6px;
+}
 
 /* Inputs & Dropdowns */
 entry.setup-entry {

@@ -233,7 +233,7 @@ fn build_shell(
 
     let sidebar = Box::new(Orientation::Vertical, 4);
     sidebar.add_css_class("setup-sidebar");
-    sidebar.set_width_request(164);
+    sidebar.set_width_request(152);
     sidebar.set_vexpand(true);
 
     let tab_displays_btn = make_sidebar_btn(tr(lang, "󰍹  Displays", "󰍹  Мониторы"));
@@ -295,6 +295,8 @@ fn build_shell(
     let stack = Stack::builder()
         .transition_type(StackTransitionType::Crossfade)
         .transition_duration(140)
+        .hhomogeneous(false)
+        .vhomogeneous(false)
         .vexpand(true)
         .hexpand(true)
         .build();

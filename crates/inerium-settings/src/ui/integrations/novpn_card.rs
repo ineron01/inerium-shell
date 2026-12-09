@@ -58,6 +58,7 @@ pub fn build_novpn_card(
     )));
     meta.add_css_class("card-muted");
     meta.set_xalign(0.0);
+    meta.set_wrap(true);
     info.append(&meta);
     top_row.append(&info);
 
@@ -125,12 +126,14 @@ pub fn build_novpn_card(
                     slot.append(&warn_lbl);
                 }
                 Some((helper_path, list)) => {
-                    let action_row = Box::new(Orientation::Horizontal, 8);
-                    action_row.set_valign(Align::Center);
+                    let action_box = Box::new(Orientation::Vertical, 6);
+
+                    let browser_row = Box::new(Orientation::Horizontal, 8);
+                    browser_row.set_valign(Align::Center);
 
                     let lbl = Label::new(Some(tr(lang, "Browser:", "Браузер:")));
                     lbl.add_css_class("card-muted");
-                    action_row.append(&lbl);
+                    browser_row.append(&lbl);
 
                     let dd_labels: Vec<String> =
                         list.iter().map(|b| format!("{} ({})", b.name, b.id)).collect();
@@ -138,7 +141,8 @@ pub fn build_novpn_card(
                     let browser_dd =
                         DropDown::new(Some(StringList::new(&dd_items)), gtk4::Expression::NONE);
                     browser_dd.set_hexpand(true);
-                    action_row.append(&browser_dd);
+                    browser_row.append(&browser_dd);
+                    action_box.append(&browser_row);
 
                     let create_btn = Button::with_label(tr(
                         lang,
@@ -146,7 +150,8 @@ pub fn build_novpn_card(
                         "󰌷 Создать ярлык «Без VPN»",
                     ));
                     create_btn.add_css_class("btn-primary");
-                    action_row.append(&create_btn);
+                    create_btn.set_halign(Align::Start);
+                    action_box.append(&create_btn);
 
                     let detected_c = list;
                     let status_cb_click = status_cb_c.clone();
@@ -189,7 +194,7 @@ pub fn build_novpn_card(
                         }
                     });
 
-                    slot.append(&action_row);
+                    slot.append(&action_box);
                 }
             }
         });

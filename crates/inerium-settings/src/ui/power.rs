@@ -15,8 +15,8 @@ use std::time::Duration;
 
 use gtk4::prelude::*;
 use gtk4::{
-    Align, AlertDialog, Box, Button, DropDown, Label, Orientation, PolicyType, ScrolledWindow,
-    StringList, Switch,
+    Align, AlertDialog, Box, Button, DropDown, FlowBox, Label, Orientation, PolicyType,
+    ScrolledWindow, SelectionMode, StringList, Switch,
 };
 
 use crate::i18n::{Lang, tr};
@@ -75,13 +75,15 @@ pub fn build_power_card(
     pwr_section.append(&pwr_sec_title);
 
     // Autolock row
-    let idle_row = Box::new(Orientation::Horizontal, 12);
+    let idle_row = Box::new(Orientation::Vertical, 4);
     let idle_lbl = Label::new(Some(tr(
         lang,
         "Screen lock timeout (hypridle):",
         "Тайм-аут автоблокировки экрана:",
     )));
     idle_lbl.add_css_class("card-meta");
+    idle_lbl.set_xalign(0.0);
+    idle_lbl.set_wrap(true);
     idle_row.append(&idle_lbl);
 
     let idle_dirty = Rc::new(Cell::new(false));
@@ -175,14 +177,19 @@ pub fn build_power_card(
     card.append(&pwr_section);
 
     // Action buttons
-    let actions = Box::new(Orientation::Horizontal, 8);
+    let actions = FlowBox::new();
+    actions.set_selection_mode(SelectionMode::None);
+    actions.set_min_children_per_line(1);
+    actions.set_max_children_per_line(2);
+    actions.set_row_spacing(8);
+    actions.set_column_spacing(8);
     let save_btn = Button::with_label(tr(lang, "󰄬 Save & Apply", "󰄬 Сохранить и применить"));
     save_btn.add_css_class("btn-primary");
-    actions.append(&save_btn);
+    actions.insert(&save_btn, -1);
 
     let reset_btn = Button::with_label(tr(lang, "Reset power settings", "Сбросить питание"));
     reset_btn.add_css_class("btn-danger");
-    actions.append(&reset_btn);
+    actions.insert(&reset_btn, -1);
     card.append(&actions);
 
     let apply_power = {

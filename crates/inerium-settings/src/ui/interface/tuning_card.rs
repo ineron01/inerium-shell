@@ -226,7 +226,8 @@ fn build_slider_row(title: &str, min: f64, max: f64, step: f64) -> (Box, Scale, 
     let lbl = Label::new(Some(title));
     lbl.add_css_class("card-meta");
     lbl.set_xalign(0.0);
-    lbl.set_width_chars(18);
+    lbl.set_width_chars(14);
+    lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
     row.append(&lbl);
 
     let scale = Scale::with_range(Orientation::Horizontal, min, max, step);
@@ -382,7 +383,7 @@ pub fn build_tuning_card(status_cb: &StatusCallback, lang: Lang) -> Box {
     let geom_sub = Box::new(Orientation::Vertical, 8);
     geom_sub.add_css_class("setup-subcard");
 
-    let geom_head = Box::new(Orientation::Horizontal, 8);
+    let geom_head = Box::new(Orientation::Vertical, 6);
     let geom_title = Label::new(Some(tr(
         lang,
         "Window Geometry & Blur",
@@ -395,6 +396,7 @@ pub fn build_tuning_card(status_cb: &StatusCallback, lang: Lang) -> Box {
 
     let reset_geom_btn = Button::with_label(tr(lang, "Reset geometry", "Сбросить геометрию"));
     reset_geom_btn.add_css_class("btn-secondary");
+    reset_geom_btn.set_halign(Align::Start);
     geom_head.append(&reset_geom_btn);
     geom_sub.append(&geom_head);
 

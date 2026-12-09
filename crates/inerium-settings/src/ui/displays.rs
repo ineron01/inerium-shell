@@ -154,6 +154,7 @@ pub fn build_displays_tab(
     for n in 1u8..=9 {
         let btn = Button::with_label(&n.to_string());
         btn.add_css_class("seg-btn");
+        btn.add_css_class("ws-seg-btn");
         if n == *current_ws.borrow() {
             btn.add_css_class("active");
         }
@@ -511,10 +512,13 @@ pub fn build_displays_tab(
                 }
                 card.append(&hdr);
 
-                // Controls rows (2 rows to fit narrow tiling windows)
-                let controls = Box::new(Orientation::Vertical, 8);
-                let controls_row1 = Box::new(Orientation::Horizontal, 10);
-                let controls_row2 = Box::new(Orientation::Horizontal, 10);
+                // Controls FlowBox (adapts cleanly to narrow tiling windows)
+                let controls = FlowBox::new();
+                controls.set_selection_mode(SelectionMode::None);
+                controls.set_min_children_per_line(1);
+                controls.set_max_children_per_line(3);
+                controls.set_row_spacing(8);
+                controls.set_column_spacing(10);
 
                 // Split Mode into Resolution and Refresh Rate dropdowns
                 let mut raw_modes = vec!["preferred".to_string()];
@@ -602,8 +606,8 @@ pub fn build_displays_tab(
                     });
                 }
 
-                controls_row1.append(&labeled_field(tr(lang, "Resolution", "Разрешение"), &res_dd));
-                controls_row1.append(&labeled_field(tr(lang, "Refresh rate", "Частота"), &hz_dd));
+                controls.insert(&labeled_field(tr(lang, "Resolution", "Разрешение"), &res_dd), -1);
+                controls.insert(&labeled_field(tr(lang, "Refresh rate", "Частота"), &hz_dd), -1);
 
                 // Scale dropdown
                 let mut scale_options = vec![1.0, 1.25, 1.5, 1.75, 2.0];
@@ -624,24 +628,21 @@ pub fn build_displays_tab(
                     .position(|&s| (s - cfg.scale).abs() < 0.01)
                     .unwrap_or(0);
                 scale_dd.set_selected(scale_idx as u32);
-                controls_row2.append(&labeled_field(tr(lang, "Scale", "Масштаб"), &scale_dd));
+                controls.insert(&labeled_field(tr(lang, "Scale", "Масштаб"), &scale_dd), -1);
 
                 // Position entry
                 let pos_entry = Entry::new();
                 pos_entry.add_css_class("setup-entry");
                 pos_entry.set_width_chars(10);
                 pos_entry.set_text(&cfg.position);
-                controls_row2.append(&labeled_field(tr(lang, "Position (XxY)", "Позиция (XxY)"), &pos_entry));
+                controls.insert(&labeled_field(tr(lang, "Position (XxY)", "Позиция (XxY)"), &pos_entry), -1);
 
                 // VRR switch
                 let vrr_switch = Switch::new();
                 vrr_switch.add_css_class("setup-switch");
                 vrr_switch.set_active(cfg.vrr);
                 vrr_switch.set_valign(Align::Center);
-                controls_row2.append(&labeled_field("VRR", &vrr_switch));
-
-                controls.append(&controls_row1);
-                controls.append(&controls_row2);
+                controls.insert(&labeled_field("VRR", &vrr_switch), -1);
 
                 if managed_overlay {
                     res_dd.set_sensitive(false);
