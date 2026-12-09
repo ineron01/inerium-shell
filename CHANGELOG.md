@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-09
+
+### Added
+- **Inerium Bar (`inerium-bar`)**: Replaced Waybar with a native GTK4 Layer-Shell panel (`GSK_RENDERER=cairo`) featuring multi-monitor hotplug, native Workspaces, Clock + Calendar popup, SNI System Tray, 16 built-in modules, `[custom.*]` static buttons and scripts, `bar.toml`/`bar.css` with live reload, and `CURRENT_STATE_VERSION = 5`.
+- **Built-in OSD (`inerium-shell` + `inerium-ctl osd`)**: Replaced SwayOSD and `inerium-osd-watcher` with a native GTK4 Layer-Shell OSD featuring click-through input, step coalescing, auto-hide, and keyboard layout / webcam watchers.
+- **Inerium Settings (`inerium-settings`)**: Renamed `inerium-setup` to `inerium-settings` with a 7-tab interface, custom Cairo `IneriumColorPicker`, `Theme Studio` (palette editor and theme cloning), `Background Studio`, Hyprland geometry sliders (`appearance.toml` -> `appearance.lua`), `Night Light`, panel editor and custom button builder with live preview/palette/templates, Control Center order/visibility editor, async tab initialization, and narrow tiling window adaptation.
+
+### Changed
+- **Architecture & Reliability**: Removed `relm4` from `inerium-shell` in favor of pure `gtk4-rs` + `async_channel`, eliminated panics/unwraps/unchecked indexing in critical modules, added enterprise Wi-Fi 802.1X support (`PEAP/MSCHAPv2`, `TTLS/PAP`, `TTLS/MSCHAPv2`, `anonymous-identity`, credential re-prompting, Captive Portal on `Limited`, `nmcli` error cleanup), and removed `waybar`, `swayosd`, `hypr-ipc-bridge`, `inerium-osd-watcher`, and legacy `install.sh`.
+
 ## [0.3.0] - 2026-12-01
 
 ### Added
@@ -119,7 +129,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Removed
 - Removed legacy fallback session overlays and redundant duplicate backup configurations.
 - Removed deprecated Rofi scripts and in-tree `msi-ec` C driver sources.
-- Eradicated hardcoded personal paths (`/home/ineron`) across all crates and public configuration surfaces.
+- Eradicated hardcoded personal paths (`/home/<user>`) across all crates and public configuration surfaces.
 
 ### Fixed
 - Fixed release packaging workflow `.github/workflows/release.yml` to package `inerium-theme`.

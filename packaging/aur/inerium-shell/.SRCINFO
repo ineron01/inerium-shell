@@ -1,5 +1,5 @@
 pkgbase = inerium-shell
-	pkgver = 0.3.0
+	pkgver = 0.4.0
 	pkgrel = 1
 	url = https://github.com/ineron01/inerium-shell
 	arch = x86_64
@@ -17,7 +17,7 @@ pkgbase = inerium-shell
 	makedepends = pango
 	makedepends = pkgconf
 	makedepends = vte4
-	source = inerium-shell-0.3.0.tar.gz::https://github.com/ineron01/inerium-shell/archive/refs/tags/v0.3.0.tar.gz
+	source = inerium-shell-0.4.0.tar.gz::https://github.com/ineron01/inerium-shell/archive/refs/tags/v0.4.0.tar.gz
 	sha256sums = SKIP
 
 pkgname = inerium-shell

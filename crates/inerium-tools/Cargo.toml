@@ -1,6 +1,6 @@
 [package]
 name = "inerium-tools"
-description = "Fast native telemetry daemons, IPC bridges, and system monitors for Waybar & Hyprland"
+description = "Fast native CLI utilities, IPC dispatchers, and system telemetry for Inerium Shell & Hyprland"
 version.workspace = true
 edition.workspace = true
 repository.workspace = true
