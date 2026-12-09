@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.3] - 2026-12-09
+
+### Added
+- **Inerium Bar & Settings (`window_gap`)**: Added a signed inner gap control (`-32..=32`) in `bar.toml`, `inerium-bar` exclusive-zone geometry, and the `inerium-settings` Panel tab so tiled windows can be pulled closer to (or pushed away from) the panel.
+
+### Fixed
+- **Launcher Duplicate Icon Cleanup**: Automatically remove stale `/usr/local/share/applications/inerium-setup.desktop` during package `post_upgrade` and detect it in `inerium check`.
+
 ## [0.4.2] - 2026-12-09
 
 ### Fixed
