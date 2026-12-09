@@ -650,7 +650,7 @@ pub fn open_add_module_dialog(
         "Команда скрипта (exec)",
     )));
     let exec_entry = Entry::builder()
-        .placeholder_text("echo '{\"text\":\"OK\"}'")
+        .placeholder_text("echo OK")
         .css_classes(["setup-entry"])
         .build();
     script_box.append(&exec_entry);

@@ -73,7 +73,11 @@ pub fn init_theme(provider: &gtk4::CssProvider) {
 
     let cfg_dir = gio::File::for_path(config_inerium_dir());
     if let Ok(mon) = cfg_dir.monitor_directory(gio::FileMonitorFlags::WATCH_MOVES, gio::Cancellable::NONE) {
-        mon.connect_changed(move |_, file, _, event| {
+        mon.connect_changed(move |_, file, other_file, event| {
+            let is_theme_file = |f: &gio::File| {
+                f.basename()
+                    .is_some_and(|n| matches!(n.to_string_lossy().as_ref(), "theme-vars.css" | "current.json"))
+            };
             if matches!(
                 event,
                 gio::FileMonitorEvent::Changed
@@ -81,9 +85,8 @@ pub fn init_theme(provider: &gtk4::CssProvider) {
                     | gio::FileMonitorEvent::ChangesDoneHint
                     | gio::FileMonitorEvent::MovedIn
                     | gio::FileMonitorEvent::Renamed
-            ) && let Some(name) = file.basename() {
-                let s = name.to_string_lossy();
-                if s == "theme-vars.css" || s == "current.json" {
+            ) && (is_theme_file(file) || other_file.is_some_and(is_theme_file))
+            {
                     DEBOUNCE_SOURCE.with(|cell| {
                         if let Some(id) = cell.borrow_mut().take() {
                             id.remove();
@@ -99,7 +102,6 @@ pub fn init_theme(provider: &gtk4::CssProvider) {
                         );
                         *cell.borrow_mut() = Some(new_id);
                     });
-                }
             }
         });
         FILE_MONITOR.with(|m| {
