@@ -92,9 +92,9 @@ impl Default for BarGeneralConfig {
             height: 32,
             margin_top: 4,
             margin_bottom: 4,
-            window_gap: 0,
-            margin_x: 8,
-            spacing: 0,
+            window_gap: 4,
+            margin_x: 4,
+            spacing: 4,
             distro_icon: "auto".to_string(),
         }
     }
@@ -699,9 +699,9 @@ mod tests {
         assert_eq!(def.bar.height, 32);
         assert_eq!(def.bar.margin_top, 4);
         assert_eq!(def.bar.margin_bottom, 4);
-        assert_eq!(def.bar.window_gap, 0);
-        assert_eq!(def.bar.margin_x, 8);
-        assert_eq!(def.bar.spacing, 0);
+        assert_eq!(def.bar.window_gap, 4);
+        assert_eq!(def.bar.margin_x, 4);
+        assert_eq!(def.bar.spacing, 4);
         assert_eq!(def.bar.distro_icon, "auto");
         assert_eq!(
             def.left,
@@ -770,7 +770,7 @@ position = "bottom"
         let cfg = parse_bar_toml(raw).expect("partial TOML should parse");
         assert_eq!(cfg.bar.position, BarPosition::Bottom);
         assert_eq!(cfg.bar.height, 32);
-        assert_eq!(cfg.bar.window_gap, 0);
+        assert_eq!(cfg.bar.window_gap, 4);
         assert_eq!(cfg.bar.distro_icon, "auto");
         assert_eq!(cfg.left, BarConfig::default().left);
         assert_eq!(cfg.center, BarConfig::default().center);
