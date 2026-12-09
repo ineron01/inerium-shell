@@ -356,6 +356,7 @@ fn build_shell(
     }
 
     let system_page = system_tab::build_system_tab(
+        win.clone(),
         paths.clone(),
         status_cb.clone(),
         lang,

@@ -2,6 +2,7 @@
 
 pub mod configs;
 pub mod hw;
+pub mod manifest;
 
 use std::env;
 use std::fs;
@@ -208,9 +209,43 @@ pub fn run_init_with_root(opts: &InitOptions, root: &Path) -> Result<(), String>
 
     ensure_zone2_theme(&cfg_dir, opts.dry_run);
     enable_systemd_units(root, &cfg_dir, opts);
+    if !opts.dry_run {
+        configs::record_initial_manifest(root, &cfg_dir, &data_dir, &home, &state_dir())?;
+    }
     write_state_version(&state_dir(), CURRENT_STATE_VERSION, opts.dry_run)?;
 
     Ok(())
+}
+
+pub fn run_sync(args: &[String]) {
+    let opts = configs::SyncOptions {
+        dry_run: args.iter().any(|a| a == "--dry-run"),
+        overwrite_modified: args.iter().any(|a| a == "--force"),
+    };
+
+    let Some(root) = resolve_asset_root() else {
+        eprintln!(
+            "[inerium] {}",
+            tr(
+                "Error: asset root not found ($INERIUM_SHELL_DIR or /usr/share/inerium-shell).",
+                "Ошибка: каталог ассетов не найден ($INERIUM_SHELL_DIR или /usr/share/inerium-shell)."
+            )
+        );
+        std::process::exit(1);
+    };
+
+    let home = inerium_hw::sysfs::home_dir();
+    let cfg_dir = inerium_hw::sysfs::config_dir();
+    let data_dir = inerium_hw::sysfs::data_dir();
+    let st_dir = state_dir();
+
+    match configs::sync_builtin_assets(&root, &cfg_dir, &data_dir, &home, &st_dir, &opts) {
+        Ok(report) => println!("{}", report.format_text(opts.dry_run)),
+        Err(e) => {
+            eprintln!("[inerium] sync failed: {e}");
+            std::process::exit(1);
+        }
+    }
 }
 
 pub fn run_init(args: &[String]) {

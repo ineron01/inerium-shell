@@ -4,11 +4,14 @@ use std::rc::Rc;
 
 use gtk4::prelude::*;
 use gtk4::{
-    Align, Box, Button, DropDown, FlowBox, Label, Orientation, PolicyType, ScrolledWindow,
-    SelectionMode, StringList, gio, glib,
+    Align, AlertDialog, ApplicationWindow, Box, Button, CheckButton, DropDown, FlowBox, Label,
+    Orientation, PolicyType, ScrolledWindow, SelectionMode, StringList, gio, glib,
 };
 use inerium_tools::desktop::{build_terminal_args, resolve_terminal};
-use inerium_tools::tools::init::{CURRENT_STATE_VERSION, read_state_version, state_dir};
+use inerium_tools::tools::init::{
+    CURRENT_STATE_VERSION, configs as init_configs, read_state_version, resolve_asset_root,
+    state_dir,
+};
 use inerium_tools::tools::updates::{
     UpdatesCache, detect_upgrade_helper, has_arch_update_tools, perform_check, read_cache,
 };
@@ -79,6 +82,7 @@ fn update_state_badge(badge: &Label, lang: Lang) {
 
 /// Build the System tab (Language, System Updates, System Health & State).
 pub fn build_system_tab(
+    win: ApplicationWindow,
     paths: SetupPaths,
     status_cb: StatusCallback,
     lang: Lang,
@@ -435,9 +439,209 @@ pub fn build_system_tab(
     }
 
     root.append(&health_card);
+    root.append(&build_sync_assets_card(&win, &status_cb, lang));
 
     scroll.set_child(Some(&root));
     scroll
+}
+
+fn build_sync_assets_card(
+    win: &ApplicationWindow,
+    status_cb: &StatusCallback,
+    lang: Lang,
+) -> Box {
+    let card = Box::new(Orientation::Vertical, 10);
+    card.add_css_class("setup-card");
+
+    let title = Label::new(Some(tr(
+        lang,
+        "Default Configs & Assets",
+        "Стандартные конфиги и ассеты",
+    )));
+    title.add_css_class("card-title");
+    title.set_xalign(0.0);
+    card.append(&title);
+
+    let sub = Label::new(Some(tr(
+        lang,
+        "Updates built-in configs, themes, and wallpapers from /usr/share/inerium-shell/ without removing your custom files",
+        "Обновляет встроенные конфиги, темы и обои из /usr/share/inerium-shell/, не удаляя ваши собственные файлы",
+    )));
+    sub.add_css_class("card-muted");
+    sub.set_xalign(0.0);
+    sub.set_wrap(true);
+    card.append(&sub);
+
+    let overwrite_chk = CheckButton::with_label(tr(
+        lang,
+        "Overwrite manually modified built-in files (creates backup)",
+        "Перезаписать также изменённые вручную (с резервной копией)",
+    ));
+    overwrite_chk.set_active(false);
+    card.append(&overwrite_chk);
+
+    let actions = FlowBox::new();
+    actions.set_selection_mode(SelectionMode::None);
+    actions.set_min_children_per_line(1);
+    actions.set_max_children_per_line(2);
+    actions.set_row_spacing(8);
+    actions.set_column_spacing(8);
+
+    let dry_btn = Button::with_label(tr(lang, "󰈈 Preview (Dry-run)", "󰈈 Проверить (Dry-run)"));
+    dry_btn.add_css_class("btn-secondary");
+    actions.insert(&dry_btn, -1);
+
+    let sync_btn = Button::with_label(tr(lang, "󰚰 Update Configs & Assets", "󰚰 Обновить конфиги и ассеты"));
+    sync_btn.add_css_class("btn-primary");
+    actions.insert(&sync_btn, -1);
+    card.append(&actions);
+
+    let out_scroll = ScrolledWindow::builder()
+        .hscrollbar_policy(PolicyType::Automatic)
+        .vscrollbar_policy(PolicyType::Automatic)
+        .min_content_height(140)
+        .max_content_height(220)
+        .visible(false)
+        .build();
+    let out_lbl = Label::new(None);
+    out_lbl.add_css_class("check-output");
+    out_lbl.set_selectable(true);
+    out_lbl.set_wrap(true);
+    out_lbl.set_xalign(0.0);
+    out_lbl.set_valign(Align::Start);
+    out_scroll.set_child(Some(&out_lbl));
+    card.append(&out_scroll);
+
+    let run_sync = {
+        let dry_btn = dry_btn.clone();
+        let sync_btn = sync_btn.clone();
+        let overwrite_chk = overwrite_chk.clone();
+        let out_scroll = out_scroll.clone();
+        let out_lbl = out_lbl.clone();
+        let status_cb = status_cb.clone();
+
+        Rc::new(move |dry_run: bool| {
+            let overwrite_modified = overwrite_chk.is_active();
+            dry_btn.set_sensitive(false);
+            sync_btn.set_sensitive(false);
+            status_cb.warn(if dry_run {
+                tr(lang, "Checking built-in configs & assets...", "Проверка встроенных конфигов и ассетов...")
+            } else {
+                tr(lang, "Updating built-in configs & assets...", "Обновление встроенных конфигов и ассетов...")
+            });
+
+            let dry_btn_d = dry_btn.clone();
+            let sync_btn_d = sync_btn.clone();
+            let out_scroll_d = out_scroll.clone();
+            let out_lbl_d = out_lbl.clone();
+            let status_cb_d = status_cb.clone();
+
+            glib::MainContext::default().spawn_local(async move {
+                let res = gio::spawn_blocking(move || {
+                    let root = resolve_asset_root().ok_or_else(|| {
+                        "Asset root not found ($INERIUM_SHELL_DIR or /usr/share/inerium-shell)."
+                            .to_string()
+                    })?;
+                    let home = inerium_hw::sysfs::home_dir();
+                    let cfg_dir = inerium_hw::sysfs::config_dir();
+                    let data_dir = inerium_hw::sysfs::data_dir();
+                    let st_dir = state_dir();
+                    init_configs::sync_builtin_assets(
+                        &root,
+                        &cfg_dir,
+                        &data_dir,
+                        &home,
+                        &st_dir,
+                        &init_configs::SyncOptions {
+                            dry_run,
+                            overwrite_modified,
+                        },
+                    )
+                })
+                .await;
+
+                dry_btn_d.set_sensitive(true);
+                sync_btn_d.set_sensitive(true);
+
+                match res {
+                    Ok(Ok(report)) => {
+                        out_lbl_d.set_text(&report.format_text(dry_run));
+                        out_scroll_d.set_visible(true);
+                        let changed = report.created.len() + report.updated.len();
+                        let skipped = report.skipped_modified.len();
+                        if dry_run {
+                            status_cb_d.ok(&match lang {
+                                Lang::En => format!("Preview: {changed} to update, {skipped} modified skipped"),
+                                Lang::Ru => format!("Проверка: к обновлению {changed}, пропущено (изменены) {skipped}"),
+                            });
+                        } else if skipped > 0 {
+                            status_cb_d.warn(&match lang {
+                                Lang::En => format!("Updated {changed} files; skipped {skipped} modified"),
+                                Lang::Ru => format!("Обновлено файлов: {changed}; пропущено изменённых: {skipped}"),
+                            });
+                        } else {
+                            status_cb_d.ok(&match lang {
+                                Lang::En => format!("Configs & assets synced ({changed} updated)"),
+                                Lang::Ru => format!("Конфиги и ассеты обновлены (обновлено: {changed})"),
+                            });
+                        }
+                    }
+                    Ok(Err(e)) => {
+                        out_lbl_d.set_text(&e);
+                        out_scroll_d.set_visible(true);
+                        status_cb_d.error(&e);
+                    }
+                    Err(e) => {
+                        status_cb_d.error(&format!("Sync task failed: {e:?}"));
+                    }
+                }
+            });
+        })
+    };
+
+    {
+        let run_sync_c = run_sync.clone();
+        dry_btn.connect_clicked(move |_| run_sync_c(true));
+    }
+    {
+        let win_weak = win.downgrade();
+        let overwrite_chk_c = overwrite_chk.clone();
+        let run_sync_c = run_sync.clone();
+        sync_btn.connect_clicked(move |_| {
+            if !overwrite_chk_c.is_active() {
+                run_sync_c(false);
+                return;
+            }
+            let dialog = AlertDialog::builder()
+                .message(tr(
+                    lang,
+                    "Overwrite modified built-in files?",
+                    "Перезаписать изменённые встроенные файлы?",
+                ))
+                .detail(tr(
+                    lang,
+                    "Your manually edited built-in configs will be replaced with defaults. Backups will be saved to ~/.local/state/inerium/backups/.",
+                    "Изменённые вручную встроенные конфиги будут заменены стандартными. Резервные копии сохранятся в ~/.local/state/inerium/backups/.",
+                ))
+                .buttons([
+                    tr(lang, "Cancel", "Отмена"),
+                    tr(lang, "Overwrite", "Перезаписать"),
+                ])
+                .cancel_button(0)
+                .default_button(1)
+                .modal(true)
+                .build();
+            let run_sync_d = run_sync_c.clone();
+            let parent = win_weak.upgrade();
+            dialog.choose(parent.as_ref(), gio::Cancellable::NONE, move |choice| {
+                if choice == Ok(1) {
+                    run_sync_d(false);
+                }
+            });
+        });
+    }
+
+    card
 }
 
 struct AppsCardState {
