@@ -3,6 +3,7 @@
 pub mod bar;
 pub mod control_center;
 pub mod night_light;
+pub mod notifications;
 pub mod wallpaper;
 
 use std::os::unix::fs::PermissionsExt;

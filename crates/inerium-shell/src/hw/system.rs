@@ -25,25 +25,15 @@ pub fn toggle_hypridle(enable: bool) {
 }
 
 // -------------------------------------------------------------
-// DND (Mako Notifications)
+// DND (inerium-notifyd)
 // -------------------------------------------------------------
 pub fn is_dnd_active() -> bool {
-    if let Ok(output) = Command::new("makoctl").arg("mode").output() {
-        let text = String::from_utf8_lossy(&output.stdout);
-        for line in text.lines() {
-            let l = line.trim();
-            if l == "dnd" || l == "do-not-disturb" {
-                return true;
-            }
-        }
-    }
-    false
+    inerium_tools::tools::dnd::is_dnd_active()
 }
 
 pub fn toggle_dnd() {
     thread::spawn(|| {
         inerium_tools::tools::dnd::toggle_dnd();
-        let _ = inerium_tools::bar::send_bar_command("refresh dnd");
     });
 }
 
