@@ -232,6 +232,7 @@ fn build_slider_row(title: &str, min: f64, max: f64, step: f64) -> (Box, Scale, 
     scale.set_draw_value(false);
     scale.set_hexpand(true);
     scale.set_round_digits(if step < 1.0 { 2 } else { 0 });
+    crate::ui::guard_scale_scroll(&scale);
     row.append(&scale);
 
     let val_lbl = Label::new(Some("0"));

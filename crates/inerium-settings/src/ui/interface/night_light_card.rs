@@ -163,6 +163,7 @@ pub fn build_night_light_card(status_cb: &StatusCallback, lang: Lang) -> Box {
     night_scale.set_draw_value(false);
     night_scale.set_hexpand(true);
     night_scale.set_value(f64::from(DEFAULT_NIGHT_TEMP));
+    crate::ui::guard_scale_scroll(&night_scale);
 
     let night_val_lbl = Label::new(Some(&format_temp(DEFAULT_NIGHT_TEMP)));
     night_val_lbl.add_css_class("nl-temp-badge");
@@ -192,6 +193,7 @@ pub fn build_night_light_card(status_cb: &StatusCallback, lang: Lang) -> Box {
     day_scale.set_draw_value(false);
     day_scale.set_hexpand(true);
     day_scale.set_value(f64::from(DEFAULT_DAY_TEMP));
+    crate::ui::guard_scale_scroll(&day_scale);
 
     let day_val_lbl = Label::new(Some(&format_temp(DEFAULT_DAY_TEMP)));
     day_val_lbl.add_css_class("nl-temp-badge");

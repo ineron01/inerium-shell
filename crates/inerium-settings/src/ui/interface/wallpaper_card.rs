@@ -149,9 +149,10 @@ pub fn build_wallpaper_card(
     let wall_scroll = ScrolledWindow::builder()
         .hscrollbar_policy(PolicyType::Automatic)
         .vscrollbar_policy(PolicyType::Never)
+        .overlay_scrolling(false)
         .kinetic_scrolling(true)
         .build();
-    wall_scroll.set_size_request(-1, 134);
+    wall_scroll.set_size_request(-1, 148);
 
     let wall_strip = Box::new(Orientation::Horizontal, 10);
 

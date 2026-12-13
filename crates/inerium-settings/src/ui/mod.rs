@@ -56,6 +56,52 @@ impl StatusCallback {
 pub type TabSelectCb = Rc<dyn Fn(&str)>;
 pub type TabSelectSlot = Rc<RefCell<Option<TabSelectCb>>>;
 
+fn compute_scroll_delta(dy: f64, is_surface: bool, step_inc: f64) -> f64 {
+    if is_surface {
+        dy
+    } else {
+        dy * step_inc.max(48.0)
+    }
+}
+
+/// Prevents unfocused `gtk4::Scale` widgets from changing value on wheel scroll,
+/// forwarding vertical scroll events to the nearest scrollable ancestor instead.
+/// Holding Ctrl or focusing the scale allows normal slider scrolling.
+pub fn guard_scale_scroll(scale: &gtk4::Scale) {
+    let scroll_ctrl = gtk4::EventControllerScroll::builder()
+        .flags(gtk4::EventControllerScrollFlags::VERTICAL)
+        .propagation_phase(gtk4::PropagationPhase::Capture)
+        .build();
+    let scale_weak = scale.downgrade();
+    scroll_ctrl.connect_scroll(move |ctrl, _dx, dy| {
+        let Some(scale) = scale_weak.upgrade() else {
+            return glib::Propagation::Proceed;
+        };
+        let ctrl_held = ctrl
+            .current_event_state()
+            .contains(gdk4::ModifierType::CONTROL_MASK);
+        if scale.has_focus() || ctrl_held {
+            return glib::Propagation::Proceed;
+        }
+        let mut cur: Option<gtk4::Widget> = scale.parent();
+        while let Some(widget) = cur {
+            if let Some(scrolled) = widget.downcast_ref::<ScrolledWindow>() {
+                let vadj = scrolled.vadjustment();
+                if vadj.upper() > vadj.page_size() {
+                    let is_surface = ctrl.unit() == gdk4::ScrollUnit::Surface;
+                    let delta = compute_scroll_delta(dy, is_surface, vadj.step_increment());
+                    let max_val = (vadj.upper() - vadj.page_size()).max(vadj.lower());
+                    vadj.set_value((vadj.value() + delta).clamp(vadj.lower(), max_val));
+                    return glib::Propagation::Stop;
+                }
+            }
+            cur = widget.parent();
+        }
+        glib::Propagation::Stop
+    });
+    scale.add_controller(scroll_ctrl);
+}
+
 pub fn normalize_tab_name(raw: &str) -> &'static str {
     match raw {
         "displays" => "displays",
@@ -461,4 +507,18 @@ fn build_shell(
 
     shell.append(&footer);
     (shell, status_cb, select_tab)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::compute_scroll_delta;
+
+    #[test]
+    fn compute_scroll_delta_surface_and_discrete() {
+        assert!((compute_scroll_delta(12.5, true, 16.0) - 12.5).abs() < f64::EPSILON);
+        assert!((compute_scroll_delta(-7.0, true, 64.0) - (-7.0)).abs() < f64::EPSILON);
+        assert!((compute_scroll_delta(1.0, false, 16.0) - 48.0).abs() < f64::EPSILON);
+        assert!((compute_scroll_delta(-2.0, false, 32.0) - (-96.0)).abs() < f64::EPSILON);
+        assert!((compute_scroll_delta(1.5, false, 64.0) - 96.0).abs() < f64::EPSILON);
+    }
 }
