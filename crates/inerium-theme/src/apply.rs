@@ -9,7 +9,7 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::emit::*;
-use crate::loader::get_home;
+use crate::loader::{config_root, get_home};
 use crate::model::ThemeConfig;
 
 pub fn atomic_write(path: &Path, content: &str) -> std::io::Result<()> {
@@ -349,8 +349,7 @@ pub fn update_kdeglobals(path: &Path, scheme_name: &str, theme_name: &str, icon_
 }
 
 pub fn run_theme_hooks(theme: &ThemeConfig) {
-    let home = get_home();
-    let hooks_dir = home.join(".config/inerium/hooks.d");
+    let hooks_dir = config_root().join("inerium/hooks.d");
     if let Ok(entries) = fs::read_dir(&hooks_dir) {
         let mut entries: Vec<_> = entries.flatten().collect();
         entries.sort_by_key(|e| e.path());
@@ -459,6 +458,7 @@ pub fn apply_theme(theme: &ThemeConfig) {
 
 pub fn apply_theme_raw(theme: &ThemeConfig) {
     let home = get_home();
+    let cfg_root = config_root();
     let is_dark = theme.theme.variant == "dark";
     let safe_id: String = theme
         .theme
@@ -480,13 +480,14 @@ pub fn apply_theme_raw(theme: &ThemeConfig) {
     let kde_scheme_name = format!("Inerium-{}", safe_id);
 
     // 0. Ensure target directories exist
-    let inerium_cfg_dir = home.join(".config/inerium");
+    let inerium_cfg_dir = cfg_root.join("inerium");
     let _ = fs::create_dir_all(&inerium_cfg_dir);
     let _ = fs::create_dir_all(inerium_cfg_dir.join("hooks.d"));
-    let _ = fs::create_dir_all(home.join(".config/hypr/config"));
-    let _ = fs::create_dir_all(home.join(".config/rofi"));
-    let _ = fs::create_dir_all(home.join(".config/kitty/themes"));
-    let _ = fs::create_dir_all(home.join(".config/mako"));
+    let _ = fs::create_dir_all(crate::appearance::generated_dir());
+    let _ = fs::create_dir_all(cfg_root.join("hypr/config"));
+    let _ = fs::create_dir_all(cfg_root.join("rofi"));
+    let _ = fs::create_dir_all(cfg_root.join("kitty/themes"));
+    let _ = fs::create_dir_all(cfg_root.join("mako"));
     let _ = fs::create_dir_all(home.join(".local/share/color-schemes"));
 
     // 1. Write metadata current.json & theme-vars.css
@@ -495,7 +496,7 @@ pub fn apply_theme_raw(theme: &ThemeConfig) {
         let _ = atomic_write(&current_json, &(json_str + "\n"));
     }
 
-    let theme_vars_css = inerium_cfg_dir.join("theme-vars.css");
+    let theme_vars_css = crate::appearance::theme_vars_css_path();
     let _ = atomic_write(&theme_vars_css, &emit_gtk_vars(theme));
 
     // 2. GSettings (Portal, Browsers, VS Code, GTK)
@@ -547,7 +548,7 @@ pub fn apply_theme_raw(theme: &ThemeConfig) {
     let libadwaita_css = emit_libadwaita_css(theme);
     let font_spec = theme.typography.as_ref().map(|t| format!("{} {}", t.get_ui_font(), t.get_size()));
     for gtk_ver in &["gtk-3.0", "gtk-4.0"] {
-        let dir = home.join(format!(".config/{}", gtk_ver));
+        let dir = cfg_root.join(gtk_ver);
         let _ = fs::create_dir_all(&dir);
         let _ = atomic_write(&dir.join("gtk.css"), &libadwaita_css);
 
@@ -593,10 +594,10 @@ pub fn apply_theme_raw(theme: &ThemeConfig) {
     let _ = atomic_write(&kde_colors_path, &kde_colors_content);
 
     let kde_qt_icon_theme = resolve_icon_theme_in(is_dark, &icon_theme_search_dirs());
-    let kdeglobals_path = home.join(".config/kdeglobals");
+    let kdeglobals_path = cfg_root.join("kdeglobals");
     update_kdeglobals(&kdeglobals_path, &kde_scheme_name, &theme.theme.name, kde_qt_icon_theme, &kde_colors_content);
 
-    let dolphinrc_path = home.join(".config/dolphinrc");
+    let dolphinrc_path = cfg_root.join("dolphinrc");
     if let Ok(content) = fs::read_to_string(&dolphinrc_path) {
         let updated = update_dolphinrc_content(&content, &kde_scheme_name);
         let _ = atomic_write(&dolphinrc_path, &updated);
@@ -614,12 +615,12 @@ pub fn apply_theme_raw(theme: &ThemeConfig) {
         ("qt5ct", if is_dark { "Papirus-Dark" } else { "Papirus-Light" }),
         ("qt6ct", kde_qt_icon_theme),
     ] {
-        let colors_dir = home.join(format!(".config/{}/colors", dir_name));
+        let colors_dir = cfg_root.join(format!("{}/colors", dir_name));
         let _ = fs::create_dir_all(&colors_dir);
         let color_conf = colors_dir.join("Inerium-Current.conf");
         let _ = atomic_write(&color_conf, &qtct_content);
 
-        let conf_path = home.join(format!(".config/{}/{}.conf", dir_name, dir_name));
+        let conf_path = cfg_root.join(format!("{}/{}.conf", dir_name, dir_name));
         if let Ok(content) = fs::read_to_string(&conf_path) {
             let mut lines = Vec::new();
             let mut in_appearance = false;
@@ -673,11 +674,11 @@ pub fn apply_theme_raw(theme: &ThemeConfig) {
     }
 
     // 6. Rofi
-    let rofi_colors = home.join(".config/rofi/colors.rasi");
+    let rofi_colors = cfg_root.join("rofi/colors.rasi");
     let _ = atomic_write(&rofi_colors, &emit_rofi_rasi(theme));
 
     // 7. Kitty
-    let kitty_theme = home.join(".config/kitty/themes/current-theme.conf");
+    let kitty_theme = cfg_root.join("kitty/themes/current-theme.conf");
     let _ = atomic_write(&kitty_theme, &emit_kitty_conf(theme));
     let _ = Command::new("pkill")
         .args(["-SIGUSR1", "-x", "kitty"])
@@ -686,7 +687,7 @@ pub fn apply_theme_raw(theme: &ThemeConfig) {
         .status();
 
     // 8. Mako
-    let mako_colors = home.join(".config/mako/colors");
+    let mako_colors = cfg_root.join("mako/colors");
     let _ = atomic_write(&mako_colors, &emit_mako_config(theme));
     let _ = Command::new("makoctl")
         .arg("reload")
@@ -695,7 +696,7 @@ pub fn apply_theme_raw(theme: &ThemeConfig) {
         .status();
 
     // 9. Hyprland
-    let hypr_colors = home.join(".config/hypr/config/colors.lua");
+    let hypr_colors = crate::appearance::hypr_colors_lua_path();
     let _ = atomic_write(&hypr_colors, &emit_hyprland_lua(theme));
     let _ = Command::new("hyprctl")
         .arg("reload")
@@ -704,7 +705,7 @@ pub fn apply_theme_raw(theme: &ThemeConfig) {
         .status();
 
     // 11. Hyprlock & Greeter
-    let hyprlock_colors = home.join(".config/hypr/hyprlock-colors.conf");
+    let hyprlock_colors = cfg_root.join("hypr/hyprlock-colors.conf");
     let _ = atomic_write(&hyprlock_colors, &emit_hyprlock_conf(theme));
 
     let greeter_css = emit_greeter_css(theme);

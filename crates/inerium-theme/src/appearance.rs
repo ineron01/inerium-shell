@@ -131,26 +131,66 @@ impl AppearanceConfig {
     }
 }
 
-fn config_root() -> PathBuf {
-    std::env::var_os("XDG_CONFIG_HOME")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| crate::loader::get_home().join(".config"))
-}
-
 /// Returns `<XDG_CONFIG_HOME|~/.config>/inerium/appearance.toml`.
 pub fn appearance_toml_path() -> PathBuf {
-    config_root().join("inerium/appearance.toml")
+    crate::loader::config_root().join("inerium/appearance.toml")
 }
 
-/// Returns `<XDG_CONFIG_HOME|~/.config>/inerium/hypr/appearance.lua`.
-pub fn appearance_lua_path() -> PathBuf {
-    config_root().join("inerium/hypr/appearance.lua")
+/// Returns `<XDG_CONFIG_HOME|~/.config>/inerium/generated`.
+pub fn generated_dir() -> PathBuf {
+    crate::loader::config_root().join("inerium/generated")
 }
 
-/// Returns `<XDG_CONFIG_HOME|~/.config>/inerium/appearance.css`.
+/// Returns `<XDG_CONFIG_HOME|~/.config>/inerium/generated/theme-vars.css`.
+pub fn theme_vars_css_path() -> PathBuf {
+    generated_dir().join("theme-vars.css")
+}
+
+/// Returns legacy `<XDG_CONFIG_HOME|~/.config>/inerium/theme-vars.css`.
+pub fn legacy_theme_vars_css_path() -> PathBuf {
+    crate::loader::config_root().join("inerium/theme-vars.css")
+}
+
+/// Returns `<XDG_CONFIG_HOME|~/.config>/inerium/generated/appearance.css`.
 pub fn appearance_css_path() -> PathBuf {
-    config_root().join("inerium/appearance.css")
+    generated_dir().join("appearance.css")
+}
+
+/// Returns legacy `<XDG_CONFIG_HOME|~/.config>/inerium/appearance.css`.
+pub fn legacy_appearance_css_path() -> PathBuf {
+    crate::loader::config_root().join("inerium/appearance.css")
+}
+
+/// Returns `<XDG_CONFIG_HOME|~/.config>/inerium/generated/appearance.lua`.
+pub fn appearance_lua_path() -> PathBuf {
+    generated_dir().join("appearance.lua")
+}
+
+/// Returns `<XDG_CONFIG_HOME|~/.config>/inerium/generated/colors.lua`.
+pub fn hypr_colors_lua_path() -> PathBuf {
+    generated_dir().join("colors.lua")
+}
+
+/// Reads the primary CSS file if non-empty, otherwise falls back to the legacy path.
+pub fn read_css_with_fallback(primary: &Path, legacy: &Path) -> Option<String> {
+    for path in [primary, legacy] {
+        if let Ok(content) = std::fs::read_to_string(path)
+            && !content.trim().is_empty()
+        {
+            return Some(content);
+        }
+    }
+    None
+}
+
+/// Reads `generated/theme-vars.css` with fallback to legacy `inerium/theme-vars.css`.
+pub fn read_theme_vars_css() -> Option<String> {
+    read_css_with_fallback(&theme_vars_css_path(), &legacy_theme_vars_css_path())
+}
+
+/// Reads `generated/appearance.css` with fallback to legacy `inerium/appearance.css`.
+pub fn read_appearance_css() -> Option<String> {
+    read_css_with_fallback(&appearance_css_path(), &legacy_appearance_css_path())
 }
 
 /// Parses an appearance TOML string and normalizes all fields.
@@ -587,5 +627,38 @@ accent_light = "#0088ff"
             ".calendar-popup, .popup-container, .cc, .osd-container { border-radius: 16px; background-color: alpha(@cc_bg, 0.98); }"
         ));
         assert!(def_css.contains(".cc-tile, .cc-card, .media-card { border-radius: 14px; }"));
+    }
+
+    #[test]
+    fn test_read_css_with_fallback_priority() {
+        let dir = make_temp_dir("css-fallback");
+        let generated = dir.join("generated.css");
+        let legacy = dir.join("legacy.css");
+
+        // Neither exists -> None
+        assert_eq!(read_css_with_fallback(&generated, &legacy), None);
+
+        // Only legacy exists -> returns legacy
+        std::fs::write(&legacy, "@define-color bg #111111;\n").unwrap();
+        assert_eq!(
+            read_css_with_fallback(&generated, &legacy).as_deref(),
+            Some("@define-color bg #111111;\n")
+        );
+
+        // Generated exists but is empty/whitespace -> falls back to legacy
+        std::fs::write(&generated, "   \n\t ").unwrap();
+        assert_eq!(
+            read_css_with_fallback(&generated, &legacy).as_deref(),
+            Some("@define-color bg #111111;\n")
+        );
+
+        // Generated has content -> takes priority over legacy
+        std::fs::write(&generated, "@define-color bg #222222;\n").unwrap();
+        assert_eq!(
+            read_css_with_fallback(&generated, &legacy).as_deref(),
+            Some("@define-color bg #222222;\n")
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

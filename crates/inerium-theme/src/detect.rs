@@ -1,7 +1,5 @@
 //! Theme mode detection (Dark vs Light).
 
-use std::path::PathBuf;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ThemeMode {
     Dark,
@@ -29,17 +27,15 @@ impl ThemeMode {
 /// First checks `~/.config/inerium/current.json`.
 /// Falls back to GNOME/GSettings color-scheme.
 pub fn detect_theme() -> ThemeMode {
-    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
-        let current_path = home.join(".config/inerium/current.json");
-        if let Ok(content) = std::fs::read_to_string(current_path)
-            && let Ok(val) = serde_json::from_str::<serde_json::Value>(&content)
-            && let Some(variant) = val.get("variant").and_then(|v| v.as_str())
-        {
-            if variant == "light" {
-                return ThemeMode::Light;
-            } else {
-                return ThemeMode::Dark;
-            }
+    let current_path = crate::loader::config_root().join("inerium/current.json");
+    if let Ok(content) = std::fs::read_to_string(current_path)
+        && let Ok(val) = serde_json::from_str::<serde_json::Value>(&content)
+        && let Some(variant) = val.get("variant").and_then(|v| v.as_str())
+    {
+        if variant == "light" {
+            return ThemeMode::Light;
+        } else {
+            return ThemeMode::Dark;
         }
     }
 
