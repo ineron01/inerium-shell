@@ -179,14 +179,15 @@ if af then
     end
 end";
 
-/// Checks if `hyprland.lua` loads `inerium/hypr/appearance.lua` (ignoring Lua line comments).
+/// Checks if `hyprland.lua` loads `inerium/generated/appearance.lua` or legacy `inerium/hypr/appearance.lua` (ignoring Lua line comments).
 pub fn hyprland_lua_has_appearance_loader(content: &str) -> bool {
     content.lines().any(|line| {
         let code = match find_lua_comment_start(line) {
             Some(idx) => line.get(..idx).unwrap_or(line),
             None => line,
         };
-        code.contains("inerium/hypr/appearance.lua")
+        code.contains("inerium/generated/appearance.lua")
+            || code.contains("inerium/hypr/appearance.lua")
     })
 }
 
@@ -767,11 +768,16 @@ fn check_config_bridges(cfg_dir: &Path, fix: bool, counters: &mut CheckCounters)
         }
     }
 
-    // 2. Hyprland technical layer (Zone 1)
+    // 2. Hyprland technical layer (Zone 1 / system layer)
     let hypr_rules = cfg_dir.join("hypr/inerium/rules.lua");
+    let asset_root = super::init::resolve_asset_root();
+    let system_rules_ok = asset_root
+        .as_ref()
+        .is_some_and(|root| root.join("config/hypr/inerium/rules.lua").is_file());
+
     if hypr_rules.exists() {
-        if let Some(root) = super::init::resolve_asset_root() {
-            match super::init::configs::zone1_needs_sync(&root, cfg_dir) {
+        if let Some(root) = asset_root.as_ref() {
+            match super::init::configs::zone1_needs_sync(root, cfg_dir) {
                 Ok(false) => counters.ok(tr(
                     "Hyprland technical layer is up to date (~/.config/hypr/inerium/*.lua)",
                     "Технический слой Hyprland актуален (~/.config/hypr/inerium/*.lua)",
@@ -784,7 +790,7 @@ fn check_config_bridges(cfg_dir: &Path, fix: bool, counters: &mut CheckCounters)
                         "Zone 1 устарел, но симлинк не редактируется автоматически"
                     )
                 )),
-                Ok(true) if fix => match super::init::configs::sync_zone1(&root, cfg_dir, false) {
+                Ok(true) if fix => match super::init::configs::sync_zone1(root, cfg_dir, false) {
                     Ok(_) => counters.ok(tr(
                         "Updated Hyprland technical layer (~/.config/hypr/inerium/*.lua)",
                         "Обновлён технический слой Hyprland (~/.config/hypr/inerium/*.lua)",
@@ -807,32 +813,17 @@ fn check_config_bridges(cfg_dir: &Path, fix: bool, counters: &mut CheckCounters)
                 "Технический слой Hyprland присутствует (~/.config/hypr/inerium/rules.lua)",
             ));
         }
-    } else if fix {
-        if let Some(root) = super::init::resolve_asset_root() {
-            match super::init::configs::sync_zone1(&root, cfg_dir, false) {
-                Ok(_) if hypr_rules.exists() => counters.ok(tr(
-                    "Restored Hyprland technical layer (~/.config/hypr/inerium/*.lua)",
-                    "Восстановлен технический слой Hyprland (~/.config/hypr/inerium/*.lua)",
-                )),
-                Ok(_) => counters.fail(&format!(
-                    "{} {}",
-                    tr("Missing", "Отсутствует"),
-                    hypr_rules.display()
-                )),
-                Err(e) => counters.fail(&e),
-            }
-        } else {
-            counters.fail(tr(
-                "Missing ~/.config/hypr/inerium/rules.lua and asset root not found",
-                "Отсутствует ~/.config/hypr/inerium/rules.lua и не найден каталог ассетов",
-            ));
-        }
+    } else if system_rules_ok {
+        counters.ok(tr(
+            "Hyprland technical layer is provided by system layer",
+            "Технический слой Hyprland подключён из системного слоя",
+        ));
     } else {
         counters.fail(&format!(
             "{} {} ({})",
             tr("Missing", "Отсутствует"),
             hypr_rules.display(),
-            tr("run 'inerium check --fix'", "запустите 'inerium check --fix'")
+            tr("asset root not found", "каталог ассетов не найден")
         ));
     }
 
@@ -960,12 +951,20 @@ fn check_config_bridges(cfg_dir: &Path, fix: bool, counters: &mut CheckCounters)
     }
 
     // 3. Active theme & generated color files
-    let theme_files = [
-        cfg_dir.join("inerium/current.json"),
-        cfg_dir.join("mako/colors"),
-        cfg_dir.join("hypr/config/colors.lua"),
-    ];
-    let missing_theme: Vec<&PathBuf> = theme_files.iter().filter(|p| !p.exists()).collect();
+    let mut missing_theme: Vec<PathBuf> = Vec::new();
+    let cur_json = cfg_dir.join("inerium/current.json");
+    if !cur_json.exists() {
+        missing_theme.push(cur_json);
+    }
+    let mako_colors = cfg_dir.join("mako/colors");
+    if !mako_colors.exists() {
+        missing_theme.push(mako_colors);
+    }
+    let gen_hypr_colors = inerium_theme::hypr_colors_lua_path();
+    let legacy_hypr_colors = cfg_dir.join("hypr/config/colors.lua");
+    if !gen_hypr_colors.exists() && !legacy_hypr_colors.exists() {
+        missing_theme.push(gen_hypr_colors);
+    }
     if missing_theme.is_empty() {
         counters.ok(tr(
             "Theme state & generated color files present",
@@ -1447,8 +1446,14 @@ mod tests {
         assert!(!hyprland_lua_has_appearance_loader(
             "-- local appearance_lua = \"inerium/hypr/appearance.lua\"\nsafe_require(\"config.keybinds\")\n"
         ));
+        assert!(!hyprland_lua_has_appearance_loader(
+            "-- local appearance_lua = \"inerium/generated/appearance.lua\"\nsafe_require(\"config.keybinds\")\n"
+        ));
         assert!(hyprland_lua_has_appearance_loader(
             "local appearance_lua = cfg_root .. \"/inerium/hypr/appearance.lua\"\n"
+        ));
+        assert!(hyprland_lua_has_appearance_loader(
+            "local appearance_lua = cfg_root .. \"/inerium/generated/appearance.lua\"\n"
         ));
 
         let legacy = "\
