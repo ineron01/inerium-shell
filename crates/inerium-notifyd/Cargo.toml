@@ -1,0 +1,19 @@
+[package]
+name = "inerium-notifyd"
+description = "Notification daemon and D-Bus org.freedesktop.Notifications service for Inerium Shell"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+inerium-i18n = { workspace = true }
+inerium-theme = { workspace = true }
+inerium-tools = { workspace = true }
+async-channel = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { version = "1", features = ["rt", "sync", "time", "net", "io-util", "macros", "signal"] }
+zbus = { version = "5.7", default-features = false, features = ["tokio"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
