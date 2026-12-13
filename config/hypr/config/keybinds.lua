@@ -11,18 +11,18 @@ end
 ---- 1. SYSTEM MENUS & POPUPS ----
 -----------------------------------
 
--- Application launcher (Rofi drun)
-hl.bind(mainMod .. " + Space", hl.dsp.exec_cmd("inerium-ctl toggle-rofi drun"), { description = "Toggle application launcher" })
+-- Application launcher
+hl.bind(mainMod .. " + Space", hl.dsp.exec_cmd("inerium-ctl launcher drun"), { description = "Toggle application launcher" })
 
 -- Window switcher
-hl.bind(mainMod .. " + Tab", hl.dsp.exec_cmd("inerium-ctl toggle-rofi window"), { description = "Toggle window switcher" })
+hl.bind(mainMod .. " + Tab", hl.dsp.exec_cmd("inerium-ctl launcher window"), { description = "Toggle window switcher" })
 
 -- Control Center
 hl.bind(mainMod .. " + A", hl.dsp.exec_cmd("inerium-popup control"), { description = "Toggle control center" })
 
 -- Clipboard manager
-hl.bind(mainMod .. " + V", hl.dsp.exec_cmd(launchPrefix .. "inerium-clipboard"), { description = "Open clipboard history" })
-hl.bind(mainMod .. " + SHIFT + V", hl.dsp.exec_cmd(launchPrefix .. "inerium-clipboard --images"), { description = "Open clipboard image history" })
+hl.bind(mainMod .. " + V", hl.dsp.exec_cmd("inerium-ctl launcher clipboard"), { description = "Open clipboard history" })
+hl.bind(mainMod .. " + SHIFT + V", hl.dsp.exec_cmd("inerium-ctl launcher clipboard-images"), { description = "Open clipboard image history" })
 
 -- Session lock & power menu
 hl.bind(mainMod .. " + L", hl.dsp.exec_cmd("hyprlock || loginctl lock-session"), { description = "Lock session" })

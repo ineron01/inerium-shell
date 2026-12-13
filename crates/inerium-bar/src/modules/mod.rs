@@ -302,8 +302,8 @@ enum StaticTooltipKind {
 impl StaticTooltipKind {
     fn text(self, lang: Lang) -> &'static str {
         match (self, lang) {
-            (Self::Launcher, Lang::En) => "LMB: Applications (Rofi)\nRMB: Clipboard",
-            (Self::Launcher, Lang::Ru) => "ЛКМ: Приложения (Rofi)\nПКМ: Буфер обмена",
+            (Self::Launcher, Lang::En) => "LMB: Applications\nRMB: Clipboard",
+            (Self::Launcher, Lang::Ru) => "ЛКМ: Приложения\nПКМ: Буфер обмена",
             (Self::Control, Lang::En) => {
                 "Control Center (Super+A)\nAlso: click empty space on panel"
             }
@@ -587,14 +587,14 @@ impl BarModules {
         let lmb_cmd = mod_cfg
             .as_ref()
             .and_then(|c| c.on_click.clone())
-            .unwrap_or_else(|| "inerium-ctl toggle-rofi drun".to_string());
+            .unwrap_or_else(|| "inerium-ctl launcher drun".to_string());
         btn.connect_clicked(move |_| {
             ipc::spawn_shell_action(&lmb_cmd);
         });
 
         let rmb_cmd = mod_cfg
             .and_then(|c| c.on_click_right)
-            .unwrap_or_else(|| "uwsm app -- inerium-clipboard".to_string());
+            .unwrap_or_else(|| "inerium-ctl launcher clipboard".to_string());
         let rmb = GestureClick::builder().button(3).build();
         rmb.connect_released(move |gesture, _, _, _| {
             gesture.set_state(gtk4::EventSequenceState::Claimed);

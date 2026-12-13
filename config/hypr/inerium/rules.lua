@@ -28,7 +28,7 @@ hl.window_rule({
     center = true,
 })
 
--- Layer rules for Inerium Bar, Mako, Rofi and OSD blur
+-- Layer rules for Inerium Bar, Mako, Launcher, Askpass and OSD blur
 hl.layer_rule({
     name         = "inerium-bar-blur",
     match        = { namespace = "^inerium-bar$" },
@@ -44,8 +44,15 @@ hl.layer_rule({
 })
 
 hl.layer_rule({
-    name         = "rofi-blur",
-    match        = { namespace = "^rofi$" },
+    name         = "inerium-launcher-blur",
+    match        = { namespace = "^inerium-launcher$" },
+    blur         = true,
+    ignore_alpha = 0.5,
+})
+
+hl.layer_rule({
+    name         = "inerium-askpass-blur",
+    match        = { namespace = "^inerium-askpass$" },
     blur         = true,
     ignore_alpha = 0.5,
 })

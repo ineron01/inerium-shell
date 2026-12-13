@@ -10,7 +10,7 @@ use std::process::Command;
 
 use inerium_i18n::tr;
 
-pub const CURRENT_STATE_VERSION: u32 = 5;
+pub const CURRENT_STATE_VERSION: u32 = 6;
 
 pub struct InitOptions {
     pub dry_run: bool,
@@ -59,7 +59,6 @@ const USER_UNITS_ENABLE: &[&str] = &[
     "hyprpaper.service",
     "hypridle.service",
     "inerium-bar.service",
-    "inerium-desktop-indexer.path",
     "inerium-polkit.service",
     "inerium-popups.service",
     "inerium-updates.timer",
