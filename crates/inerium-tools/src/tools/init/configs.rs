@@ -206,18 +206,17 @@ pub fn deploy_zone3_configs(
         render_template_if_missing(&cfg_src.join(tpl_rel), &cfg_dir.join(dst_rel), home, dry_run)?;
     }
 
-    // first-login.d scripts (excluding addon-managed steps)
+    // first-login.d scripts
     let fl_src = root.join("first-login.d");
     if fl_src.is_dir() && let Ok(entries) = fs::read_dir(&fl_src) {
         for entry in entries.flatten() {
             let p = entry.path();
-            let name = entry.file_name();
-            let name_s = name.to_string_lossy();
-            if name_s.as_ref() == "20-gdrive" {
-                continue;
-            }
             if p.is_file() {
-                copy_if_missing(&p, &cfg_dir.join("inerium/first-login.d").join(&name), dry_run)?;
+                copy_if_missing(
+                    &p,
+                    &cfg_dir.join("inerium/first-login.d").join(entry.file_name()),
+                    dry_run,
+                )?;
             }
         }
     }
@@ -228,7 +227,7 @@ pub fn deploy_zone3_configs(
     })
 }
 
-/// Deploys optional addon configs and first-login steps only when their tools are installed.
+/// Deploys optional addon configs only when their tools are installed.
 pub fn deploy_conditional_addons<F>(
     root: &Path,
     cfg_dir: &Path,
@@ -240,11 +239,16 @@ where
 {
     if has_cmd("rclone") {
         let items = [
-            ("first-login.d/20-gdrive", "inerium/first-login.d/20-gdrive"),
             ("config/rclone/filter.txt", "rclone/filter.txt"),
             ("config/systemd/user/gdrive.service", "systemd/user/gdrive.service"),
+            ("config/systemd/user/inerium-rclone@.service", "systemd/user/inerium-rclone@.service"),
         ];
         for (src_rel, dst_rel) in items {
+            if dst_rel == "systemd/user/inerium-rclone@.service"
+                && Path::new("/usr/lib/systemd/user/inerium-rclone@.service").exists()
+            {
+                continue;
+            }
             let src = root.join(src_rel);
             if src.is_file() {
                 copy_if_missing(&src, &cfg_dir.join(dst_rel), dry_run)?;
@@ -456,24 +460,25 @@ where
         }
     }
 
-    // first-login.d scripts (excluding conditional addons handled below)
+    // first-login.d scripts
     push_filtered_dir(
         &mut entries,
         &root.join("first-login.d"),
         &cfg_dir.join("inerium/first-login.d"),
-        |p| {
-            p.file_name().is_none_or(|n| {
-                n.to_string_lossy().as_ref() != "20-gdrive"
-            })
-        },
+        |_| true,
     );
 
     // Conditional addons
     for (cmd, src_rel, dst_rel) in [
-        ("rclone", "first-login.d/20-gdrive", "inerium/first-login.d/20-gdrive"),
         ("rclone", "config/rclone/filter.txt", "rclone/filter.txt"),
         ("rclone", "config/systemd/user/gdrive.service", "systemd/user/gdrive.service"),
+        ("rclone", "config/systemd/user/inerium-rclone@.service", "systemd/user/inerium-rclone@.service"),
     ] {
+        if dst_rel == "systemd/user/inerium-rclone@.service"
+            && Path::new("/usr/lib/systemd/user/inerium-rclone@.service").exists()
+        {
+            continue;
+        }
         let src = root.join(src_rel);
         if has_cmd(cmd) && src.is_file() {
             entries.push(BuiltinEntry {
@@ -579,9 +584,9 @@ mod tests {
         let root = base.join("root");
 
         for rel in [
-            "first-login.d/20-gdrive",
             "config/rclone/filter.txt",
             "config/systemd/user/gdrive.service",
+            "config/systemd/user/inerium-rclone@.service",
         ] {
             let p = root.join(rel);
             fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -591,16 +596,18 @@ mod tests {
         // 1. None installed -> nothing deployed
         let cfg_none = base.join("cfg_none");
         deploy_conditional_addons(&root, &cfg_none, false, |_| false).unwrap();
-        assert!(!cfg_none.join("inerium/first-login.d/20-gdrive").exists());
         assert!(!cfg_none.join("rclone/filter.txt").exists());
         assert!(!cfg_none.join("systemd/user/gdrive.service").exists());
+        assert!(!cfg_none.join("systemd/user/inerium-rclone@.service").exists());
 
         // 2. Only rclone installed -> only rclone assets deployed
         let cfg_rclone = base.join("cfg_rclone");
         deploy_conditional_addons(&root, &cfg_rclone, false, |c| c == "rclone").unwrap();
-        assert!(cfg_rclone.join("inerium/first-login.d/20-gdrive").is_file());
         assert!(cfg_rclone.join("rclone/filter.txt").is_file());
         assert!(cfg_rclone.join("systemd/user/gdrive.service").is_file());
+        if !Path::new("/usr/lib/systemd/user/inerium-rclone@.service").exists() {
+            assert!(cfg_rclone.join("systemd/user/inerium-rclone@.service").is_file());
+        }
 
         let _ = fs::remove_dir_all(&base);
     }

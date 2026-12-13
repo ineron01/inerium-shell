@@ -1,12 +1,4 @@
-# === Obsidian: исключаем динамические и конфликтные файлы сессий ===
-# workspace*.json перезаписывается при каждом клике и переключении вкладок
-- **/.obsidian/workspace*.json
-- **/.obsidian/workspace-mobile*.json
-- **/.obsidian/cache/**
-- **/.trash/**
-- **/.obsidian/.trash/**
-
-# === Системный мусор и метаданные рабочего окружения (KDE/GNOME/macOS) ===
+# Desktop environment metadata and trash directories
 - **/.directory
 - /.directory
 - **/.Trash-*/**
@@ -15,23 +7,17 @@
 - /.DS_Store
 - **/.fuse_hidden*
 - /.fuse_hidden*
+
+# Editor and office lock/temporary files
 - **/.~lock.*
 - /.~lock.*
+- **/~$*
+- /~$*
 - **/*.tmp
 - /*.tmp
 - **/*.swp
 - /*.swp
-
-# === Блокировки и временные копии САПР (КОМПАС-3D, CAD, Office) и редакторов ===
-# Lock-файлы КОМПАС-3D и MS Office (~$имя_файла~)
-- **/~$*
-- /~$*
-# Резервные копии и автобэкапы CAD/CAM (.bak)
-- **/*.bak
-- /*.bak
-# Временные бэкапы текстовых редакторов (*~)
 - **/*~
 - /*~
-# Блокировочные файлы проектов/баз (.lck)
 - **/*.lck
 - /*.lck

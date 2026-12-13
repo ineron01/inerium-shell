@@ -253,13 +253,12 @@ fn try_deploy_addons(config_home: &Path) -> bool {
     let Some(root) = resolve_asset_root() else {
         return false;
     };
-    let first_login_dir = config_home.join("inerium/first-login.d");
-    let gdrive_step = first_login_dir.join("20-gdrive");
-    let existed_before = gdrive_step.exists();
+    let filter_txt = config_home.join("rclone/filter.txt");
+    let existed_before = filter_txt.exists();
     if deploy_conditional_addons(&root, config_home, false, command_in_path).is_err() {
         return false;
     }
-    !existed_before && gdrive_step.exists()
+    !existed_before && filter_txt.exists()
 }
 
 pub fn is_msi_host_from(sys_vendor: Option<&str>, has_msi_ec: bool) -> bool {
@@ -571,8 +570,8 @@ fn build_module_subcard(
             if entry.id == ModuleId::Rclone {
                 let note = Label::new(Some(tr(
                     lang,
-                    "Configuration is available in the \"Accounts & Setup Steps\" section below.",
-                    "Настройка доступна в секции «Аккаунты и шаги настройки» ниже.",
+                    "Manage Google Drive and WebDAV mounts in the Cloud Storage section below.",
+                    "Управление Google Drive и WebDAV — в секции «Облачные диски» ниже.",
                 )));
                 note.add_css_class("card-muted");
                 note.set_wrap(true);

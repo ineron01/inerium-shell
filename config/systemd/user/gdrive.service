@@ -1,15 +1,18 @@
 [Unit]
 Description=Google Drive (rclone mount)
 Documentation=https://rclone.org/commands/rclone_mount/
-# сеть может появиться позже — при сбое systemd перезапустит сервис
-StartLimitIntervalSec=0
+ConditionPathExists=%h/.config/rclone/rclone.conf
+StartLimitIntervalSec=300
+StartLimitBurst=5
 
 [Service]
 Type=notify
 Environment="GOGC=50"
-# убрать зависшее монтирование после аварии/перезагрузки
+ExecCondition=/usr/bin/bash -c 'rclone listremotes --config=%h/.config/rclone/rclone.conf 2>/dev/null | grep -qx "gdrive:"'
+# Clean up stale mountpoint after crash or reboot
 ExecStartPre=/usr/bin/bash -c 'mountpoint -q %h/GoogleDrive && /usr/bin/fusermount3 -uz %h/GoogleDrive || true'
 ExecStartPre=/usr/bin/mkdir -p %h/GoogleDrive
+ExecStartPre=/usr/bin/bash -c 'mkdir -p %h/.config/rclone && touch %h/.config/rclone/filter.txt'
 ExecStart=/usr/bin/rclone mount gdrive: %h/GoogleDrive \
   --config=%h/.config/rclone/rclone.conf \
   --filter-from=%h/.config/rclone/filter.txt \
@@ -25,10 +28,10 @@ ExecStart=/usr/bin/rclone mount gdrive: %h/GoogleDrive \
   --tpslimit=10 \
   --daemon-timeout=5s \
   --contimeout=10s
-# lazy-unmount: не падать с "Device or resource busy", если Dolphin держит файлы
+# Lazy-unmount to avoid "Device or resource busy" if file manager holds handles
 ExecStop=-/usr/bin/fusermount3 -uz %h/GoogleDrive
 Restart=on-failure
-RestartSec=5
+RestartSec=10
 TimeoutStopSec=20
 
 [Install]

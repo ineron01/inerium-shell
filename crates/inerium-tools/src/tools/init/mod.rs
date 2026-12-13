@@ -153,7 +153,7 @@ fn enable_systemd_units(root: &Path, cfg_dir: &Path, opts: &InitOptions) {
                 let p = entry.path();
                 let name = entry.file_name();
                 let name_s = name.to_string_lossy();
-                if name_s == "gdrive.service" {
+                if name_s == "gdrive.service" || name_s == "inerium-rclone@.service" {
                     continue;
                 }
                 if sys_units_dir.join(&name).exists() {
