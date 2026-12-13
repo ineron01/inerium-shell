@@ -65,9 +65,35 @@ struct PopupAnchor {
     edge: PopupEdge,
 }
 
+fn is_modal_view(view: &str) -> bool {
+    view == "power" || view.starts_with("launcher:")
+}
+
 fn parse_popup_command(cmd: &str) -> (String, PopupAnchor) {
     let mut parts = cmd.split_whitespace();
-    let view = parts.next().unwrap_or("control").to_lowercase();
+    let first = parts.next().unwrap_or("control").to_lowercase();
+    let view = match first.as_str() {
+        "launcher" => {
+            let mut mode_view = "launcher:drun".to_string();
+            let mut consumed_sub = false;
+            if let Some(next_tok) = parts.clone().next()
+                && !next_tok.starts_with("--")
+                && let Some(mode) = views::launcher::LauncherMode::parse_mode(next_tok)
+            {
+                mode_view = mode.as_view_name().to_string();
+                consumed_sub = true;
+            }
+            if consumed_sub {
+                parts.next();
+            }
+            mode_view
+        }
+        "drun" => "launcher:drun".to_string(),
+        "window" => "launcher:window".to_string(),
+        "clipboard" => "launcher:clipboard".to_string(),
+        "clipboard-images" => "launcher:clipboard-images".to_string(),
+        other => other.to_string(),
+    };
     let mut anchor = PopupAnchor::default();
 
     while let Some(tok) = parts.next() {
@@ -190,6 +216,7 @@ struct AppState {
     session_id: u64,
     modal_dialog_count: usize,
     css_provider: Option<CssProvider>,
+    launcher_monitors: Vec<gio::FileMonitor>,
 }
 
 thread_local! {
@@ -210,6 +237,7 @@ thread_local! {
         session_id: 0,
         modal_dialog_count: 0,
         css_provider: None,
+        launcher_monitors: Vec::new(),
     }) };
 }
 
@@ -330,6 +358,11 @@ fn main() {
         // Initialize Night Light state/schedule and sync every 5s (fast minute-boundary response)
         hw::night_light::init_on_startup();
         views::control_center::warmup_cli_state();
+        views::launcher::warmup_index();
+        let launcher_monitors = views::launcher::start_desktop_monitors();
+        STATE.with(|s| {
+            s.borrow_mut().launcher_monitors = launcher_monitors;
+        });
         let osd_rx = views::osd::init_osd_worker();
         views::osd_watchers::start_watchers();
         glib::spawn_future_local(async move {
@@ -406,6 +439,7 @@ fn main() {
                         inerium_i18n::Lang::reinit();
                         let new_lang = inerium_i18n::Lang::get();
                         if old_lang != new_lang {
+                            views::launcher::refresh_index_async();
                             let (is_vis, cur) = STATE.with(|s| {
                                 let st = s.borrow();
                                 (st.is_visible && !st.current_view.is_empty(), st.current_view.clone())
@@ -633,7 +667,7 @@ fn handle_command(cmd: &str) {
         let state = s.borrow();
         state.is_visible
             && (state.current_view == target
-                || (target == "control" && state.current_view != "power"))
+                || (target == "control" && !is_modal_view(&state.current_view)))
     });
 
     if should_hide {
@@ -702,6 +736,9 @@ fn show_view(
     if view_name == "power" {
         win.set_namespace(Some("inerium-power"));
         win.add_css_class("power-window");
+    } else if views::launcher::LauncherMode::parse_mode(view_name).is_some() {
+        win.set_namespace(Some("inerium-launcher"));
+        win.add_css_class("launcher-window");
     } else {
         win.set_namespace(Some("org.inerium.popups.daemon"));
     }
@@ -745,6 +782,11 @@ fn show_view(
         "network" => views::network::build_network_view(nav_cb, close_cb),
         "media" => views::media::build_media_view(nav_cb, close_cb),
         "power" => views::power::build_power_menu(close_cb),
+        _ if views::launcher::LauncherMode::parse_mode(view_name).is_some() => {
+            let mode = views::launcher::LauncherMode::parse_mode(view_name)
+                .unwrap_or(views::launcher::LauncherMode::Drun);
+            views::launcher::ui::build_launcher_view(mode, close_cb)
+        }
         _ => {
             let (c, w, h, cc_tx) = views::control_center::build_control_center(nav_cb, close_cb);
             state.cc_tx = Some(cc_tx);
@@ -755,7 +797,7 @@ fn show_view(
     let max_h = mh - 44;
     let effective_h = req_h.min(max_h);
 
-    let (win_global_x, win_global_y) = if view_name == "power" {
+    let (win_global_x, win_global_y) = if is_modal_view(view_name) {
         win.set_keyboard_mode(KeyboardMode::Exclusive);
         win.set_exclusive_zone(-1);
         win.set_anchor(Edge::Top, true);
@@ -844,7 +886,7 @@ fn show_view(
     state.is_visible = true;
 
     // Start Safe Zone watcher timer (runs only while is_visible and session matches)
-    if view_name != "power" {
+    if !is_modal_view(view_name) {
         glib::timeout_add_local(std::time::Duration::from_millis(80), move || {
             let res = STATE.with(|s| {
                 let mut st = s.borrow_mut();
@@ -947,6 +989,29 @@ mod tests {
         assert_eq!(
             parse_popup_command("media --unknown foo --x=abc --edge=left --monitor= --x"),
             ("media".to_string(), PopupAnchor::default())
+        );
+        assert_eq!(
+            parse_popup_command("launcher"),
+            ("launcher:drun".to_string(), PopupAnchor::default())
+        );
+        assert_eq!(
+            parse_popup_command("launcher drun"),
+            ("launcher:drun".to_string(), PopupAnchor::default())
+        );
+        assert_eq!(
+            parse_popup_command("launcher window"),
+            ("launcher:window".to_string(), PopupAnchor::default())
+        );
+        assert_eq!(
+            parse_popup_command("launcher clipboard-images --monitor DP-1"),
+            (
+                "launcher:clipboard-images".to_string(),
+                PopupAnchor {
+                    x: None,
+                    monitor: Some("DP-1".to_string()),
+                    edge: PopupEdge::Top,
+                }
+            )
         );
     }
 

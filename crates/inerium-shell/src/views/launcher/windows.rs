@@ -69,6 +69,7 @@ fn convert_clients(raw_clients: Vec<RawHyprClient>) -> Vec<WindowEntry> {
 }
 
 /// Parses `hyprctl clients -j` JSON into a filtered list of [`WindowEntry`].
+#[allow(dead_code)]
 pub fn parse_hypr_clients_json(raw: &str) -> Result<Vec<WindowEntry>, String> {
     let raw_clients: Vec<RawHyprClient> =
         serde_json::from_str(raw).map_err(|e| format!("Failed to parse Hyprland clients: {e}"))?;

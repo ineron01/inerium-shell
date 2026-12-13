@@ -986,6 +986,150 @@ window.osd-window decoration {
 .osd-muted .osd-progress progress {
     background-color: @cc_fg_muted;
 }
+
+/* Native Launcher */
+window.launcher-window,
+window.launcher-window.background,
+window.launcher-window decoration {
+    background: transparent;
+    background-color: transparent;
+    border: none;
+    box-shadow: none;
+}
+
+.launcher-backdrop {
+    background: transparent;
+}
+
+.launcher-modal {
+    background-color: @cc_bg;
+    border: 1px solid @cc_line;
+    border-radius: 20px;
+    padding: 16px;
+    box-shadow: 0 24px 64px @cc_shadow;
+    color: @cc_fg;
+}
+
+.launcher-inputbar {
+    background-color: @cc_surface;
+    border: 1px solid @cc_line;
+    border-radius: 12px;
+    padding: 6px 12px;
+}
+
+.launcher-mode-ico {
+    font-size: 16px;
+    color: @cc_primary;
+    margin-right: 4px;
+}
+
+.launcher-entry {
+    background: transparent;
+    background-color: transparent;
+    background-image: none;
+    border: none;
+    box-shadow: none;
+    outline: none;
+    color: @cc_fg_bright;
+    font-size: 14px;
+    min-height: 28px;
+    padding: 2px 0;
+}
+
+.launcher-entry:focus {
+    border: none;
+    box-shadow: none;
+    outline: none;
+}
+
+.launcher-novpn-badge {
+    background-color: @cc_aqua_bg;
+    border: 1px solid @cc_aqua_border;
+    color: @cc_aqua;
+    border-radius: 8px;
+    padding: 2px 8px;
+    font-size: 11px;
+    font-weight: 700;
+}
+
+.launcher-row {
+    background-color: transparent;
+    border: 1px solid transparent;
+    border-radius: 10px;
+    padding: 8px 10px;
+    transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.launcher-row:hover {
+    background-color: @cc_surface_hover;
+}
+
+.launcher-row.selected {
+    background-color: @cc_primary_bg;
+    border-color: @cc_primary_border;
+}
+
+.launcher-row-title {
+    font-size: 13px;
+    font-weight: 600;
+    color: @cc_fg_bright;
+}
+
+.launcher-row-sub {
+    font-size: 11px;
+    color: @cc_fg_muted;
+}
+
+.launcher-tile {
+    background-color: @cc_surface;
+    border: 1px solid @cc_line;
+    border-radius: 12px;
+    padding: 8px;
+    transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.launcher-tile:hover {
+    background-color: @cc_surface_hover;
+}
+
+.launcher-tile.selected {
+    background-color: @cc_primary_bg;
+    border-color: @cc_primary_border;
+}
+
+.launcher-thumb {
+    border-radius: 8px;
+    background-color: @cc_surface_hover;
+}
+
+.launcher-del-btn {
+    min-width: 24px;
+    min-height: 24px;
+    padding: 0 6px;
+    border-radius: 6px;
+    border: none;
+    background-image: none;
+    box-shadow: none;
+    background-color: transparent;
+    color: @cc_fg_muted;
+    font-size: 11px;
+}
+
+.launcher-del-btn:hover {
+    background-color: @cc_red_bg;
+    color: @cc_red;
+}
+
+.launcher-empty {
+    font-size: 13px;
+    color: @cc_fg_muted;
+}
+
+.launcher-footer {
+    font-size: 11px;
+    color: @cc_fg_muted;
+    padding: 2px 4px 0 4px;
+}
 "#;
 
 #[allow(dead_code)]

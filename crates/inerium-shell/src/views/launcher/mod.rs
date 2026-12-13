@@ -11,7 +11,147 @@
 pub mod clipboard;
 pub mod desktop;
 pub mod search;
+pub mod ui;
 pub mod windows;
+
+use std::cell::Cell;
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{LazyLock, RwLock};
+use std::time::Duration;
+
+use gio::prelude::*;
+
+struct LauncherIndexCache {
+    apps: Vec<desktop::DesktopApp>,
+    history: HashMap<String, u32>,
+    has_novpn: bool,
+    initialized: bool,
+}
+
+static INDEX_CACHE: LazyLock<RwLock<LauncherIndexCache>> = LazyLock::new(|| {
+    RwLock::new(LauncherIndexCache {
+        apps: Vec::new(),
+        history: HashMap::new(),
+        has_novpn: false,
+        initialized: false,
+    })
+});
+
+static SCAN_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+static RESCAN_PENDING: AtomicBool = AtomicBool::new(false);
+
+/// Returns whether the in-memory desktop index cache has completed its initial scan.
+pub fn is_index_initialized() -> bool {
+    INDEX_CACHE
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .initialized
+}
+
+/// Triggers an initial background index scan if not yet initialized.
+pub fn warmup_index() {
+    if !is_index_initialized() {
+        refresh_index_async();
+    }
+}
+
+/// Scans `.desktop` entries, frecency history, and `novpn` availability in a background thread.
+pub fn refresh_index_async() {
+    if SCAN_IN_FLIGHT
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        RESCAN_PENDING.store(true, Ordering::Release);
+        return;
+    }
+
+    std::thread::spawn(|| {
+        loop {
+            RESCAN_PENDING.store(false, Ordering::Release);
+
+            let apps = desktop::scan_desktop_apps();
+            let history = desktop::load_history_from(&desktop::history_file_path());
+            let has_novpn = inerium_tools::desktop::command_in_path("novpn");
+
+            {
+                let mut guard = INDEX_CACHE.write().unwrap_or_else(|e| e.into_inner());
+                guard.apps = apps;
+                guard.history = history;
+                guard.has_novpn = has_novpn;
+                guard.initialized = true;
+            }
+
+            if !RESCAN_PENDING.swap(false, Ordering::AcqRel) {
+                SCAN_IN_FLIGHT.store(false, Ordering::Release);
+                if RESCAN_PENDING.load(Ordering::Acquire)
+                    && SCAN_IN_FLIGHT
+                        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                        .is_ok()
+                {
+                    continue;
+                }
+                break;
+            }
+        }
+    });
+}
+
+/// Returns a snapshot of `(apps, history, has_novpn)` from the in-memory cache without I/O.
+pub fn get_cached_snapshot() -> (Vec<desktop::DesktopApp>, HashMap<String, u32>, bool) {
+    let guard = INDEX_CACHE.read().unwrap_or_else(|e| e.into_inner());
+    (guard.apps.clone(), guard.history.clone(), guard.has_novpn)
+}
+
+/// Immediately increments `desktop_id` in memory and persists it asynchronously.
+pub fn bump_history_in_memory(desktop_id: &str) {
+    {
+        let mut guard = INDEX_CACHE.write().unwrap_or_else(|e| e.into_inner());
+        let entry = guard.history.entry(desktop_id.to_string()).or_insert(0);
+        *entry = entry.saturating_add(1);
+    }
+
+    let id = desktop_id.to_string();
+    std::thread::spawn(move || {
+        let _ = desktop::record_launch_to(&desktop::history_file_path(), &id);
+    });
+}
+
+/// Attaches debounced `gio::FileMonitor` watchers to existing XDG application directories.
+pub fn start_desktop_monitors() -> Vec<gio::FileMonitor> {
+    let mut monitors = Vec::new();
+    let debounce_source: Rc<Cell<Option<glib::SourceId>>> = Rc::new(Cell::new(None));
+
+    for dir in desktop::xdg_application_dirs() {
+        if !dir.is_dir() {
+            continue;
+        }
+        let gfile = gio::File::for_path(&dir);
+        let Ok(monitor) =
+            gfile.monitor_directory(gio::FileMonitorFlags::WATCH_MOVES, gio::Cancellable::NONE)
+        else {
+            continue;
+        };
+
+        let debounce_ref = Rc::clone(&debounce_source);
+        monitor.connect_changed(move |_, _, _, _| {
+            if let Some(prev) = debounce_ref.take() {
+                prev.remove();
+            }
+            let inner_ref = Rc::clone(&debounce_ref);
+            let src = glib::timeout_add_local_once(Duration::from_millis(250), move || {
+                inner_ref.set(None);
+                refresh_index_async();
+            });
+            debounce_ref.set(Some(src));
+        });
+
+        monitors.push(monitor);
+    }
+
+    monitors
+}
 
 /// Active mode of the native launcher popup.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
