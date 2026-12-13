@@ -129,7 +129,7 @@ fn main() -> glib::ExitCode {
                             }
                         }
                     }
-                    ipc::BarIpcCommand::ReloadTheme => {
+                    ipc::BarIpcCommand::ReloadTheme | ipc::BarIpcCommand::ReloadAppearance => {
                         if let Some(ref p) = providers_for_ipc {
                             theme::reload_theme_async(p.clone());
                         }

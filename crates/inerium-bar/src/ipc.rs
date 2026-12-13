@@ -19,6 +19,7 @@ const POPUP_MAX_RETRIES: usize = 20;
 pub enum BarIpcCommand {
     ReloadBar,
     ReloadTheme,
+    ReloadAppearance,
     ReloadLocale,
     Signal(String),
     Refresh(String),
@@ -45,6 +46,7 @@ pub fn parse_bar_ipc_command(line: &str) -> Option<BarIpcCommand> {
         match trimmed {
             "reload-bar" => Some(BarIpcCommand::ReloadBar),
             "reload-theme" => Some(BarIpcCommand::ReloadTheme),
+            "reload-appearance" => Some(BarIpcCommand::ReloadAppearance),
             "reload-locale" => Some(BarIpcCommand::ReloadLocale),
             _ => None,
         }
@@ -273,6 +275,10 @@ mod tests {
         assert_eq!(
             parse_bar_ipc_command("  reload-theme \n"),
             Some(BarIpcCommand::ReloadTheme)
+        );
+        assert_eq!(
+            parse_bar_ipc_command("  reload-appearance \n"),
+            Some(BarIpcCommand::ReloadAppearance)
         );
         assert_eq!(
             parse_bar_ipc_command("\treload-locale\r\n"),

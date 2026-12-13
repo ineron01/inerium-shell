@@ -63,6 +63,3 @@ shadow            = "rgba(0, 0, 0, 0.85)"
 modal_backdrop    = "rgba(17, 17, 27, 0.65)"
 slider_trough     = "rgba(108, 112, 134, 0.22)"
 slider_thumb      = "#cdd6f4"
-
-[display]
-temperature = 6500

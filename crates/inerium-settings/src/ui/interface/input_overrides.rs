@@ -232,6 +232,7 @@ pub fn build_input_overrides_card(
     let sens_scale = Scale::with_range(Orientation::Horizontal, -1.0, 1.0, 0.05);
     sens_scale.set_hexpand(true);
     sens_scale.set_value(default_inputs.sensitivity);
+    crate::ui::guard_scale_scroll(&sens_scale);
     sens_row.append(&sens_scale);
 
     let sens_val_lbl = Label::new(Some(&format!("{:.2}", default_inputs.sensitivity)));
@@ -301,6 +302,7 @@ pub fn build_input_overrides_card(
     let scroll_scale = Scale::with_range(Orientation::Horizontal, 0.2, 3.0, 0.1);
     scroll_scale.set_hexpand(true);
     scroll_scale.set_value(default_inputs.scroll_factor);
+    crate::ui::guard_scale_scroll(&scroll_scale);
     scroll_row.append(&scroll_scale);
 
     let scroll_val_lbl = Label::new(Some(&format!("{:.1}", default_inputs.scroll_factor)));

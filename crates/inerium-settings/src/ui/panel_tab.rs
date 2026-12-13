@@ -566,6 +566,7 @@ fn build_slider_row(title: &str, min: f64, max: f64) -> (Box, Scale, Label) {
     scale.set_hexpand(true);
     scale.set_round_digits(0);
     scale.set_sensitive(false);
+    crate::ui::guard_scale_scroll(&scale);
     row.append(&scale);
 
     let val_lbl = Label::new(Some("0"));

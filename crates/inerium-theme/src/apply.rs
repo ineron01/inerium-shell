@@ -727,84 +727,8 @@ pub fn apply_theme_raw(theme: &ThemeConfig) {
     // 11. Custom User & App Hooks (~/.config/inerium/hooks.d/*)
     run_theme_hooks(theme);
 
-    // 11b. Display temperature harmonization (update day_temperature in night_light.json)
-    let mut nl_sync_needed = false;
-    let mut nl_enabled = false;
-    let mut nl_day_temp = 6500u32;
-    if let Some(ref disp) = theme.display
-        && let Some(temp) = disp.temperature
-    {
-        nl_day_temp = temp.clamp(4000, 6500);
-        let nl_path = inerium_cfg_dir.join("night_light.json");
-        let mut obj = fs::read_to_string(&nl_path)
-            .ok()
-            .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
-            .and_then(|v| v.as_object().cloned())
-            .unwrap_or_else(|| {
-                let mut m = serde_json::Map::new();
-                m.insert("enabled".into(), serde_json::json!(false));
-                m.insert("day_temperature".into(), serde_json::json!(6500));
-                m.insert("temperature".into(), serde_json::json!(4000));
-                m.insert("schedule_enabled".into(), serde_json::json!(false));
-                m.insert("start_hour".into(), serde_json::json!(22));
-                m.insert("start_minute".into(), serde_json::json!(0));
-                m.insert("end_hour".into(), serde_json::json!(7));
-                m.insert("end_minute".into(), serde_json::json!(0));
-                m
-            });
-        nl_enabled = obj.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false);
-        obj.insert("day_temperature".into(), serde_json::json!(nl_day_temp));
-        if let Ok(json_str) = serde_json::to_string_pretty(&serde_json::Value::Object(obj)) {
-            let _ = atomic_write(&nl_path, &(json_str + "\n"));
-            nl_sync_needed = true;
-        }
-    }
-
     // 12. Inerium Shell Daemon Hot-Reload via UNIX domain socket
-    // Sync Night Light cache BEFORE `theme <variant>` so Appearance UI reads the new day_temperature.
     let sock_path = get_runtime_dir().join("inerium-popups.sock");
-    if nl_sync_needed {
-        if let Ok(mut stream) = UnixStream::connect(&sock_path) {
-            let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(500)));
-            let _ = stream.set_write_timeout(Some(std::time::Duration::from_millis(500)));
-            let _ = stream.write_all(b"night-light-sync\n");
-        } else if !nl_enabled && std::env::var_os("WAYLAND_DISPLAY").is_some() {
-            if nl_day_temp < 6500 {
-                let ok = Command::new("hyprctl")
-                    .args(["hyprsunset", "temperature", &nl_day_temp.to_string()])
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .status()
-                    .is_ok_and(|s| s.success());
-                if !ok {
-                    let _ = Command::new("setsid")
-                        .args(["hyprsunset", "-t", &nl_day_temp.to_string()])
-                        .stdin(Stdio::null())
-                        .stdout(Stdio::null())
-                        .stderr(Stdio::null())
-                        .spawn();
-                }
-            } else {
-                let mut cmd = Command::new("pgrep");
-                if let Ok(meta) = fs::metadata("/proc/self") {
-                    cmd.args(["-u", &meta.uid().to_string()]);
-                }
-                let hyprsunset_running = cmd
-                    .args(["-x", "hyprsunset"])
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .status()
-                    .is_ok_and(|s| s.success());
-                if hyprsunset_running {
-                    let _ = Command::new("hyprctl")
-                        .args(["hyprsunset", "identity"])
-                        .stdout(Stdio::null())
-                        .stderr(Stdio::null())
-                        .status();
-                }
-            }
-        }
-    }
     if let Ok(mut stream) = UnixStream::connect(&sock_path) {
         let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(500)));
         let _ = stream.set_write_timeout(Some(std::time::Duration::from_millis(500)));

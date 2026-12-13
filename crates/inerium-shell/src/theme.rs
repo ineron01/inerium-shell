@@ -21,7 +21,16 @@ pub fn get_theme_css(mode: ThemeMode) -> String {
             ThemeMode::Light => LOTUS_VARS.to_string(),
         }
     };
-    format!("{}\n{}", vars, POPUP_CSS_RULES)
+    let appearance_path = inerium_theme::appearance_css_path();
+    let appearance = match std::fs::read_to_string(&appearance_path) {
+        Ok(s) if !s.trim().is_empty() => s,
+        _ => String::new(),
+    };
+    if appearance.is_empty() {
+        format!("{}\n{}", vars, POPUP_CSS_RULES)
+    } else {
+        format!("{}\n{}\n{}", vars, POPUP_CSS_RULES, appearance)
+    }
 }
 
 pub const POPUP_CSS_RULES: &str = r#"

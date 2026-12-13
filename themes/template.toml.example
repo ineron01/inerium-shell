@@ -96,7 +96,3 @@ accent_aqua       = "#7aa89f"        # Audio, secondary indicators
 accent_purple     = "#938aa9"        # Twilight amethyst / purple accent
 # accent_purple_bg  = "rgba(147, 138, 169, 0.16)"  # (optional, auto-derived)
 # accent_purple_border = "rgba(147, 138, 169, 0.35)"# (optional, auto-derived)
-
-[display]
-# Optional display color temperature via hyprsunset (e.g. 5500 for warm paper light, 6500 for standard)
-temperature = 6500

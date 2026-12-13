@@ -570,6 +570,24 @@ fn handle_command(cmd: &str) {
         return;
     }
 
+    if target == "reload-appearance" {
+        let (tx, rx) = async_channel::bounded::<String>(1);
+        std::thread::spawn(move || {
+            let mode = theme::detect_theme();
+            let css = theme::get_theme_css(mode);
+            let _ = tx.send_blocking(css);
+        });
+        glib::spawn_future_local(async move {
+            if let Ok(css) = rx.recv().await {
+                let provider = STATE.with(|s| s.borrow().css_provider.clone());
+                if let Some(provider) = provider {
+                    provider.load_from_data(&css);
+                }
+            }
+        });
+        return;
+    }
+
     if target == "theme" && parts.len() > 1 {
         let mode = if parts.get(1).map(|s| *s == "light").unwrap_or(false) {
             theme::ThemeMode::Light
