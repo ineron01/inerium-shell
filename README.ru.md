@@ -41,7 +41,6 @@ inerium-shell/
 ├── crates/                  # Единый воркспейс утилит на Rust
 │   ├── dolphin-converter/   # Конвертер медиа и документов для Dolphin с AI-удалением фона
 │   ├── inerium-bar/         # Нативная статусная панель на GTK4 Layer-Shell, воркспейсы, календарь и трей
-│   ├── inerium-camera/      # Менеджер виртуальной веб-камеры (Android ADB/Wi-Fi в /dev/video0)
 │   ├── inerium-greeter/     # Экран входа greetd на GTK4 с выбором сессий
 │   ├── inerium-hw/          # Модуль автоопределения железа и телеметрии sysfs
 │   ├── inerium-i18n/        # Каталог двуязычной локализации (RU / EN)
@@ -92,7 +91,6 @@ inerium init
 
 Опциональные сплит-пакеты:
 - `inerium-greeter-bin`: экран входа Wayland для `greetd` (включается через `sudo inerium greeter enable`)
-- `inerium-camera-bin`: виртуальная веб-камера (Android ADB/Wi-Fi → `/dev/video0`)
 - `inerium-converter-bin`: быстрый конвертер медиа и документов для Dolphin KIO
 - `inerium-novpn`: раздельная маршрутизация трафика в обход VPN
 - `inerium-msi-cooling-bin`: демон охлаждения и кривых кулеров для ноутбуков MSI (требует `msi-ec-dkms-git` из AUR)
@@ -119,8 +117,7 @@ inerium init
 ## Документация и руководства
 
 - **[Руководство по горячим клавишам, жестам и Inerium Bar](docs/keybindings.ru.md)** ([English version](docs/keybindings.md)) — Полное иллюстрированное руководство по управлению системой, тайлингу окон, шорткатам, жестам тачпада и интерактивным возможностям панели Inerium Bar.
-- **[Руководство по дополнительным модулям](docs/addons.ru.md)** ([English version](docs/addons.md)) — Подробная документация по Inerium Camera, охлаждению MSI (`msi-ec` DKMS + регулятор кулеров) и noVPN.
-- **[Настройка смартфона для Inerium Camera](docs/camera-setup.ru.md)** ([English version](docs/camera-setup.md)) — Пошаговая инструкция по настройке смартфона через ADB для работы в режиме веб-камеры.
+- **[Руководство по дополнительным модулям](docs/addons.ru.md)** ([English version](docs/addons.md)) — Подробная документация по охлаждению MSI (`msi-ec` DKMS + регулятор кулеров) и noVPN.
 
 ---
 
@@ -128,7 +125,6 @@ inerium init
 
 ### Опциональные пакеты `[inerium]`
 - `inerium-greeter-bin`: **Inerium Greeter** — экран входа Wayland на GTK4 с выбором сессий для `greetd`.
-- `inerium-camera-bin`: **Inerium Camera** — использование Android-смартфона (ADB/Wi-Fi) как 1080p веб-камеры (`/dev/video0`) с интерфейсом GTK4.
 - `inerium-converter-bin`: **Dolphin Converter** — конвертер аудио, видео, документов и PDF из контекстного меню Dolphin с опциональным ИИ-удалением фона.
 - `inerium-novpn`: **noVPN Split-Tunneling** — запуск выбранных приложений через физический сетевой шлюз в обход активного VPN.
 - `inerium-msi-cooling-bin`: **MSI Cooling Regulator** — демон управления кулерами (`msi-fan-regulator`) по акустическим кривым для ноутбуков MSI (требует `msi-ec-dkms-git` из AUR).

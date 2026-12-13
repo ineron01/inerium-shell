@@ -3,7 +3,6 @@ pkgbase=inerium-shell
 pkgname=(
     'inerium-shell'
     'inerium-greeter'
-    'inerium-camera'
     'inerium-converter'
     'inerium-msi-cooling'
 )
@@ -18,8 +17,6 @@ makedepends=(
     'clang'
     'gdk-pixbuf2'
     'glib2'
-    'gst-plugins-base-libs'
-    'gstreamer'
     'gtk4'
     'gtk4-layer-shell'
     'lld'
@@ -107,7 +104,6 @@ package_inerium-shell() {
         'bibata-cursor-theme-bin: default cursor theme (AUR)'
         'colloid-icon-theme-git: alternative icon theme (AUR)'
         'inerium-greeter: Wayland login greeter'
-        'inerium-camera: virtual webcam bridge'
         'inerium-converter: Dolphin media and document converter'
         'inerium-novpn: VPN split-tunneling helper (AUR)'
         'inerium-msi-cooling: MSI laptop EC cooling and fan curve daemon'
@@ -164,12 +160,11 @@ package_inerium-shell() {
     cp -a "${src}/first-login.d" "${pkgdir}/usr/share/inerium-shell/first-login.d"
     rm -f "${pkgdir}/usr/share/inerium-shell/"**/silueta.onnx 2>/dev/null || true
 
-    # Systemd user units (only own inerium-* units excluding inerium-camera-bridge.service)
+    # Systemd user units (only own inerium-* units)
     install -dm755 "${pkgdir}/usr/lib/systemd/user"
     local unit
     for unit in "${src}/config/systemd/user/"inerium-*; do
         [[ -f "$unit" ]] || continue
-        [[ "$(basename "$unit")" == "inerium-camera-bridge.service" ]] && continue
         install -Dm644 "$unit" "${pkgdir}/usr/lib/systemd/user/$(basename "$unit")"
     done
 
@@ -210,50 +205,6 @@ package_inerium-greeter() {
         "${pkgdir}/usr/share/inerium-shell/greeter/inerium-greeter.json.template"
     install -Dm644 "${src}/system/etc/pam.d/greetd" \
         "${pkgdir}/usr/share/inerium-shell/greeter/pam.d-greetd"
-
-    install -Dm644 "${src}/LICENSE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
-}
-
-package_inerium-camera() {
-    pkgdesc='Virtual webcam bridge and GTK4 camera manager for Inerium Shell'
-    license=('GPL-3.0-or-later')
-    depends=(
-        'android-tools'
-        'gcc-libs'
-        'glib2'
-        'glibc'
-        'gst-plugins-bad'
-        'gst-plugins-base'
-        'gst-plugins-base-libs'
-        'gst-plugins-good'
-        'gstreamer'
-        'gtk4'
-        'scrcpy'
-        'v4l-utils'
-        'v4l2loopback-dkms'
-        'v4l2loopback-utils'
-    )
-
-    local src="${srcdir}/${pkgbase}-${pkgver}"
-
-    install -Dm755 "${src}/target/release/inerium-camera" "${pkgdir}/usr/bin/inerium-camera"
-    ln -s inerium-camera "${pkgdir}/usr/bin/phone-webcam"
-    ln -s inerium-camera "${pkgdir}/usr/bin/phone-webcam-gui"
-
-    install -Dm644 "${src}/system/camera/udev/rules.d/99-phone-webcam.rules" \
-        "${pkgdir}/usr/lib/udev/rules.d/99-phone-webcam.rules"
-    install -Dm644 "${src}/system/camera/modprobe.d/v4l2loopback.conf" \
-        "${pkgdir}/usr/lib/modprobe.d/v4l2loopback.conf"
-    install -Dm644 "${src}/system/camera/modules-load.d/v4l2loopback.conf" \
-        "${pkgdir}/usr/lib/modules-load.d/v4l2loopback.conf"
-    install -Dm644 "${src}/config/systemd/user/inerium-camera-bridge.service" \
-        "${pkgdir}/usr/lib/systemd/user/inerium-camera-bridge.service"
-
-    install -dm755 "${pkgdir}/usr/share/applications"
-    sed 's|__HOME__/\.local/bin/inerium-camera|inerium-camera|g' \
-        "${src}/local/share/applications/phone-webcam.desktop.template" \
-        > "${pkgdir}/usr/share/applications/phone-webcam.desktop"
-    chmod 0644 "${pkgdir}/usr/share/applications/phone-webcam.desktop"
 
     install -Dm644 "${src}/LICENSE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
 }

@@ -1,26 +1,10 @@
 # Inerium Shell — Optional Modules & Add-ons
 
-Inerium Shell includes optional system modules that can be installed as split packages from the `[inerium]` repository (`inerium-camera-bin`, `inerium-msi-cooling-bin`, `inerium-novpn`, `inerium-converter-bin`) or standard Arch packages (`rclone`, `github-cli`).
+Inerium Shell includes optional system modules that can be installed as split packages from the `[inerium]` repository (`inerium-msi-cooling-bin`, `inerium-novpn`, `inerium-converter-bin`) or standard Arch packages (`rclone`, `github-cli`).
 
 ---
 
-## 1. Inerium Camera (`inerium-camera-bin`)
-
-- **Description:** Native Rust/GTK4 virtual webcam manager and streamer. Turns an Android smartphone into a high-definition (1080p @ 30fps) webcam for Linux via USB ADB or wireless Wi-Fi/Hotspot.
-- **Components (AUR package `inerium-camera` / `inerium-camera-bin`):**
-  - `/usr/bin/inerium-camera` (symlinks: `phone-webcam`, `phone-webcam-gui`)
-  - `/usr/lib/systemd/user/inerium-camera-bridge.service`
-  - `/usr/lib/udev/rules.d/99-phone-webcam.rules`
-  - `/usr/lib/modprobe.d/v4l2loopback.conf`
-- **Key Features:**
-  - Exposes a persistent `/dev/video0` node (`PhoneWebcam`) that remains active across stream stops (streaming studio black), preventing meeting apps (Discord, Telegram, Chrome, OBS) from crashing.
-  - Hot-swapping between phone back camera, front camera, and laptop webcam during active calls.
-  - Automatic 16:9 landscape and 9:16 portrait modes with true pillarboxed 1:1 aspect ratio.
-- **Setup Guide:** See [Android Phone Setup Guide](camera-setup.md).
-
----
-
-## 2. MSI Cooling & Fan Regulator (`inerium-msi-cooling-bin`)
+## 1. MSI Cooling & Fan Regulator (`inerium-msi-cooling-bin`)
 
 - **Description:** Patched `msi-ec` DKMS kernel driver (`msi-ec-dkms-git` package from AUR) and background software fan regulator daemon (`msi-fan-regulator`).
 - **Hardware Compatibility & Notice:**
@@ -38,7 +22,7 @@ Inerium Shell includes optional system modules that can be installed as split pa
 
 ---
 
-## 3. noVPN Split-Tunneling (`inerium-novpn`)
+## 2. noVPN Split-Tunneling (`inerium-novpn`)
 
 - **Description:** Lightweight network-namespace-based split-tunneling utility to route specific applications directly through the physical ISP gateway, bypassing any active global VPN (AmneziaVPN, WireGuard, OpenVPN).
 - **Components (AUR package `inerium-novpn`):**
@@ -57,7 +41,7 @@ Inerium Shell includes optional system modules that can be installed as split pa
 
 ---
 
-## 4. Google Drive Integration (`rclone`)
+## 3. Google Drive Integration (`rclone`)
 
 - **Description:** Direct background synchronization and mounting of Google Drive inside Dolphin file manager via `rclone`.
 - **Components:**
@@ -70,7 +54,7 @@ Inerium Shell includes optional system modules that can be installed as split pa
 
 ---
 
-## 5. Dolphin Converter (`inerium-converter-bin`)
+## 4. Dolphin Converter (`inerium-converter-bin`)
 
 - **Description:** High-performance native Rust context menu converter integrated directly into Dolphin KIO service menus.
 - **Components (AUR package `inerium-converter` / `inerium-converter-bin`):**
@@ -84,7 +68,7 @@ Inerium Shell includes optional system modules that can be installed as split pa
 
 ---
 
-## 6. GitHub CLI (`github-cli`)
+## 5. GitHub CLI (`github-cli`)
 
 - **Description:** Official GitHub CLI tool (`gh`) integrated with the first-login onboarding workflow for seamless authentication, HTTPS git credentials, and commit signing.
 - **Components:**

@@ -78,7 +78,6 @@ readonly -a BINARIES=(
     inerium-settings
     inerium-polkit
     inerium-greeter
-    inerium-camera
     dolphin-convert
     msi-fan-regulator
 )
