@@ -250,8 +250,7 @@ pub fn build_theme_card(status_cb: &StatusCallback, lang: Lang) -> Box {
 
             glib::MainContext::default().spawn_local(async move {
                 let res = gio::spawn_blocking(move || {
-                    let home = inerium_hw::sysfs::home_dir();
-                    let themes_dir = home.join(".config/inerium/themes");
+                    let themes_dir = inerium_theme::get_user_themes_dir();
                     let _ = std::fs::create_dir_all(&themes_dir);
 
                     let mut id = "my-theme".to_string();
@@ -314,31 +313,49 @@ pub fn build_theme_card(status_cb: &StatusCallback, lang: Lang) -> Box {
     {
         let sel_id_c = selected_theme.clone();
         let status_c = status_cb.clone();
-        edit_theme_btn.connect_clicked(move |_| {
+        edit_theme_btn.connect_clicked(move |btn| {
             let id = sel_id_c.borrow().clone();
             if id.is_empty() {
                 return;
             }
-            let home = inerium_hw::sysfs::home_dir();
-            let final_path = home.join(format!(".config/inerium/themes/{id}.toml"));
+            btn.set_sensitive(false);
+            let btn_weak = btn.downgrade();
+            let status_local = status_c.clone();
 
-            if !final_path.exists() {
-                status_c.error(&match lang {
-                    Lang::En => format!("Theme file not found: {}", final_path.display()),
-                    Lang::Ru => format!("Файл темы не найден: {}", final_path.display()),
-                });
-                return;
-            }
-
-            let open_path = final_path.clone();
-            std::thread::spawn(move || {
-                if let Ok(mut ch) = std::process::Command::new("xdg-open").arg(&open_path).spawn() {
-                    let _ = ch.wait();
+            glib::MainContext::default().spawn_local(async move {
+                let res =
+                    gio::spawn_blocking(move || inerium_theme::ensure_user_theme_copy(&id)).await;
+                if let Some(btn) = btn_weak.upgrade() {
+                    btn.set_sensitive(true);
                 }
-            });
-            status_c.ok(&match lang {
-                Lang::En => format!("Opened '{}' in editor", final_path.display()),
-                Lang::Ru => format!("Открыт файл '{}'", final_path.display()),
+                match res {
+                    Ok(Ok(final_path)) => {
+                        let open_path = final_path.clone();
+                        std::thread::spawn(move || {
+                            if let Ok(mut ch) =
+                                std::process::Command::new("xdg-open").arg(&open_path).spawn()
+                            {
+                                let _ = ch.wait();
+                            }
+                        });
+                        status_local.ok(&match lang {
+                            Lang::En => format!("Opened '{}' in editor", final_path.display()),
+                            Lang::Ru => format!("Открыт файл '{}'", final_path.display()),
+                        });
+                    }
+                    Ok(Err(e)) => {
+                        status_local.error(&match lang {
+                            Lang::En => format!("Failed to prepare theme for editing: {e}"),
+                            Lang::Ru => format!("Не удалось подготовить тему для редактирования: {e}"),
+                        });
+                    }
+                    Err(e) => {
+                        status_local.error(&match lang {
+                            Lang::En => format!("Failed to copy theme: {e:?}"),
+                            Lang::Ru => format!("Ошибка копирования темы: {e:?}"),
+                        });
+                    }
+                }
             });
         });
     }
@@ -372,7 +389,7 @@ pub fn build_theme_card(status_cb: &StatusCallback, lang: Lang) -> Box {
         .build();
     open_theme_btn.add_css_class("flat-btn");
     open_theme_btn.connect_clicked(|_| {
-        let path = inerium_hw::sysfs::home_dir().join(".config/inerium/themes");
+        let path = inerium_theme::get_user_themes_dir();
         std::thread::spawn(move || {
             let _ = std::fs::create_dir_all(&path);
             if let Ok(mut ch) = std::process::Command::new("xdg-open").arg(&path).spawn() {

@@ -128,7 +128,6 @@ echo "[tarball] Staging assets, configs, system files, and licenses..."
 cp -a "${REPO_DIR}/config" "${STAGE_DIR}/config"
 cp -a "${REPO_DIR}/themes" "${STAGE_DIR}/themes"
 cp -a "${REPO_DIR}/system" "${STAGE_DIR}/system"
-cp -a "${REPO_DIR}/first-login.d" "${STAGE_DIR}/first-login.d"
 
 if [[ -d "${REPO_DIR}/assets/wallpapers" ]]; then
     cp -a "${REPO_DIR}/assets/wallpapers/." "${STAGE_DIR}/wallpapers/"

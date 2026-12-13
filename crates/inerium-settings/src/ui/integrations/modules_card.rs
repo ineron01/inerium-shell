@@ -31,16 +31,14 @@ pub enum ModuleId {
     IneriumNovpn,
     IneriumMsiCooling,
     Rclone,
-    GithubCli,
 }
 
-const ALL_MODULES: [ModuleId; 6] = [
+const ALL_MODULES: [ModuleId; 5] = [
     ModuleId::IneriumGreeter,
     ModuleId::IneriumConverter,
     ModuleId::IneriumNovpn,
     ModuleId::IneriumMsiCooling,
     ModuleId::Rclone,
-    ModuleId::GithubCli,
 ];
 
 impl ModuleId {
@@ -51,7 +49,6 @@ impl ModuleId {
             Self::IneriumNovpn => "inerium-novpn",
             Self::IneriumMsiCooling => "inerium-msi-cooling",
             Self::Rclone => "rclone",
-            Self::GithubCli => "github-cli",
         }
     }
 
@@ -63,7 +60,6 @@ impl ModuleId {
                 Self::IneriumMsiCooling => "inerium-msi-cooling-bin",
                 Self::IneriumNovpn => "inerium-novpn",
                 Self::Rclone => "rclone",
-                Self::GithubCli => "github-cli",
             }
         } else {
             self.base_pkg()
@@ -77,7 +73,6 @@ impl ModuleId {
             Self::IneriumNovpn => "Inerium noVPN",
             Self::IneriumMsiCooling => "MSI Cooling",
             Self::Rclone => tr(lang, "rclone (Google Drive)", "rclone (Google Диск)"),
-            Self::GithubCli => "GitHub CLI (gh)",
         }
     }
 
@@ -107,11 +102,6 @@ impl ModuleId {
                 lang,
                 "Google Drive & cloud storage sync",
                 "Синхронизация с Google Drive и облаками",
-            ),
-            Self::GithubCli => tr(
-                lang,
-                "GitHub CLI (gh) for repository & auth integration",
-                "GitHub CLI (gh) для авторизации и работы с репозиториями",
             ),
         }
     }
@@ -232,7 +222,6 @@ fn is_module_installed(id: ModuleId, has_pacman: bool) -> bool {
                 || Path::new("/usr/lib/modules-load.d/msi-ec.conf").exists()
         }
         ModuleId::Rclone => command_in_path("rclone"),
-        ModuleId::GithubCli => command_in_path("gh"),
     }
 }
 
@@ -256,9 +245,7 @@ fn probe_module_status(id: ModuleId, has_pacman: bool) -> ModuleStatus {
             let active = systemctl_quiet(&["is-active", "--quiet", "msi-fan-regulator.service"]);
             ModuleStatus::MsiCooling { has_msi_ec, active }
         }
-        ModuleId::IneriumConverter | ModuleId::Rclone | ModuleId::GithubCli => {
-            ModuleStatus::SimpleInstalled
-        }
+        ModuleId::IneriumConverter | ModuleId::Rclone => ModuleStatus::SimpleInstalled,
     }
 }
 
@@ -266,20 +253,28 @@ fn try_deploy_addons(config_home: &Path) -> bool {
     let Some(root) = resolve_asset_root() else {
         return false;
     };
-    let first_login_dir = config_home.join("inerium/first-login.d");
-    let tracked = ["10-github", "20-gdrive", "30-novpn"];
-    let existed_before = [
-        first_login_dir.join("10-github").exists(),
-        first_login_dir.join("20-gdrive").exists(),
-        first_login_dir.join("30-novpn").exists(),
-    ];
+    let filter_txt = config_home.join("rclone/filter.txt");
+    let existed_before = filter_txt.exists();
     if deploy_conditional_addons(&root, config_home, false, command_in_path).is_err() {
         return false;
     }
-    tracked
-        .iter()
-        .zip(existed_before.iter())
-        .any(|(name, &was_there)| !was_there && first_login_dir.join(name).exists())
+    !existed_before && filter_txt.exists()
+}
+
+pub fn is_msi_host_from(sys_vendor: Option<&str>, has_msi_ec: bool) -> bool {
+    if has_msi_ec {
+        return true;
+    }
+    sys_vendor.is_some_and(|v| {
+        let lower = v.trim().to_ascii_lowercase();
+        lower.contains("msi") || lower.contains("micro-star")
+    })
+}
+
+fn is_msi_host() -> bool {
+    let sys_vendor = std::fs::read_to_string("/sys/devices/virtual/dmi/id/sys_vendor").ok();
+    let has_msi_ec = Path::new("/sys/devices/platform/msi-ec").exists();
+    is_msi_host_from(sys_vendor.as_deref(), has_msi_ec)
 }
 
 fn probe_modules(paths: &SetupPaths) -> ModulesSnapshot {
@@ -289,10 +284,13 @@ fn probe_modules(paths: &SetupPaths) -> ModulesSnapshot {
     let headers_pkg = detect_kernel_headers_pkg();
     let aur_helper = detect_upgrade_helper();
     let has_pacman = command_in_path("pacman");
+    let msi_host = is_msi_host();
 
     let modules = ALL_MODULES
         .iter()
-        .map(|&id| ModuleEntryState {
+        .copied()
+        .filter(|&id| id != ModuleId::IneriumMsiCooling || msi_host)
+        .map(|id| ModuleEntryState {
             id,
             status: probe_module_status(id, has_pacman),
         })
@@ -555,8 +553,8 @@ fn build_module_subcard(
         ModuleStatus::Novpn { .. } => {
             let note = Label::new(Some(tr(
                 lang,
-                "Configuration is available in the \"Accounts & Setup Steps\" section below.",
-                "Настройка доступна в секции «Аккаунты и шаги настройки» ниже.",
+                "Manage service and direct browser shortcuts in the noVPN section below.",
+                "Управление службой и ярлыками браузеров — в секции noVPN ниже.",
             )));
             note.add_css_class("card-muted");
             note.set_wrap(true);
@@ -569,11 +567,11 @@ fn build_module_subcard(
             active: true,
         } => {}
         ModuleStatus::SimpleInstalled => {
-            if matches!(entry.id, ModuleId::Rclone | ModuleId::GithubCli) {
+            if entry.id == ModuleId::Rclone {
                 let note = Label::new(Some(tr(
                     lang,
-                    "Configuration is available in the \"Accounts & Setup Steps\" section below.",
-                    "Настройка доступна в секции «Аккаунты и шаги настройки» ниже.",
+                    "Manage Google Drive and WebDAV mounts in the Cloud Storage section below.",
+                    "Управление Google Drive и WebDAV — в секции «Облачные диски» ниже.",
                 )));
                 note.add_css_class("card-muted");
                 note.set_wrap(true);
@@ -770,9 +768,14 @@ Server = https://example.com/$arch
             build_install_command(ModuleId::Rclone, true, "linux-headers", None),
             "sudo pacman -Syu --needed rclone"
         );
-        assert_eq!(
-            build_install_command(ModuleId::GithubCli, false, "linux-headers", None),
-            "sudo pacman -Syu --needed github-cli"
-        );
+    }
+
+    #[test]
+    fn test_is_msi_host_from() {
+        assert!(is_msi_host_from(Some("MSI\n"), false));
+        assert!(is_msi_host_from(Some("Micro-Star International Co., Ltd."), false));
+        assert!(is_msi_host_from(None, true));
+        assert!(!is_msi_host_from(Some("ASUSTeK COMPUTER INC."), false));
+        assert!(!is_msi_host_from(None, false));
     }
 }

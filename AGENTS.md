@@ -8,7 +8,11 @@ Guidelines and architectural principles for working on the Inerium Shell desktop
 - **Hardware Universality:** Public crates and configs must use vendor-agnostic sysfs/kernel ABIs, dynamic node discovery, and graceful fallbacks; vendor-specific quirks (`msi-ec`) belong strictly behind `--features msi-ec`.
 - **UI Stack:** Use pure `gtk4-rs` for UI crates (no `relm4`); never perform blocking I/O on the GTK main thread.
 - **Error Handling:** Enforce strict error handling in production code (`Result`/`Option`; no `unwrap`, `expect`, or `panic`).
-- **Config Migrations:** Must check `!path.is_symlink()` and preserve user overrides (`user.lua` / `user.css`).
+- **Config Migrations & Layering:**
+  - Read-only system base: `/usr/share/inerium-shell/` (`themes`, `rules.lua`).
+  - Generated GUI/theme files: `~/.config/inerium/generated/` (`theme-vars.css`, `appearance.css`, `appearance.lua`, `colors.lua`).
+  - User overrides: `~/.config/hypr/config/user.lua` and `~/.config/inerium/bar.css` (must check `!path.is_symlink()` and never overwrite user files).
+  - `inerium sync` restores missing seed configs and regenerates active theme files without overwriting user overrides.
 - **Shared Non-UI Crates:** `inerium-hw`, `libinerium_tools`, `inerium-theme`, and `inerium-i18n` must not depend on GTK, GLib, or Tokio.
 
 ---
@@ -79,7 +83,7 @@ Guidelines and architectural principles for working on the Inerium Shell desktop
 ### Architecture & Codebase
 - Crate Type: Cargo workspace targeting lightweight native CLI/telemetry utilities and multicall dispatcher.
 - Core Library: `libinerium_tools` (shared telemetry, IPC, formatters, hardware abstractions).
-- Multicall Dispatcher: `inerium-ctl` — Single optimized binary handling commands via `argv[0]` symlink or explicit CLI subcommands (`toggle-rofi`, `osd`).
+- **Multicall Dispatcher:** `inerium-ctl` — Single optimized binary handling commands via `argv[0]` symlink or explicit CLI subcommands (`toggle-rofi`, `osd`, `screenshot-meta`, replacing `python3` in `hypr-screenshot`).
 - Multicall Symlinks (8 tools): `inerium`, `inerium-dnd`, `inerium-hotspot`, `inerium-updates`, `inerium-clipboard`, `inerium-popup`, `inerium-theme`, `inerium-wallpaper` (plus `set-wallpaper`).
 - Hardware Regulator: `msi-fan-regulator` — Hardware-specific thermal curve regulator daemon built conditionally under `--features msi-ec`.
 
@@ -91,3 +95,10 @@ Guidelines and architectural principles for working on the Inerium Shell desktop
    cargo clippy --workspace --all-targets -- -D warnings
    ```
 3. **Packaging:** Distributed via `[inerium]` Arch packages (`inerium-shell-bin` / `inerium-msi-cooling-bin`); do not shadow system binaries in `~/.local/bin/` on packaged dev hosts.
+
+---
+
+## 5. Inerium Settings (`crates/inerium-settings`)
+- **Permanent Sections:** Includes dedicated **noVPN** and **Cloud Storage** (`rclone` + `inerium-rclone@.service` mounts) cards.
+- **Hardware-Conditional UI:** **MSI Cooling** section is hidden on non-MSI hosts.
+- **Removed Legacy Onboarding:** `10-github` and `first-login.d/` have been removed from the repository.

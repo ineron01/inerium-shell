@@ -44,6 +44,13 @@ pub fn get_home() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("/"))
 }
 
+pub fn config_root() -> PathBuf {
+    std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| get_home().join(".config"))
+}
+
 pub fn scan_dir_for_themes(dir: &Path, map: &mut BTreeMap<String, ThemeConfig>) {
     if let Ok(entries) = fs::read_dir(dir) {
         for entry in entries.flatten() {
@@ -60,30 +67,102 @@ pub fn scan_dir_for_themes(dir: &Path, map: &mut BTreeMap<String, ThemeConfig>) 
 }
 
 pub fn get_user_themes_dir() -> PathBuf {
-    get_home().join(".config/inerium/themes")
+    config_root().join("inerium/themes")
+}
+
+pub fn get_system_themes_dirs() -> Vec<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Some(shell_dir) = std::env::var_os("INERIUM_SHELL_DIR").filter(|v| !v.is_empty()) {
+        candidates.push(PathBuf::from(shell_dir).join("themes"));
+    }
+    candidates.push(PathBuf::from("/usr/share/inerium-shell/themes"));
+
+    let mut dirs = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for dir in candidates {
+        if dir.is_dir() {
+            let canon = dir.canonicalize().unwrap_or_else(|_| dir.clone());
+            if seen.insert(canon) {
+                dirs.push(dir);
+            }
+        }
+    }
+    dirs
 }
 
 pub fn get_available_theme_roots() -> Vec<PathBuf> {
-    vec![get_user_themes_dir()]
+    let mut roots = vec![get_user_themes_dir()];
+    roots.extend(get_system_themes_dirs());
+    roots
 }
 
-pub fn load_available_themes() -> BTreeMap<String, ThemeConfig> {
+pub fn load_available_themes_from(
+    system_dirs: &[PathBuf],
+    user_dir: &Path,
+) -> BTreeMap<String, ThemeConfig> {
     let mut map = BTreeMap::new();
-    let user_dir = get_user_themes_dir();
-    if user_dir.exists() {
-        scan_dir_for_themes(&user_dir, &mut map);
-        return map;
+    for dir in system_dirs.iter().rev() {
+        scan_dir_for_themes(dir, &mut map);
     }
+    scan_dir_for_themes(user_dir, &mut map);
 
-    // Embedded fallbacks when ~/.config/inerium/themes does not exist yet
-    if let Ok(c) = parse_theme_toml(EMBEDDED_DRAGON) {
-        map.insert(c.theme.id.clone(), c);
-    }
-    if let Ok(c) = parse_theme_toml(EMBEDDED_INERIUM_LIGHT) {
-        map.insert(c.theme.id.clone(), c);
+    if map.is_empty() {
+        if let Ok(c) = parse_theme_toml(EMBEDDED_DRAGON) {
+            map.insert(c.theme.id.clone(), c);
+        }
+        if let Ok(c) = parse_theme_toml(EMBEDDED_INERIUM_LIGHT) {
+            map.insert(c.theme.id.clone(), c);
+        }
     }
 
     map
+}
+
+pub fn load_available_themes() -> BTreeMap<String, ThemeConfig> {
+    load_available_themes_from(&get_system_themes_dirs(), &get_user_themes_dir())
+}
+
+pub fn ensure_user_theme_copy_in(
+    id: &str,
+    system_dirs: &[PathBuf],
+    user_dir: &Path,
+) -> Result<PathBuf, String> {
+    if !is_valid_theme_id(id) {
+        return Err(format!("Invalid theme id: '{id}'"));
+    }
+
+    let user_path = user_dir.join(format!("{id}.toml"));
+    if user_path.is_symlink() || user_path.exists() {
+        return Ok(user_path);
+    }
+
+    for dir in system_dirs {
+        let candidate = dir.join(format!("{id}.toml"));
+        if candidate.is_file() {
+            let content = fs::read_to_string(&candidate).map_err(|e| {
+                format!("Failed to read system theme {}: {e}", candidate.display())
+            })?;
+            fs::create_dir_all(user_dir).map_err(|e| {
+                format!(
+                    "Failed to create user themes directory {}: {e}",
+                    user_dir.display()
+                )
+            })?;
+            crate::apply::atomic_write(&user_path, &content).map_err(|e| {
+                format!(
+                    "Failed to write user theme copy {}: {e}",
+                    user_path.display()
+                )
+            })?;
+            return Ok(user_path);
+        }
+    }
+
+    Err(format!("System theme '{id}' not found"))
+}
+
+pub fn ensure_user_theme_copy(id: &str) -> Result<PathBuf, String> {
+    ensure_user_theme_copy_in(id, &get_system_themes_dirs(), &get_user_themes_dir())
 }
 
 pub fn is_valid_theme_id(id: &str) -> bool {
@@ -109,8 +188,7 @@ pub fn resolve_theme_alias(input_id: &str) -> &str {
 }
 
 pub fn get_current_theme_id() -> String {
-    let home = get_home();
-    let cur_json = home.join(".config/inerium/current.json");
+    let cur_json = config_root().join("inerium/current.json");
     if let Ok(content) = fs::read_to_string(&cur_json)
         && let Ok(val) = serde_json::from_str::<serde_json::Value>(&content)
         && let Some(id) = val.get("id").and_then(|v| v.as_str())
@@ -333,6 +411,128 @@ mod tests {
             let _ = std::os::unix::fs::symlink(&file_path, &link_path);
             let err = save_theme_toml_to(&link_path, &base).unwrap_err();
             assert!(err.contains("symlink"));
+        }
+
+        let _ = fs::remove_dir_all(&temp_base);
+    }
+
+    #[test]
+    fn test_load_available_themes_from_layering_and_fallback() {
+        let temp_base = std::env::temp_dir().join(format!(
+            "inerium-test-layered-themes-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&temp_base);
+
+        let sys_high = temp_base.join("sys_high");
+        let sys_low = temp_base.join("sys_low");
+        let user_dir = temp_base.join("user");
+        fs::create_dir_all(&sys_high).unwrap();
+        fs::create_dir_all(&sys_low).unwrap();
+        fs::create_dir_all(&user_dir).unwrap();
+
+        // Empty dirs -> embedded fallback
+        let empty_map = load_available_themes_from(&[sys_high.clone(), sys_low.clone()], &user_dir);
+        assert!(empty_map.contains_key("kanagawa-dragon"));
+        assert!(empty_map.contains_key("inerium-light"));
+        assert_eq!(empty_map.len(), 2);
+
+        // Populate sys_low (base), sys_high (higher priority system), and user_dir (highest)
+        let mut base_low = parse_theme_toml(EMBEDDED_DRAGON).unwrap();
+        base_low.theme.id = "shared-theme".to_string();
+        base_low.theme.name = "From Sys Low".to_string();
+        save_theme_toml_to(&sys_low.join("shared-theme.toml"), &base_low).unwrap();
+
+        let mut only_sys = parse_theme_toml(EMBEDDED_INERIUM_LIGHT).unwrap();
+        only_sys.theme.id = "sys-only".to_string();
+        only_sys.theme.name = "System Only".to_string();
+        save_theme_toml_to(&sys_low.join("sys-only.toml"), &only_sys).unwrap();
+
+        let mut base_high = base_low.clone();
+        base_high.theme.name = "From Sys High".to_string();
+        save_theme_toml_to(&sys_high.join("shared-theme.toml"), &base_high).unwrap();
+
+        let mut sys_override = only_sys.clone();
+        sys_override.theme.name = "System Override".to_string();
+        save_theme_toml_to(&sys_high.join("sys-only.toml"), &sys_override).unwrap();
+
+        let mut user_override = base_low.clone();
+        user_override.theme.name = "From User".to_string();
+        save_theme_toml_to(&user_dir.join("shared-theme.toml"), &user_override).unwrap();
+
+        let mut user_unique = parse_theme_toml(EMBEDDED_DRAGON).unwrap();
+        user_unique.theme.id = "user-unique".to_string();
+        user_unique.theme.name = "User Unique".to_string();
+        save_theme_toml_to(&user_dir.join("user-unique.toml"), &user_unique).unwrap();
+
+        let loaded = load_available_themes_from(&[sys_high, sys_low], &user_dir);
+        assert_eq!(loaded.len(), 3);
+        assert_eq!(loaded["shared-theme"].theme.name, "From User");
+        assert_eq!(loaded["sys-only"].theme.name, "System Override");
+        assert_eq!(loaded["user-unique"].theme.name, "User Unique");
+
+        let _ = fs::remove_dir_all(&temp_base);
+    }
+
+    #[test]
+    fn test_ensure_user_theme_copy_in() {
+        let temp_base = std::env::temp_dir().join(format!(
+            "inerium-test-cow-theme-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&temp_base);
+
+        let sys_dir = temp_base.join("sys");
+        let user_dir = temp_base.join("user");
+        fs::create_dir_all(&sys_dir).unwrap();
+
+        // Reject invalid IDs
+        let err =
+            ensure_user_theme_copy_in("../evil", std::slice::from_ref(&sys_dir), &user_dir)
+                .unwrap_err();
+        assert!(err.contains("Invalid theme id"));
+
+        // Missing system theme
+        let missing =
+            ensure_user_theme_copy_in("nonexistent", std::slice::from_ref(&sys_dir), &user_dir)
+                .unwrap_err();
+        assert!(missing.contains("not found"));
+
+        // Copy system theme when absent in user_dir
+        let sys_file = sys_dir.join("kanagawa-dragon.toml");
+        fs::write(&sys_file, EMBEDDED_DRAGON).unwrap();
+        let copied = ensure_user_theme_copy_in(
+            "kanagawa-dragon",
+            std::slice::from_ref(&sys_dir),
+            &user_dir,
+        )
+        .expect("should copy system theme to user_dir");
+        assert_eq!(copied, user_dir.join("kanagawa-dragon.toml"));
+        assert_eq!(fs::read_to_string(&copied).unwrap(), EMBEDDED_DRAGON);
+
+        // Must not overwrite existing user file
+        fs::write(&copied, "# custom user edit\n").unwrap();
+        let kept = ensure_user_theme_copy_in(
+            "kanagawa-dragon",
+            std::slice::from_ref(&sys_dir),
+            &user_dir,
+        )
+        .expect("should keep existing user file");
+        assert_eq!(kept, copied);
+        assert_eq!(fs::read_to_string(&kept).unwrap(), "# custom user edit\n");
+
+        // Must not overwrite existing symlink (even if dangling)
+        #[cfg(unix)]
+        {
+            let link_path = user_dir.join("linked-theme.toml");
+            let sys_linked = sys_dir.join("linked-theme.toml");
+            fs::write(&sys_linked, EMBEDDED_INERIUM_LIGHT).unwrap();
+            std::os::unix::fs::symlink(temp_base.join("dangling-target.toml"), &link_path).unwrap();
+
+            let res = ensure_user_theme_copy_in("linked-theme", &[sys_dir], &user_dir)
+                .expect("should return existing symlink without overwriting");
+            assert_eq!(res, link_path);
+            assert!(link_path.is_symlink());
         }
 
         let _ = fs::remove_dir_all(&temp_base);

@@ -2,7 +2,6 @@
 
 pub mod configs;
 pub mod hw;
-pub mod manifest;
 
 use std::env;
 use std::fs;
@@ -103,9 +102,11 @@ pub fn resolve_asset_root() -> Option<PathBuf> {
 
 fn ensure_zone2_theme(cfg_dir: &Path, dry_run: bool) {
     let cur_json = cfg_dir.join("inerium/current.json");
+    let hypr_colors_ok = inerium_theme::hypr_colors_lua_path().is_file()
+        || cfg_dir.join("hypr/config/colors.lua").is_file();
     let theme_files_ok = cur_json.is_file()
         && cfg_dir.join("mako/colors").is_file()
-        && cfg_dir.join("hypr/config/colors.lua").is_file();
+        && hypr_colors_ok;
 
     if theme_files_ok {
         if dry_run {
@@ -152,7 +153,7 @@ fn enable_systemd_units(root: &Path, cfg_dir: &Path, opts: &InitOptions) {
                 let p = entry.path();
                 let name = entry.file_name();
                 let name_s = name.to_string_lossy();
-                if name_s == "gdrive.service" {
+                if name_s == "gdrive.service" || name_s == "inerium-rclone@.service" {
                     continue;
                 }
                 if sys_units_dir.join(&name).exists() {
@@ -209,9 +210,6 @@ pub fn run_init_with_root(opts: &InitOptions, root: &Path) -> Result<(), String>
 
     ensure_zone2_theme(&cfg_dir, opts.dry_run);
     enable_systemd_units(root, &cfg_dir, opts);
-    if !opts.dry_run {
-        configs::record_initial_manifest(root, &cfg_dir, &data_dir, &home, &state_dir())?;
-    }
     write_state_version(&state_dir(), CURRENT_STATE_VERSION, opts.dry_run)?;
 
     Ok(())
@@ -220,7 +218,6 @@ pub fn run_init_with_root(opts: &InitOptions, root: &Path) -> Result<(), String>
 pub fn run_sync(args: &[String]) {
     let opts = configs::SyncOptions {
         dry_run: args.iter().any(|a| a == "--dry-run"),
-        overwrite_modified: args.iter().any(|a| a == "--force"),
     };
 
     let Some(root) = resolve_asset_root() else {
@@ -237,9 +234,8 @@ pub fn run_sync(args: &[String]) {
     let home = inerium_hw::sysfs::home_dir();
     let cfg_dir = inerium_hw::sysfs::config_dir();
     let data_dir = inerium_hw::sysfs::data_dir();
-    let st_dir = state_dir();
 
-    match configs::sync_builtin_assets(&root, &cfg_dir, &data_dir, &home, &st_dir, &opts) {
+    match configs::sync_builtin_assets(&root, &cfg_dir, &data_dir, &home, &opts) {
         Ok(report) => println!("{}", report.format_text(opts.dry_run)),
         Err(e) => {
             eprintln!("[inerium] sync failed: {e}");
@@ -369,19 +365,15 @@ mod tests {
             assert!(cfg.join("hypr/inerium/rules.lua").is_file());
             assert!(cfg.join("mako/config").is_file());
             assert!(cfg.join("hypr/hyprpaper.conf").is_file());
-            assert!(cfg.join("inerium/themes/.themes_initialized").is_file());
             assert!(data.join("inerium/wallpapers/.wallpapers_initialized").is_file());
             assert!(cfg.join("mako/colors").is_file());
             assert!(!cfg.join("waybar").exists());
 
-            // Modify Zone 3 user file, delete a theme, and tamper with Zone 1
+            // Modify Zone 3 user file and tamper with Zone 1
             fs::write(cfg.join("mako/config"), "# user custom mako\n").unwrap();
-            let dracula = cfg.join("inerium/themes/dracula.toml");
-            assert!(dracula.is_file());
-            fs::remove_file(&dracula).unwrap();
             fs::write(cfg.join("hypr/inerium/rules.lua"), "-- stale\n").unwrap();
 
-            // 3. Second init preserves Zone 3 and deleted theme, but updates Zone 1
+            // 3. Second init preserves Zone 3, but updates Zone 1
             run_init_with_root(
                 &InitOptions {
                     dry_run: false,
@@ -395,7 +387,6 @@ mod tests {
                 fs::read_to_string(cfg.join("mako/config")).unwrap(),
                 "# user custom mako\n"
             );
-            assert!(!dracula.exists(), "deleted theme must stay deleted");
             assert_ne!(
                 fs::read_to_string(cfg.join("hypr/inerium/rules.lua")).unwrap(),
                 "-- stale\n"

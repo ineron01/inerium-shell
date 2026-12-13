@@ -4,28 +4,11 @@ pub use inerium_theme::{
 };
 
 pub fn get_theme_css(mode: ThemeMode) -> String {
-    let home = inerium_theme::get_home();
-    let vars_path = home.join(".config/inerium/theme-vars.css");
-    let vars = if let Ok(s) = std::fs::read_to_string(&vars_path) {
-        if !s.trim().is_empty() {
-            s
-        } else {
-            match mode {
-                ThemeMode::Dark => DRAGON_VARS.to_string(),
-                ThemeMode::Light => LOTUS_VARS.to_string(),
-            }
-        }
-    } else {
-        match mode {
-            ThemeMode::Dark => DRAGON_VARS.to_string(),
-            ThemeMode::Light => LOTUS_VARS.to_string(),
-        }
-    };
-    let appearance_path = inerium_theme::appearance_css_path();
-    let appearance = match std::fs::read_to_string(&appearance_path) {
-        Ok(s) if !s.trim().is_empty() => s,
-        _ => String::new(),
-    };
+    let vars = inerium_theme::read_theme_vars_css().unwrap_or_else(|| match mode {
+        ThemeMode::Dark => DRAGON_VARS.to_string(),
+        ThemeMode::Light => LOTUS_VARS.to_string(),
+    });
+    let appearance = inerium_theme::read_appearance_css().unwrap_or_default();
     if appearance.is_empty() {
         format!("{}\n{}", vars, POPUP_CSS_RULES)
     } else {

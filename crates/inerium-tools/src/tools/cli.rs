@@ -144,9 +144,6 @@ fn cmd_status() {
         || Path::new("/etc/systemd/system/msi-fan-regulator.service").is_file()
         || Path::new("/usr/lib/modules-load.d/msi-ec.conf").is_file()
         || Path::new("/etc/modules-load.d/msi-ec.conf").is_file();
-    let has_gh = crate::desktop::command_in_path("gh")
-        && (cfg_dir.join("inerium/first-login.d/10-github").exists()
-            || cfg_dir.join("gh/hosts.yml").is_file());
 
     let mark = |b: bool| if b { "✓" } else { " " };
 
@@ -187,7 +184,6 @@ fn cmd_status() {
         mark(has_msi),
         tr("MSI Cooling (msi-ec)", "Охлаждение MSI (msi-ec)")
     );
-    println!("  [{}] GitHub CLI (gh)", mark(has_gh));
 }
 
 fn cmd_update(args: &[String]) {
@@ -373,9 +369,9 @@ fn print_help() {
         "{}",
         tr(
             "Usage: inerium <command> [options...]\n\nCommands:\n  init [FLAGS]    Initialize user configs, assets, hardware overlays, and units
-  sync [FLAGS]    Update built-in configs & assets (--force, --dry-run)\n  greeter <CMD>   Configure or inspect inerium-greeter (enable|status)\n  update, up      Update Inerium Shell (pacman/AUR or local repo) + check\n  settings        Open configuration GUI (inerium-settings; aliases: setup, config)\n  theme [ARGS]    Manage desktop themes (delegates to inerium-theme)\n  distro [ID]     View or select distro icon on the Inerium panel\n  check [--fix]   Diagnose ABI, shadowing, config bridges, and user units\n  abi             Check binary ABI compatibility only\n  status          Current system status and active modules\n  help, -h        Show this help message",
+  sync [FLAGS]    Restore missing default configs & regenerate theme (--dry-run)\n  greeter <CMD>   Configure or inspect inerium-greeter (enable|status)\n  update, up      Update Inerium Shell (pacman/AUR or local repo) + check\n  settings        Open configuration GUI (inerium-settings; aliases: setup, config)\n  theme [ARGS]    Manage desktop themes (delegates to inerium-theme)\n  distro [ID]     View or select distro icon on the Inerium panel\n  check [--fix]   Diagnose ABI, shadowing, config bridges, and user units\n  abi             Check binary ABI compatibility only\n  status          Current system status and active modules\n  help, -h        Show this help message",
             "Использование: inerium <команда> [параметры...]\n\nКоманды:\n  init [FLAGS]    Инициализировать конфиги, ассеты, оверлеи железа и юниты
-  sync [FLAGS]    Обновить встроенные конфиги и ассеты (--force, --dry-run)\n  greeter <CMD>   Настройка и статус inerium-greeter (enable|status)\n  update, up      Обновить Inerium Shell (pacman/AUR или локальный репо) + check\n  settings        Открыть графический интерфейс настроек (inerium-settings; алиасы: setup, config)\n  theme [ARGS]    Управление темами оформления (делегируется в inerium-theme)\n  distro [ID]     Выбор иконки дистрибутива на панели Inerium\n  check [--fix]   Диагностика ABI, теней, мостов конфигов и user-юнитов\n  abi             Проверка только ABI-совместимости бинарников\n  status          Текущее состояние системы и активных модулей\n  help, -h        Показать эту справку"
+  sync [FLAGS]    Восстановить отсутствующие стандартные конфиги и тему (--dry-run)\n  greeter <CMD>   Настройка и статус inerium-greeter (enable|status)\n  update, up      Обновить Inerium Shell (pacman/AUR или локальный репо) + check\n  settings        Открыть графический интерфейс настроек (inerium-settings; алиасы: setup, config)\n  theme [ARGS]    Управление темами оформления (делегируется в inerium-theme)\n  distro [ID]     Выбор иконки дистрибутива на панели Inerium\n  check [--fix]   Диагностика ABI, теней, мостов конфигов и user-юнитов\n  abi             Проверка только ABI-совместимости бинарников\n  status          Текущее состояние системы и активных модулей\n  help, -h        Показать эту справку"
         )
     );
 }

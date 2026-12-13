@@ -206,18 +206,17 @@ pub fn deploy_zone3_configs(
         render_template_if_missing(&cfg_src.join(tpl_rel), &cfg_dir.join(dst_rel), home, dry_run)?;
     }
 
-    // first-login.d scripts (excluding addon-managed steps)
+    // first-login.d scripts
     let fl_src = root.join("first-login.d");
     if fl_src.is_dir() && let Ok(entries) = fs::read_dir(&fl_src) {
         for entry in entries.flatten() {
             let p = entry.path();
-            let name = entry.file_name();
-            let name_s = name.to_string_lossy();
-            if matches!(name_s.as_ref(), "10-github" | "20-gdrive" | "30-novpn") {
-                continue;
-            }
             if p.is_file() {
-                copy_if_missing(&p, &cfg_dir.join("inerium/first-login.d").join(&name), dry_run)?;
+                copy_if_missing(
+                    &p,
+                    &cfg_dir.join("inerium/first-login.d").join(entry.file_name()),
+                    dry_run,
+                )?;
             }
         }
     }
@@ -228,7 +227,7 @@ pub fn deploy_zone3_configs(
     })
 }
 
-/// Deploys optional addon configs and first-login steps only when their tools are installed.
+/// Deploys optional addon configs only when their tools are installed.
 pub fn deploy_conditional_addons<F>(
     root: &Path,
     cfg_dir: &Path,
@@ -238,20 +237,18 @@ pub fn deploy_conditional_addons<F>(
 where
     F: Fn(&str) -> bool,
 {
-    if has_cmd("gh") {
-        let src = root.join("first-login.d/10-github");
-        if src.is_file() {
-            copy_if_missing(&src, &cfg_dir.join("inerium/first-login.d/10-github"), dry_run)?;
-        }
-    }
-
     if has_cmd("rclone") {
         let items = [
-            ("first-login.d/20-gdrive", "inerium/first-login.d/20-gdrive"),
             ("config/rclone/filter.txt", "rclone/filter.txt"),
             ("config/systemd/user/gdrive.service", "systemd/user/gdrive.service"),
+            ("config/systemd/user/inerium-rclone@.service", "systemd/user/inerium-rclone@.service"),
         ];
         for (src_rel, dst_rel) in items {
+            if dst_rel == "systemd/user/inerium-rclone@.service"
+                && Path::new("/usr/lib/systemd/user/inerium-rclone@.service").exists()
+            {
+                continue;
+            }
             let src = root.join(src_rel);
             if src.is_file() {
                 copy_if_missing(&src, &cfg_dir.join(dst_rel), dry_run)?;
@@ -259,59 +256,17 @@ where
         }
     }
 
-    if has_cmd("novpn") {
-        let src = root.join("first-login.d/30-novpn");
-        if src.is_file() {
-            copy_if_missing(&src, &cfg_dir.join("inerium/first-login.d/30-novpn"), dry_run)?;
-        }
-    }
-
     Ok(())
 }
 
-/// Deploys one-shot themes, wallpapers (by sentinel), and KDE color schemes.
+/// Deploys one-shot wallpapers (by sentinel) and KDE color schemes.
 pub fn deploy_assets_with_sentinels(
     root: &Path,
-    cfg_dir: &Path,
+    _cfg_dir: &Path,
     data_dir: &Path,
     dry_run: bool,
 ) -> Result<(), String> {
-    // 1. Themes (~/.config/inerium/themes/ with .themes_initialized)
-    let themes_dst = cfg_dir.join("inerium/themes");
-    let themes_sentinel = themes_dst.join(".themes_initialized");
-    let legacy_sentinel = data_dir.join("inerium/.themes_initialized");
-
-    if !themes_sentinel.exists() && !legacy_sentinel.exists() {
-        let themes_src = root.join("themes");
-        if themes_src.is_dir() {
-            if !dry_run {
-                fs::create_dir_all(&themes_dst)
-                    .map_err(|e| format!("mkdir {}: {e}", themes_dst.display()))?;
-            }
-            if let Ok(entries) = fs::read_dir(&themes_src) {
-                for entry in entries.flatten() {
-                    let p = entry.path();
-                    let name = entry.file_name();
-                    if p.is_file()
-                        && (p.extension().is_some_and(|e| e == "toml")
-                            || name == "template.toml.example")
-                    {
-                        copy_if_missing(&p, &themes_dst.join(name), dry_run)?;
-                    }
-                }
-            }
-            if dry_run {
-                println!("[CREATE] {}", themes_sentinel.display());
-            } else {
-                fs::write(&themes_sentinel, b"")
-                    .map_err(|e| format!("write {}: {e}", themes_sentinel.display()))?;
-            }
-        }
-    } else if dry_run {
-        println!("[SKIP existing] themes initialized ({})", themes_dst.display());
-    }
-
-    // 2. Wallpapers (~/.local/share/inerium/wallpapers/ with .wallpapers_initialized)
+    // 1. Wallpapers (~/.local/share/inerium/wallpapers/ with .wallpapers_initialized)
     let walls_dst = data_dir.join("inerium/wallpapers");
     let walls_sentinel = walls_dst.join(".wallpapers_initialized");
     if !walls_sentinel.exists() {
@@ -342,7 +297,7 @@ pub fn deploy_assets_with_sentinels(
         println!("[SKIP existing] wallpapers initialized ({})", walls_dst.display());
     }
 
-    // 3. KDE color-schemes (never overwrite existing)
+    // 2. KDE color-schemes (never overwrite existing)
     let cs_dst = data_dir.join("color-schemes");
     let cs_src = [
         root.join("local/share/color-schemes"),
@@ -365,17 +320,13 @@ pub fn deploy_assets_with_sentinels(
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SyncOptions {
     pub dry_run: bool,
-    pub overwrite_modified: bool,
 }
 
 #[derive(Debug, Default)]
 pub struct SyncReport {
     pub created: Vec<std::path::PathBuf>,
-    pub updated: Vec<std::path::PathBuf>,
-    pub skipped_modified: Vec<std::path::PathBuf>,
     pub skipped_symlink: Vec<std::path::PathBuf>,
     pub unchanged: usize,
-    pub backup_dir: Option<std::path::PathBuf>,
     pub theme_reapplied: Option<String>,
     pub hypr_reloaded: bool,
 }
@@ -386,16 +337,11 @@ impl SyncReport {
         let mut lines = Vec::new();
         for (tag, list) in [
             ("CREATE", &self.created),
-            ("UPDATE", &self.updated),
-            ("SKIP modified", &self.skipped_modified),
             ("SKIP symlink", &self.skipped_symlink),
         ] {
             for p in list {
                 lines.push(format!("{prefix}[{tag}] {}", p.display()));
             }
-        }
-        if let Some(ref bdir) = self.backup_dir {
-            lines.push(format!("[BACKUP] {}", bdir.display()));
         }
         if let Some(ref theme) = self.theme_reapplied {
             lines.push(format!("[THEME] reapplied '{theme}'"));
@@ -404,11 +350,9 @@ impl SyncReport {
             lines.push("[HYPRLAND] reloaded".to_string());
         }
         lines.push(format!(
-            "Summary: {} created, {} updated, {} unchanged, {} skipped (modified), {} skipped (symlink)",
+            "Summary: {} created, {} unchanged, {} skipped (symlink)",
             self.created.len(),
-            self.updated.len(),
             self.unchanged,
-            self.skipped_modified.len(),
             self.skipped_symlink.len()
         ));
         lines.join("\n")
@@ -421,20 +365,14 @@ enum BuiltinPayload {
 }
 
 struct BuiltinEntry {
-    manifest_key: String,
     dst: std::path::PathBuf,
     payload: BuiltinPayload,
-    is_active_theme_candidate: bool,
-    is_hypr_file: bool,
 }
 
 fn push_filtered_dir<P>(
     out: &mut Vec<BuiltinEntry>,
     src_dir: &Path,
     dst_dir: &Path,
-    key_prefix: &str,
-    is_hypr_file: bool,
-    is_theme: bool,
     filter: P,
 ) where
     P: Fn(&Path) -> bool,
@@ -445,14 +383,9 @@ fn push_filtered_dir<P>(
     for entry in rd.flatten() {
         let p = entry.path();
         if p.is_file() && filter(&p) {
-            let name = entry.file_name();
-            let name_s = name.to_string_lossy();
             out.push(BuiltinEntry {
-                manifest_key: format!("{key_prefix}/{name_s}"),
-                dst: dst_dir.join(&name),
+                dst: dst_dir.join(entry.file_name()),
                 payload: BuiltinPayload::CopyFrom(p),
-                is_active_theme_candidate: is_theme && name_s.ends_with(".toml"),
-                is_hypr_file,
             });
         }
     }
@@ -480,17 +413,6 @@ where
     let mut entries = Vec::new();
     let cfg_src = root.join("config");
 
-    // Zone 1: config/hypr/inerium/*.lua
-    push_filtered_dir(
-        &mut entries,
-        &cfg_src.join("hypr/inerium"),
-        &cfg_dir.join("hypr/inerium"),
-        "config/hypr/inerium",
-        true,
-        false,
-        |p| p.extension().is_some_and(|e| e == "lua"),
-    );
-
     // Zone 3 static files (excluding mako/colors which is Zone 2 theme-generated)
     for &rel in STATIC_FILES {
         if rel == "mako/colors" {
@@ -499,11 +421,8 @@ where
         let src = cfg_src.join(rel);
         if src.is_file() {
             entries.push(BuiltinEntry {
-                manifest_key: format!("config/{rel}"),
                 dst: cfg_dir.join(rel),
                 payload: BuiltinPayload::CopyFrom(src),
-                is_active_theme_candidate: false,
-                is_hypr_file: rel.starts_with("hypr/"),
             });
         }
     }
@@ -514,9 +433,6 @@ where
             &mut entries,
             &cfg_src.join(rel_dir),
             &cfg_dir.join(rel_dir),
-            &format!("config/{rel_dir}"),
-            false,
-            false,
             |p| p.extension().is_some_and(|e| e == ext),
         );
     }
@@ -526,9 +442,6 @@ where
         &mut entries,
         &cfg_src.join("hypr/config"),
         &cfg_dir.join("hypr/config"),
-        "config/hypr/config",
-        true,
-        false,
         |p| {
             p.extension().is_some_and(|e| e == "lua")
                 && p.file_name().is_some_and(|n| n != "colors.lua")
@@ -541,63 +454,39 @@ where
         if tpl.is_file() {
             let rendered = render_template_bytes(&tpl, home)?;
             entries.push(BuiltinEntry {
-                manifest_key: format!("config/{dst_rel}"),
                 dst: cfg_dir.join(dst_rel),
                 payload: BuiltinPayload::RenderedBytes(rendered),
-                is_active_theme_candidate: false,
-                is_hypr_file: dst_rel.starts_with("hypr/"),
             });
         }
     }
 
-    // first-login.d scripts (excluding conditional addons handled below)
+    // first-login.d scripts
     push_filtered_dir(
         &mut entries,
         &root.join("first-login.d"),
         &cfg_dir.join("inerium/first-login.d"),
-        "config/inerium/first-login.d",
-        false,
-        false,
-        |p| {
-            p.file_name().is_none_or(|n| {
-                !matches!(n.to_string_lossy().as_ref(), "10-github" | "20-gdrive" | "30-novpn")
-            })
-        },
+        |_| true,
     );
 
     // Conditional addons
     for (cmd, src_rel, dst_rel) in [
-        ("gh", "first-login.d/10-github", "inerium/first-login.d/10-github"),
-        ("rclone", "first-login.d/20-gdrive", "inerium/first-login.d/20-gdrive"),
         ("rclone", "config/rclone/filter.txt", "rclone/filter.txt"),
         ("rclone", "config/systemd/user/gdrive.service", "systemd/user/gdrive.service"),
-        ("novpn", "first-login.d/30-novpn", "inerium/first-login.d/30-novpn"),
+        ("rclone", "config/systemd/user/inerium-rclone@.service", "systemd/user/inerium-rclone@.service"),
     ] {
+        if dst_rel == "systemd/user/inerium-rclone@.service"
+            && Path::new("/usr/lib/systemd/user/inerium-rclone@.service").exists()
+        {
+            continue;
+        }
         let src = root.join(src_rel);
         if has_cmd(cmd) && src.is_file() {
             entries.push(BuiltinEntry {
-                manifest_key: format!("config/{dst_rel}"),
                 dst: cfg_dir.join(dst_rel),
                 payload: BuiltinPayload::CopyFrom(src),
-                is_active_theme_candidate: false,
-                is_hypr_file: false,
             });
         }
     }
-
-    // Themes
-    push_filtered_dir(
-        &mut entries,
-        &root.join("themes"),
-        &cfg_dir.join("inerium/themes"),
-        "themes",
-        false,
-        true,
-        |p| {
-            p.extension().is_some_and(|e| e == "toml")
-                || p.file_name().is_some_and(|n| n == "template.toml.example")
-        },
-    );
 
     // Wallpapers
     if let Some(src_dir) = [root.join("assets/wallpapers"), root.join("wallpapers")]
@@ -608,9 +497,6 @@ where
             &mut entries,
             &src_dir,
             &data_dir.join("inerium/wallpapers"),
-            "wallpapers",
-            false,
-            false,
             |_| true,
         );
     }
@@ -624,9 +510,6 @@ where
             &mut entries,
             &src_dir,
             &data_dir.join("color-schemes"),
-            "color-schemes",
-            false,
-            false,
             |p| p.extension().is_some_and(|e| e == "colors"),
         );
     }
@@ -634,57 +517,17 @@ where
     Ok(entries)
 }
 
-/// Records hashes of existing deployed built-in files into `asset_manifest.json` without overwriting.
-pub fn record_initial_manifest(
-    root: &Path,
-    cfg_dir: &Path,
-    data_dir: &Path,
-    home: &Path,
-    state_dir: &Path,
-) -> Result<(), String> {
-    let entries = collect_builtin_entries(root, cfg_dir, data_dir, home, crate::desktop::command_in_path)?;
-    let mut manifest = super::manifest::load_manifest(state_dir);
-    let mut changed = false;
-    for entry in entries {
-        if manifest.files.contains_key(&entry.manifest_key) || !entry.dst.is_file() || entry.dst.is_symlink() {
-            continue;
-        }
-        if let Ok(bytes) = fs::read(&entry.dst) {
-            manifest
-                .files
-                .insert(entry.manifest_key, super::manifest::sha256_hex(&bytes));
-            changed = true;
-        }
-    }
-    if changed {
-        super::manifest::save_manifest(state_dir, &manifest)?;
-    }
-    Ok(())
-}
-
-/// Synchronizes built-in configs and assets using the SHA-256 manifest.
+/// Restores missing seed configs/assets without overwriting existing user files,
+/// then reapplies the active theme and reloads Hyprland when available.
 pub fn sync_builtin_assets(
     root: &Path,
     cfg_dir: &Path,
     data_dir: &Path,
     home: &Path,
-    state_dir: &Path,
     opts: &SyncOptions,
 ) -> Result<SyncReport, String> {
     let entries = collect_builtin_entries(root, cfg_dir, data_dir, home, crate::desktop::command_in_path)?;
-    let mut manifest = super::manifest::load_manifest(state_dir);
     let mut report = SyncReport::default();
-    let mut manifest_dirty = false;
-    let mut active_theme_updated = false;
-    let mut hypr_updated = false;
-    let active_theme_id = inerium_theme::get_current_theme_id();
-    let active_theme_filename = format!("{active_theme_id}.toml");
-
-    let ts = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    let lazy_backup_root = state_dir.join("backups").join(ts.to_string());
 
     for entry in entries {
         if entry.dst.is_symlink() {
@@ -692,92 +535,33 @@ pub fn sync_builtin_assets(
             continue;
         }
 
-        let src_bytes = match &entry.payload {
-            BuiltinPayload::CopyFrom(p) => {
-                fs::read(p).map_err(|e| format!("read {}: {e}", p.display()))?
-            }
-            BuiltinPayload::RenderedBytes(b) => b.clone(),
-        };
-        let src_hash = super::manifest::sha256_hex(&src_bytes);
-
         if !entry.dst.exists() {
             if !opts.dry_run {
+                let src_bytes = match &entry.payload {
+                    BuiltinPayload::CopyFrom(p) => {
+                        fs::read(p).map_err(|e| format!("read {}: {e}", p.display()))?
+                    }
+                    BuiltinPayload::RenderedBytes(b) => b.clone(),
+                };
                 if let Some(parent) = entry.dst.parent() {
                     fs::create_dir_all(parent)
                         .map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
                 }
                 fs::write(&entry.dst, &src_bytes)
                     .map_err(|e| format!("write {}: {e}", entry.dst.display()))?;
-                manifest.files.insert(entry.manifest_key, src_hash);
-                manifest_dirty = true;
-            }
-            if entry.is_hypr_file {
-                hypr_updated = true;
             }
             report.created.push(entry.dst);
-            continue;
-        }
-
-        let dst_bytes = fs::read(&entry.dst)
-            .map_err(|e| format!("read {}: {e}", entry.dst.display()))?;
-        let dst_hash = super::manifest::sha256_hex(&dst_bytes);
-
-        if dst_hash == src_hash {
-            if manifest.files.get(&entry.manifest_key) != Some(&src_hash) && !opts.dry_run {
-                manifest.files.insert(entry.manifest_key, src_hash);
-                manifest_dirty = true;
-            }
-            report.unchanged += 1;
-            continue;
-        }
-
-        let is_unmodified = manifest.files.get(&entry.manifest_key) == Some(&dst_hash);
-        if is_unmodified || opts.overwrite_modified {
-            if !opts.dry_run {
-                if !is_unmodified && opts.overwrite_modified {
-                    let backup_dst = lazy_backup_root.join(&entry.manifest_key);
-                    if let Some(bp) = backup_dst.parent() {
-                        fs::create_dir_all(bp)
-                            .map_err(|e| format!("mkdir {}: {e}", bp.display()))?;
-                    }
-                    fs::write(&backup_dst, &dst_bytes)
-                        .map_err(|e| format!("backup {}: {e}", backup_dst.display()))?;
-                    if report.backup_dir.is_none() {
-                        report.backup_dir = Some(lazy_backup_root.clone());
-                    }
-                }
-                if let Some(parent) = entry.dst.parent() {
-                    fs::create_dir_all(parent)
-                        .map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
-                }
-                fs::write(&entry.dst, &src_bytes)
-                    .map_err(|e| format!("write {}: {e}", entry.dst.display()))?;
-                manifest.files.insert(entry.manifest_key, src_hash);
-                manifest_dirty = true;
-            }
-            if entry.is_active_theme_candidate
-                && entry.dst.file_name().is_some_and(|n| n == active_theme_filename.as_str())
-            {
-                active_theme_updated = true;
-            }
-            if entry.is_hypr_file {
-                hypr_updated = true;
-            }
-            report.updated.push(entry.dst);
         } else {
-            report.skipped_modified.push(entry.dst);
+            report.unchanged += 1;
         }
-    }
-
-    if manifest_dirty && !opts.dry_run {
-        super::manifest::save_manifest(state_dir, &manifest)?;
     }
 
     if !opts.dry_run {
-        if active_theme_updated && inerium_theme::set_theme_by_id(&active_theme_id).is_ok() {
+        let active_theme_id = inerium_theme::get_current_theme_id();
+        if inerium_theme::set_theme_by_id(&active_theme_id).is_ok() {
             report.theme_reapplied = Some(active_theme_id);
         }
-        if hypr_updated && std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some() {
+        if std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some() {
             let ok = std::process::Command::new("hyprctl")
                 .arg("reload")
                 .status()
@@ -800,11 +584,9 @@ mod tests {
         let root = base.join("root");
 
         for rel in [
-            "first-login.d/10-github",
-            "first-login.d/20-gdrive",
-            "first-login.d/30-novpn",
             "config/rclone/filter.txt",
             "config/systemd/user/gdrive.service",
+            "config/systemd/user/inerium-rclone@.service",
         ] {
             let p = root.join(rel);
             fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -814,30 +596,18 @@ mod tests {
         // 1. None installed -> nothing deployed
         let cfg_none = base.join("cfg_none");
         deploy_conditional_addons(&root, &cfg_none, false, |_| false).unwrap();
-        assert!(!cfg_none.join("inerium/first-login.d/10-github").exists());
-        assert!(!cfg_none.join("inerium/first-login.d/20-gdrive").exists());
-        assert!(!cfg_none.join("inerium/first-login.d/30-novpn").exists());
         assert!(!cfg_none.join("rclone/filter.txt").exists());
         assert!(!cfg_none.join("systemd/user/gdrive.service").exists());
+        assert!(!cfg_none.join("systemd/user/inerium-rclone@.service").exists());
 
         // 2. Only rclone installed -> only rclone assets deployed
         let cfg_rclone = base.join("cfg_rclone");
         deploy_conditional_addons(&root, &cfg_rclone, false, |c| c == "rclone").unwrap();
-        assert!(cfg_rclone.join("inerium/first-login.d/20-gdrive").is_file());
         assert!(cfg_rclone.join("rclone/filter.txt").is_file());
         assert!(cfg_rclone.join("systemd/user/gdrive.service").is_file());
-        assert!(!cfg_rclone.join("inerium/first-login.d/10-github").exists());
-        assert!(!cfg_rclone.join("inerium/first-login.d/30-novpn").exists());
-
-        // 3. gh + novpn installed -> only 10-github & 30-novpn deployed
-        let cfg_gh_novpn = base.join("cfg_gh_novpn");
-        deploy_conditional_addons(&root, &cfg_gh_novpn, false, |c| matches!(c, "gh" | "novpn"))
-            .unwrap();
-        assert!(cfg_gh_novpn.join("inerium/first-login.d/10-github").is_file());
-        assert!(cfg_gh_novpn.join("inerium/first-login.d/30-novpn").is_file());
-        assert!(!cfg_gh_novpn.join("inerium/first-login.d/20-gdrive").exists());
-        assert!(!cfg_gh_novpn.join("rclone/filter.txt").exists());
-        assert!(!cfg_gh_novpn.join("systemd/user/gdrive.service").exists());
+        if !Path::new("/usr/lib/systemd/user/inerium-rclone@.service").exists() {
+            assert!(cfg_rclone.join("systemd/user/inerium-rclone@.service").is_file());
+        }
 
         let _ = fs::remove_dir_all(&base);
     }
@@ -881,101 +651,85 @@ mod tests {
     }
 
     #[test]
-    fn test_sync_builtin_assets_safe_and_force_with_backup() {
+    fn test_sync_builtin_assets_creates_missing_and_preserves_existing() {
         let base = std::env::temp_dir().join(format!("inerium-sync-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
         let root = base.join("root");
         let cfg = base.join("cfg");
         let data = base.join("data");
         let home = base.join("home");
-        let state = base.join("state");
 
         fs::create_dir_all(root.join("config/mako")).unwrap();
         fs::create_dir_all(root.join("config/kitty")).unwrap();
+        fs::create_dir_all(root.join("config/hypr/inerium")).unwrap();
         fs::create_dir_all(root.join("themes")).unwrap();
         fs::write(root.join("config/mako/config"), b"mako v1\n").unwrap();
         fs::write(root.join("config/kitty/kitty.conf"), b"kitty v1\n").unwrap();
+        fs::write(root.join("config/hypr/inerium/rules.lua"), b"-- system rules\n").unwrap();
         fs::write(root.join("themes/kanagawa.toml"), b"theme v1\n").unwrap();
 
-        // 1. Initial sync creates all built-in files and populates manifest
+        // 0. Dry-run reports missing seed files without writing anything
+        let r_dry = sync_builtin_assets(
+            &root,
+            &cfg,
+            &data,
+            &home,
+            &SyncOptions { dry_run: true },
+        )
+        .unwrap();
+        assert_eq!(r_dry.created.len(), 2);
+        assert!(!cfg.join("mako/config").exists());
+        assert!(!cfg.join("inerium/themes/kanagawa.toml").exists());
+        assert!(!cfg.join("hypr/inerium/rules.lua").exists());
+
+        // 1. Initial sync creates missing seed files (without themes/*.toml or hypr/inerium/*.lua)
         let r1 = sync_builtin_assets(
             &root,
             &cfg,
             &data,
             &home,
-            &state,
-            &SyncOptions {
-                dry_run: false,
-                overwrite_modified: false,
-            },
+            &SyncOptions { dry_run: false },
         )
         .unwrap();
-        assert_eq!(r1.created.len(), 3);
-        assert!(r1.backup_dir.is_none());
+        assert_eq!(r1.created.len(), 2);
+        assert!(!cfg.join("inerium/themes/kanagawa.toml").exists());
+        assert!(!cfg.join("hypr/inerium/rules.lua").exists());
 
-        // 2. Idempotent second sync -> all unchanged
+        // 2. User modifies mako/config and upstream updates both mako/config and kitty.conf
+        fs::write(cfg.join("mako/config"), b"user custom mako\n").unwrap();
+        fs::write(root.join("config/mako/config"), b"mako v2\n").unwrap();
+        fs::write(root.join("config/kitty/kitty.conf"), b"kitty v2\n").unwrap();
+
+        // 3. Second sync never overwrites existing files
         let r2 = sync_builtin_assets(
             &root,
             &cfg,
             &data,
             &home,
-            &state,
-            &SyncOptions {
-                dry_run: false,
-                overwrite_modified: false,
-            },
+            &SyncOptions { dry_run: false },
         )
         .unwrap();
-        assert_eq!(r2.unchanged, 3);
-        assert!(r2.updated.is_empty());
+        assert!(r2.created.is_empty());
+        assert_eq!(r2.unchanged, 2);
+        assert_eq!(fs::read_to_string(cfg.join("mako/config")).unwrap(), "user custom mako\n");
+        assert_eq!(fs::read_to_string(cfg.join("kitty/kitty.conf")).unwrap(), "kitty v1\n");
 
-        // 3. User modifies mako/config; leaves kitty.conf untouched; adds custom file
-        fs::write(cfg.join("mako/config"), b"user custom mako\n").unwrap();
-        fs::write(cfg.join("inerium/themes/my_custom.toml"), b"custom\n").unwrap();
+        // 4. Symlinks are skipped
+        let sym_target = base.join("custom_kitty.conf");
+        fs::write(&sym_target, b"symlinked kitty\n").unwrap();
+        fs::remove_file(cfg.join("kitty/kitty.conf")).unwrap();
+        std::os::unix::fs::symlink(&sym_target, cfg.join("kitty/kitty.conf")).unwrap();
 
-        // Upstream updates both mako/config and kitty.conf
-        fs::write(root.join("config/mako/config"), b"mako v2\n").unwrap();
-        fs::write(root.join("config/kitty/kitty.conf"), b"kitty v2\n").unwrap();
-
-        // 4. Safe sync updates kitty.conf, skips mako/config, preserves custom file
         let r3 = sync_builtin_assets(
             &root,
             &cfg,
             &data,
             &home,
-            &state,
-            &SyncOptions {
-                dry_run: false,
-                overwrite_modified: false,
-            },
+            &SyncOptions { dry_run: false },
         )
         .unwrap();
-        assert_eq!(r3.updated, vec![cfg.join("kitty/kitty.conf")]);
-        assert_eq!(r3.skipped_modified, vec![cfg.join("mako/config")]);
-        assert_eq!(fs::read_to_string(cfg.join("kitty/kitty.conf")).unwrap(), "kitty v2\n");
-        assert_eq!(fs::read_to_string(cfg.join("mako/config")).unwrap(), "user custom mako\n");
-        assert!(cfg.join("inerium/themes/my_custom.toml").is_file());
-
-        // 5. Force sync overwrites mako/config and creates a backup
-        let r4 = sync_builtin_assets(
-            &root,
-            &cfg,
-            &data,
-            &home,
-            &state,
-            &SyncOptions {
-                dry_run: false,
-                overwrite_modified: true,
-            },
-        )
-        .unwrap();
-        assert_eq!(r4.updated, vec![cfg.join("mako/config")]);
-        assert_eq!(fs::read_to_string(cfg.join("mako/config")).unwrap(), "mako v2\n");
-        let bdir = r4.backup_dir.expect("backup dir should be created");
-        assert_eq!(
-            fs::read_to_string(bdir.join("config/mako/config")).unwrap(),
-            "user custom mako\n"
-        );
+        assert_eq!(r3.skipped_symlink, vec![cfg.join("kitty/kitty.conf")]);
+        assert_eq!(r3.unchanged, 1);
 
         let _ = fs::remove_dir_all(&base);
     }

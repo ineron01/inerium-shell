@@ -1,4 +1,4 @@
-pub mod gdrive_card;
+pub mod cloud_card;
 pub mod modules_card;
 pub mod novpn_card;
 pub mod step_card;
@@ -87,13 +87,20 @@ where
     let scroll_content = Box::new(Orientation::Vertical, 12);
     let render_steps: RenderStepsCb = Rc::new(RefCell::new(None));
 
+    let (novpn_section, refresh_novpn) = novpn_card::build_novpn_section(status_cb.clone(), lang);
+    let (cloud_section, refresh_cloud) = cloud_card::build_cloud_section(status_cb.clone(), lang);
+
     let (modules_widget, refresh_modules) = modules_card::build_modules_card(
         paths.clone(),
         status_cb.clone(),
         lang,
         {
             let render_steps = render_steps.clone();
+            let refresh_novpn = refresh_novpn.clone();
+            let refresh_cloud = refresh_cloud.clone();
             move || {
+                refresh_novpn();
+                refresh_cloud();
                 if let Some(ref f) = *render_steps.borrow() {
                     f(true);
                 }
@@ -101,6 +108,8 @@ where
         },
     );
     scroll_content.append(&modules_widget);
+    scroll_content.append(&novpn_section);
+    scroll_content.append(&cloud_section);
 
     let steps_section = Box::new(Orientation::Vertical, 10);
     steps_section.add_css_class("setup-card");
@@ -373,6 +382,7 @@ where
 
     let render_fn: Rc<dyn Fn(bool)> = {
         let list_box = list_box.clone();
+        let steps_section = steps_section.clone();
         let cached_steps = cached_steps.clone();
         let deferred_ids = deferred_ids.clone();
         let active_step = active_step.clone();
@@ -418,73 +428,19 @@ where
                 if step.status == StepStatus::Pending && deferred.contains(&step.id) {
                     step.status = StepStatus::Deferred;
                 }
-                let is_optional = step.id.contains("gdrive") || step.id.contains("rclone") || step.id.contains("novpn");
-                // Cloud storage and noVPN are optional by default; don't count towards blocking pending
-                if step.status == StepStatus::Pending && !is_optional {
+                if step.status == StepStatus::Pending {
                     pending_count += 1;
                 }
             }
             on_pending_changed(pending_count);
 
             if steps.is_empty() {
-                let empty_card = Box::new(Orientation::Vertical, 6);
-                empty_card.add_css_class("setup-subcard");
-                let lbl = Label::new(Some(tr(
-                    lang,
-                    "No extra integration steps",
-                    "Дополнительных шагов интеграции нет",
-                )));
-                lbl.add_css_class("card-title");
-                lbl.set_xalign(0.0);
-                empty_card.append(&lbl);
-
-                let sub = Label::new(Some(tr(
-                    lang,
-                    "No executable scripts found in ~/.config/inerium/first-login.d/.",
-                    "В ~/.config/inerium/first-login.d/ не найдено исполняемых скриптов.",
-                )));
-                sub.add_css_class("card-muted");
-                sub.set_xalign(0.0);
-                empty_card.append(&sub);
-                list_box.append(&empty_card);
+                steps_section.set_visible(false);
                 return;
             }
+            steps_section.set_visible(true);
 
             for step in steps {
-                let is_gdrive = step.id.contains("gdrive") || step.id.contains("rclone");
-                if is_gdrive && step.status != StepStatus::Configured {
-                    let card = gdrive_card::build_gdrive_card(
-                        &step,
-                        &paths,
-                        &status_cb,
-                        lang,
-                        &deferred_ids,
-                        &render_steps_ref,
-                        &active_step,
-                        &active_pid,
-                        &sync_vte_controls,
-                        &terminal,
-                        &vte_box,
-                        &vte_title,
-                    );
-                    list_box.append(&card);
-                    continue;
-                }
-
-                let is_novpn = step.id.contains("novpn");
-                if is_novpn && step.status != StepStatus::Configured {
-                    let card = novpn_card::build_novpn_card(
-                        &step,
-                        &paths,
-                        &status_cb,
-                        lang,
-                        &deferred_ids,
-                        &render_steps_ref,
-                    );
-                    list_box.append(&card);
-                    continue;
-                }
-
                 let card = step_card::build_generic_step_card(
                     &step,
                     &paths,
@@ -512,10 +468,14 @@ where
         let cached_recheck = cached_steps.clone();
         let render_recheck = render_steps.clone();
         let refresh_modules_c = refresh_modules;
+        let refresh_novpn_c = refresh_novpn;
+        let refresh_cloud_c = refresh_cloud;
         let status_cb = status_cb.clone();
         recheck_btn.connect_clicked(move |btn| {
             btn.set_sensitive(false);
             refresh_modules_c();
+            refresh_novpn_c();
+            refresh_cloud_c();
             let btn_c = btn.clone();
             let paths_bg = paths_recheck.clone();
             let cached_c = cached_recheck.clone();

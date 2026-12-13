@@ -7,7 +7,7 @@ use vte4::prelude::*;
 thread_local! {
     static CSS_PROVIDER: RefCell<Option<gtk4::CssProvider>> = const { RefCell::new(None) };
     static LISTENERS: RefCell<Vec<Box<dyn Fn() -> bool>>> = const { RefCell::new(Vec::new()) };
-    static FILE_MONITOR: RefCell<Option<gio::FileMonitor>> = const { RefCell::new(None) };
+    static FILE_MONITORS: RefCell<Vec<gio::FileMonitor>> = const { RefCell::new(Vec::new()) };
     static DEBOUNCE_SOURCE: RefCell<Option<glib::SourceId>> = const { RefCell::new(None) };
 }
 
@@ -47,22 +47,41 @@ pub fn update_terminal_palette(terminal: &vte4::Terminal) {
 }
 
 pub fn get_setup_css() -> String {
-    let vars_path = config_inerium_dir().join("theme-vars.css");
     let is_dark = is_dark_theme();
-    let vars = if let Ok(s) = std::fs::read_to_string(&vars_path) {
-        if !s.trim().is_empty() {
-            s
-        } else if is_dark {
+    let vars = inerium_theme::read_theme_vars_css().unwrap_or_else(|| {
+        if is_dark {
             FALLBACK_DRAGON_VARS.to_string()
         } else {
             FALLBACK_LIGHT_VARS.to_string()
         }
-    } else if is_dark {
-        FALLBACK_DRAGON_VARS.to_string()
-    } else {
-        FALLBACK_LIGHT_VARS.to_string()
-    };
+    });
     format!("{vars}\n{THEME_ALIASES}\n{SETUP_CSS_RULES}")
+}
+
+fn is_relevant_monitor_event(event: gio::FileMonitorEvent) -> bool {
+    matches!(
+        event,
+        gio::FileMonitorEvent::Changed
+            | gio::FileMonitorEvent::Created
+            | gio::FileMonitorEvent::ChangesDoneHint
+            | gio::FileMonitorEvent::MovedIn
+            | gio::FileMonitorEvent::Renamed
+    )
+}
+
+fn schedule_settings_reload() {
+    DEBOUNCE_SOURCE.with(|cell| {
+        if let Some(id) = cell.borrow_mut().take() {
+            id.remove();
+        }
+        let new_id = glib::timeout_add_local_once(std::time::Duration::from_millis(120), || {
+            DEBOUNCE_SOURCE.with(|c| {
+                *c.borrow_mut() = None;
+            });
+            reload_theme();
+        });
+        *cell.borrow_mut() = Some(new_id);
+    });
 }
 
 pub fn init_theme(provider: &gtk4::CssProvider) {
@@ -71,43 +90,63 @@ pub fn init_theme(provider: &gtk4::CssProvider) {
     });
     apply_theme(provider);
 
+    FILE_MONITORS.with(|m| {
+        let old: Vec<gio::FileMonitor> = m.borrow_mut().drain(..).collect();
+        for mon in old {
+            mon.cancel();
+        }
+    });
+
     let cfg_dir = gio::File::for_path(config_inerium_dir());
-    if let Ok(mon) = cfg_dir.monitor_directory(gio::FileMonitorFlags::WATCH_MOVES, gio::Cancellable::NONE) {
+    if let Ok(mon) =
+        cfg_dir.monitor_directory(gio::FileMonitorFlags::WATCH_MOVES, gio::Cancellable::NONE)
+    {
         mon.connect_changed(move |_, file, other_file, event| {
             let is_theme_file = |f: &gio::File| {
                 f.basename()
                     .is_some_and(|n| matches!(n.to_string_lossy().as_ref(), "theme-vars.css" | "current.json"))
             };
-            if matches!(
-                event,
-                gio::FileMonitorEvent::Changed
-                    | gio::FileMonitorEvent::Created
-                    | gio::FileMonitorEvent::ChangesDoneHint
-                    | gio::FileMonitorEvent::MovedIn
-                    | gio::FileMonitorEvent::Renamed
-            ) && (is_theme_file(file) || other_file.is_some_and(is_theme_file))
+            if is_relevant_monitor_event(event)
+                && (is_theme_file(file) || other_file.is_some_and(is_theme_file))
             {
-                    DEBOUNCE_SOURCE.with(|cell| {
-                        if let Some(id) = cell.borrow_mut().take() {
-                            id.remove();
-                        }
-                        let new_id = glib::timeout_add_local_once(
-                            std::time::Duration::from_millis(120),
-                            || {
-                                DEBOUNCE_SOURCE.with(|c| {
-                                    *c.borrow_mut() = None;
-                                });
-                                reload_theme();
-                            },
-                        );
-                        *cell.borrow_mut() = Some(new_id);
-                    });
+                schedule_settings_reload();
             }
         });
-        FILE_MONITOR.with(|m| {
-            *m.borrow_mut() = Some(mon);
+        FILE_MONITORS.with(|m| {
+            m.borrow_mut().push(mon);
         });
     }
+
+    glib::MainContext::default().spawn_local(async {
+        let Ok(gen_dir) = gio::spawn_blocking(|| {
+            let dir = inerium_theme::generated_dir();
+            let _ = std::fs::create_dir_all(&dir);
+            dir
+        })
+        .await
+        else {
+            return;
+        };
+        let gdir = gio::File::for_path(&gen_dir);
+        if let Ok(gen_mon) =
+            gdir.monitor_directory(gio::FileMonitorFlags::WATCH_MOVES, gio::Cancellable::NONE)
+        {
+            gen_mon.connect_changed(move |_, file, other_file, event| {
+                let is_vars = |f: &gio::File| {
+                    f.basename()
+                        .is_some_and(|n| n == std::path::Path::new("theme-vars.css"))
+                };
+                if is_relevant_monitor_event(event)
+                    && (is_vars(file) || other_file.is_some_and(is_vars))
+                {
+                    schedule_settings_reload();
+                }
+            });
+            FILE_MONITORS.with(|m| {
+                m.borrow_mut().push(gen_mon);
+            });
+        }
+    });
 }
 
 pub fn apply_theme(provider: &gtk4::CssProvider) {
