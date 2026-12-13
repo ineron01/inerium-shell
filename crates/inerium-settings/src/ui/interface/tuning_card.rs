@@ -9,6 +9,8 @@
 )]
 
 use std::cell::{Cell, RefCell};
+use std::io::{Read, Write};
+use std::os::unix::net::UnixStream;
 use std::process::{Command, Stdio};
 use std::rc::Rc;
 use std::sync::{OnceLock, mpsc};
@@ -22,9 +24,31 @@ use inerium_theme::AppearanceConfig;
 
 use crate::i18n::{Lang, tr};
 use crate::ui::StatusCallback;
-use crate::ui::color_picker::{IneriumColorPicker, WeakColorPicker, format_hex, parse_hex_rgb};
 
 static HYPRCTL_TX: OnceLock<mpsc::Sender<AppearanceConfig>> = OnceLock::new();
+
+fn notify_appearance_sockets() {
+    let runtime_path = inerium_tools::sys::runtime_dir();
+    let timeout = Duration::from_millis(300);
+
+    for sock_name in ["inerium-bar.sock", "inerium-popups.sock"] {
+        let sock_path = runtime_path.join(sock_name);
+        let Ok(mut stream) = UnixStream::connect(&sock_path) else {
+            continue;
+        };
+        let _ = stream.set_write_timeout(Some(timeout));
+        let _ = stream.set_read_timeout(Some(timeout));
+        if let Err(e) = stream.write_all(b"reload-appearance\n") {
+            eprintln!(
+                "[inerium-settings] failed to notify {}: {e}",
+                sock_path.display()
+            );
+            continue;
+        }
+        let mut buf = [0u8; 16];
+        let _ = stream.read(&mut buf);
+    }
+}
 
 fn send_hyprctl_live(cfg: AppearanceConfig) {
     let tx = HYPRCTL_TX.get_or_init(|| {
@@ -36,13 +60,33 @@ fn send_hyprctl_live(cfg: AppearanceConfig) {
                     while let Ok(newer) = rx.try_recv() {
                         latest = newer;
                     }
-                    let batch = inerium_theme::build_hyprctl_batch_args(&latest);
-                    let _ = Command::new("hyprctl")
-                        .args(["--batch", &batch])
+                    let lua_code = inerium_theme::build_hyprctl_eval_code(&latest);
+                    match Command::new("hyprctl")
+                        .args(["eval", &lua_code])
                         .stdin(Stdio::null())
-                        .stdout(Stdio::null())
-                        .stderr(Stdio::null())
-                        .status();
+                        .output()
+                    {
+                        Ok(out) => {
+                            let stdout = String::from_utf8_lossy(&out.stdout);
+                            let stderr = String::from_utf8_lossy(&out.stderr);
+                            if !out.status.success() || stdout.trim() != "ok" {
+                                eprintln!(
+                                    "[inerium-settings] hyprctl eval failed (code={:?}): stdout={:?}, stderr={:?}",
+                                    out.status.code(),
+                                    stdout.trim(),
+                                    stderr.trim()
+                                );
+                            }
+                        }
+                        Err(e) => {
+                            eprintln!("[inerium-settings] failed to run hyprctl eval: {e}");
+                        }
+                    }
+
+                    if let Err(e) = inerium_theme::write_appearance_css(&latest) {
+                        eprintln!("[inerium-settings] failed to write appearance.css: {e}");
+                    }
+                    notify_appearance_sockets();
                 }
             });
         tx
@@ -57,17 +101,10 @@ fn round_opacity(val: f64, min: f64, max: f64) -> f32 {
     ((val.clamp(min, max) * 100.0).round() / 100.0) as f32
 }
 
-fn variant_label_text(variant: &str, lang: Lang) -> &'static str {
-    if variant.eq_ignore_ascii_case("light") {
-        tr(lang, "Light", "Светлая")
-    } else {
-        tr(lang, "Dark", "Тёмная")
-    }
-}
-
-fn save_appearance_and_lua(cfg: &AppearanceConfig) -> Result<(), String> {
+fn save_appearance_files(cfg: &AppearanceConfig) -> Result<(), String> {
     inerium_theme::save_appearance_config(cfg)?;
-    inerium_theme::write_appearance_lua(cfg)
+    inerium_theme::write_appearance_lua(cfg)?;
+    inerium_theme::write_appearance_css(cfg)
 }
 
 fn schedule_save_config(
@@ -84,7 +121,7 @@ fn schedule_save_config(
     let source_id = glib::timeout_add_local_once(Duration::from_millis(250), move || {
         *slot_clear.borrow_mut() = None;
         glib::MainContext::default().spawn_local(async move {
-            let res = gio::spawn_blocking(move || save_appearance_and_lua(&cfg)).await;
+            let res = gio::spawn_blocking(move || save_appearance_files(&cfg)).await;
             match res {
                 Ok(Ok(())) => {}
                 Ok(Err(e)) => status_cb.error(&format!(
@@ -104,10 +141,6 @@ fn schedule_save_config(
 
 #[derive(Clone)]
 struct TuningRefs {
-    variant_lbl: glib::WeakRef<Label>,
-    color_btn: WeakColorPicker,
-    reset_accent_btn: glib::WeakRef<Button>,
-    accent_badge: glib::WeakRef<Label>,
     gaps_in_scale: glib::WeakRef<Scale>,
     gaps_in_val: glib::WeakRef<Label>,
     gaps_out_scale: glib::WeakRef<Scale>,
@@ -125,41 +158,6 @@ struct TuningRefs {
     active_op_val: glib::WeakRef<Label>,
     inactive_op_scale: glib::WeakRef<Scale>,
     inactive_op_val: glib::WeakRef<Label>,
-}
-
-fn update_accent_ui(
-    refs: &TuningRefs,
-    cfg: &AppearanceConfig,
-    variant: &str,
-    theme_primary: &str,
-    syncing: &Cell<bool>,
-    lang: Lang,
-) {
-    syncing.set(true);
-    if let Some(lbl) = refs.variant_lbl.upgrade() {
-        lbl.set_text(variant_label_text(variant, lang));
-    }
-
-    let override_hex = cfg.accent_for_variant(variant);
-    let display_hex = override_hex.unwrap_or(theme_primary);
-    if let Some(btn) = refs.color_btn.upgrade()
-        && let Some(rgb) = parse_hex_rgb(display_hex)
-    {
-        btn.set_rgb(rgb);
-    }
-
-    if let Some(badge) = refs.accent_badge.upgrade() {
-        if let Some(hex) = override_hex {
-            badge.set_text(hex);
-        } else {
-            badge.set_text(tr(lang, "Theme default", "По умолчанию темы"));
-        }
-    }
-
-    if let Some(reset_btn) = refs.reset_accent_btn.upgrade() {
-        reset_btn.set_sensitive(override_hex.is_some());
-    }
-    syncing.set(false);
 }
 
 fn apply_geometry_to_ui(cfg: &AppearanceConfig, refs: &TuningRefs, syncing: &Cell<bool>) {
@@ -245,160 +243,31 @@ fn build_slider_row(title: &str, min: f64, max: f64, step: f64) -> (Box, Scale, 
     (row, scale, val_lbl)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn apply_accent_async(
-    cfg: AppearanceConfig,
-    prev_cfg: AppearanceConfig,
-    state: Rc<RefCell<AppearanceConfig>>,
-    current_variant: Rc<RefCell<String>>,
-    theme_primary_hex: Rc<RefCell<String>>,
-    syncing: Rc<Cell<bool>>,
-    refs: TuningRefs,
-    is_applying: Rc<Cell<bool>>,
-    status_cb: StatusCallback,
-    lang: Lang,
-) {
-    is_applying.set(true);
-    if let Some(btn) = refs.color_btn.upgrade() {
-        btn.set_sensitive(false);
-    }
-    if let Some(btn) = refs.reset_accent_btn.upgrade() {
-        btn.set_sensitive(false);
-    }
-
-    glib::MainContext::default().spawn_local(async move {
-        let cfg_for_bg = cfg.clone();
-        let res = gio::spawn_blocking(move || -> Result<(), String> {
-            save_appearance_and_lua(&cfg_for_bg)?;
-            let id = inerium_theme::get_current_theme_id();
-            inerium_theme::set_theme_by_id(&id).map(|_| ())
-        })
-        .await;
-
-        is_applying.set(false);
-        if let Some(btn) = refs.color_btn.upgrade() {
-            btn.set_sensitive(true);
-        }
-
-        let variant = current_variant.borrow().clone();
-        let primary = theme_primary_hex.borrow().clone();
-
-        match res {
-            Ok(Ok(())) => {
-                crate::theme::reload_theme();
-                if let Some(btn) = refs.reset_accent_btn.upgrade() {
-                    btn.set_sensitive(cfg.accent_for_variant(&variant).is_some());
-                }
-                status_cb.ok(tr(lang, "Accent color applied", "Цвет акцента применён"));
-            }
-            Ok(Err(e)) => {
-                *state.borrow_mut() = prev_cfg.clone();
-                update_accent_ui(&refs, &prev_cfg, &variant, &primary, &syncing, lang);
-                status_cb.error(&format!(
-                    "{}: {e}",
-                    tr(
-                        lang,
-                        "Failed to apply accent",
-                        "Ошибка применения акцента"
-                    )
-                ));
-            }
-            Err(e) => {
-                *state.borrow_mut() = prev_cfg.clone();
-                update_accent_ui(&refs, &prev_cfg, &variant, &primary, &syncing, lang);
-                status_cb.error(&format!("Task error: {e:?}"));
-            }
-        }
-    });
-}
-
-fn load_current_theme_meta() -> (String, String) {
-    let id = inerium_theme::get_current_theme_id();
-    let cfg = inerium_theme::load_theme_by_id(&id)
-        .unwrap_or_else(|_| inerium_theme::get_fallback_theme(inerium_theme::is_dark_theme()));
-    (
-        cfg.theme.variant.clone(),
-        cfg.palette.get_primary().to_string(),
-    )
-}
-
 pub fn build_tuning_card(status_cb: &StatusCallback, lang: Lang) -> Box {
     let card = Box::new(Orientation::Vertical, 10);
     card.add_css_class("setup-card");
 
     let state = Rc::new(RefCell::new(AppearanceConfig::default()));
-    let current_variant = Rc::new(RefCell::new("dark".to_string()));
-    let theme_primary_hex = Rc::new(RefCell::new("#87a987".to_string()));
     let syncing = Rc::new(Cell::new(true));
-    let is_applying_accent = Rc::new(Cell::new(false));
     let save_timer: Rc<RefCell<Option<glib::SourceId>>> = Rc::new(RefCell::new(None));
 
     // Header
+    let header = Box::new(Orientation::Horizontal, 8);
+    header.set_valign(Align::Center);
     let title = Label::new(Some(tr(
         lang,
-        "Accent & Hyprland Geometry",
-        "Акцент и геометрия окон Hyprland",
+        "Window Geometry & Effects",
+        "Геометрия и эффекты окон",
     )));
     title.add_css_class("card-title");
     title.set_xalign(0.0);
-    card.append(&title);
-
-    // Subsection A: Accent Color
-    let accent_sub = Box::new(Orientation::Vertical, 8);
-    accent_sub.add_css_class("setup-subcard");
-
-    let accent_head = Box::new(Orientation::Horizontal, 8);
-    let accent_title = Label::new(Some(tr(lang, "Accent Color", "Цвет акцента")));
-    accent_title.add_css_class("section-label");
-    accent_title.set_xalign(0.0);
-    accent_title.set_hexpand(true);
-    accent_head.append(&accent_title);
-
-    let variant_lbl = Label::new(Some(variant_label_text(&current_variant.borrow(), lang)));
-    variant_lbl.add_css_class("kbd-badge");
-    accent_head.append(&variant_lbl);
-    accent_sub.append(&accent_head);
-
-    let accent_row = Box::new(Orientation::Horizontal, 10);
-    accent_row.set_valign(Align::Center);
-
-    let color_btn = IneriumColorPicker::new((0x87, 0xa9, 0x87));
-    accent_row.append(color_btn.widget());
-
-    let accent_badge = Label::new(Some(tr(lang, "Theme default", "По умолчанию темы")));
-    accent_badge.add_css_class("kbd-pill");
-    accent_badge.set_xalign(0.0);
-    accent_badge.set_hexpand(true);
-    accent_row.append(&accent_badge);
-
-    let reset_accent_btn = Button::with_label(tr(lang, "Reset", "Сбросить"));
-    reset_accent_btn.add_css_class("flat-btn");
-    reset_accent_btn.set_sensitive(false);
-    accent_row.append(&reset_accent_btn);
-
-    accent_sub.append(&accent_row);
-    card.append(&accent_sub);
-
-    // Subsection B: Window Geometry & Blur
-    let geom_sub = Box::new(Orientation::Vertical, 8);
-    geom_sub.add_css_class("setup-subcard");
-
-    let geom_head = Box::new(Orientation::Vertical, 6);
-    let geom_title = Label::new(Some(tr(
-        lang,
-        "Window Geometry & Blur",
-        "Геометрия и эффекты окон",
-    )));
-    geom_title.add_css_class("section-label");
-    geom_title.set_xalign(0.0);
-    geom_title.set_hexpand(true);
-    geom_head.append(&geom_title);
+    title.set_hexpand(true);
+    header.append(&title);
 
     let reset_geom_btn = Button::with_label(tr(lang, "Reset geometry", "Сбросить геометрию"));
     reset_geom_btn.add_css_class("btn-secondary");
-    reset_geom_btn.set_halign(Align::Start);
-    geom_head.append(&reset_geom_btn);
-    geom_sub.append(&geom_head);
+    header.append(&reset_geom_btn);
+    card.append(&header);
 
     let (gaps_in_row, gaps_in_scale, gaps_in_val) =
         build_slider_row(tr(lang, "Inner gaps", "Внутренние отступы"), 0.0, 24.0, 1.0);
@@ -446,23 +315,18 @@ pub fn build_tuning_card(status_cb: &StatusCallback, lang: Lang) -> Box {
     opacity_hint.set_xalign(0.0);
     opacity_hint.set_wrap(true);
 
-    geom_sub.append(&gaps_in_row);
-    geom_sub.append(&gaps_out_row);
-    geom_sub.append(&border_row);
-    geom_sub.append(&rounding_row);
-    geom_sub.append(&blur_row);
-    geom_sub.append(&blur_size_row);
-    geom_sub.append(&blur_passes_row);
-    geom_sub.append(&active_op_row);
-    geom_sub.append(&inactive_op_row);
-    geom_sub.append(&opacity_hint);
-    card.append(&geom_sub);
+    card.append(&gaps_in_row);
+    card.append(&gaps_out_row);
+    card.append(&border_row);
+    card.append(&rounding_row);
+    card.append(&blur_row);
+    card.append(&blur_size_row);
+    card.append(&blur_passes_row);
+    card.append(&active_op_row);
+    card.append(&inactive_op_row);
+    card.append(&opacity_hint);
 
     let refs = TuningRefs {
-        variant_lbl: variant_lbl.downgrade(),
-        color_btn: color_btn.downgrade(),
-        reset_accent_btn: reset_accent_btn.downgrade(),
-        accent_badge: accent_badge.downgrade(),
         gaps_in_scale: gaps_in_scale.downgrade(),
         gaps_in_val: gaps_in_val.downgrade(),
         gaps_out_scale: gaps_out_scale.downgrade(),
@@ -492,7 +356,7 @@ pub fn build_tuning_card(status_cb: &StatusCallback, lang: Lang) -> Box {
             let hold = gio::Application::default().map(|a| a.hold());
             glib::MainContext::default().spawn_local(async move {
                 let _hold = hold;
-                let _ = gio::spawn_blocking(move || save_appearance_and_lua(&cfg)).await;
+                let _ = gio::spawn_blocking(move || save_appearance_files(&cfg)).await;
             });
         }
     });
@@ -501,173 +365,17 @@ pub fn build_tuning_card(status_cb: &StatusCallback, lang: Lang) -> Box {
     {
         let card_weak = card.downgrade();
         let state_c = Rc::clone(&state);
-        let variant_c = Rc::clone(&current_variant);
-        let primary_c = Rc::clone(&theme_primary_hex);
         let syncing_c = Rc::clone(&syncing);
         let refs_c = refs.clone();
         glib::MainContext::default().spawn_local(async move {
-            let Ok((cfg, (variant, primary))) = gio::spawn_blocking(|| {
-                (inerium_theme::load_appearance_config(), load_current_theme_meta())
-            })
-            .await
-            else {
+            let Ok(cfg) = gio::spawn_blocking(inerium_theme::load_appearance_config).await else {
                 return;
             };
             if card_weak.upgrade().is_none() {
                 return;
             }
             *state_c.borrow_mut() = cfg.clone();
-            *variant_c.borrow_mut() = variant.clone();
-            *primary_c.borrow_mut() = primary.clone();
             apply_geometry_to_ui(&cfg, &refs_c, &syncing_c);
-            update_accent_ui(&refs_c, &cfg, &variant, &primary, &syncing_c, lang);
-        });
-    }
-
-    // Theme change listener (deferred via spawn_local to avoid re-entrant RefCell borrow)
-    {
-        let card_weak = card.downgrade();
-        let state_c = Rc::clone(&state);
-        let variant_c = Rc::clone(&current_variant);
-        let primary_c = Rc::clone(&theme_primary_hex);
-        let syncing_c = Rc::clone(&syncing);
-        let refs_c = refs.clone();
-        crate::theme::add_theme_listener(move || {
-            if card_weak.upgrade().is_none() {
-                return false;
-            }
-            let card_inner = card_weak.clone();
-            let state_inner = Rc::clone(&state_c);
-            let variant_inner = Rc::clone(&variant_c);
-            let primary_inner = Rc::clone(&primary_c);
-            let syncing_inner = Rc::clone(&syncing_c);
-            let refs_inner = refs_c.clone();
-            glib::MainContext::default().spawn_local(async move {
-                let Ok((cfg, (variant, primary))) = gio::spawn_blocking(|| {
-                    (inerium_theme::load_appearance_config(), load_current_theme_meta())
-                })
-                .await
-                else {
-                    return;
-                };
-                if card_inner.upgrade().is_none() {
-                    return;
-                }
-                {
-                    let mut st = state_inner.borrow_mut();
-                    st.accent_dark = cfg.accent_dark.clone();
-                    st.accent_light = cfg.accent_light.clone();
-                }
-                *variant_inner.borrow_mut() = variant.clone();
-                *primary_inner.borrow_mut() = primary.clone();
-                let snapshot = state_inner.borrow().clone();
-                update_accent_ui(&refs_inner, &snapshot, &variant, &primary, &syncing_inner, lang);
-            });
-            true
-        });
-    }
-
-    // Accent color picker signals
-    {
-        let syncing_c = Rc::clone(&syncing);
-        let applying_c = Rc::clone(&is_applying_accent);
-        let refs_c = refs.clone();
-        color_btn.connect_changed(move |rgb| {
-            if syncing_c.get() || applying_c.get() {
-                return;
-            }
-            if let Some(badge) = refs_c.accent_badge.upgrade() {
-                badge.set_text(&format_hex(rgb));
-            }
-        });
-    }
-    {
-        let state_c = Rc::clone(&state);
-        let variant_c = Rc::clone(&current_variant);
-        let primary_c = Rc::clone(&theme_primary_hex);
-        let syncing_c = Rc::clone(&syncing);
-        let applying_c = Rc::clone(&is_applying_accent);
-        let timer_c = Rc::clone(&save_timer);
-        let refs_c = refs.clone();
-        let status_c = status_cb.clone();
-        color_btn.connect_committed(move |rgb| {
-            if syncing_c.get() || applying_c.get() {
-                return;
-            }
-            if let Some(id) = timer_c.borrow_mut().take() {
-                id.remove();
-            }
-            let hex = format_hex(rgb);
-            let (prev_cfg, cfg_snapshot) = {
-                let mut st = state_c.borrow_mut();
-                let prev = st.clone();
-                if variant_c.borrow().eq_ignore_ascii_case("light") {
-                    st.accent_light = Some(hex.clone());
-                } else {
-                    st.accent_dark = Some(hex.clone());
-                }
-                (prev, st.clone())
-            };
-            if let Some(badge) = refs_c.accent_badge.upgrade() {
-                badge.set_text(&hex);
-            }
-            apply_accent_async(
-                cfg_snapshot,
-                prev_cfg,
-                Rc::clone(&state_c),
-                Rc::clone(&variant_c),
-                Rc::clone(&primary_c),
-                Rc::clone(&syncing_c),
-                refs_c.clone(),
-                Rc::clone(&applying_c),
-                status_c.clone(),
-                lang,
-            );
-        });
-    }
-
-    // Reset accent button signal
-    {
-        let state_c = Rc::clone(&state);
-        let variant_c = Rc::clone(&current_variant);
-        let primary_c = Rc::clone(&theme_primary_hex);
-        let syncing_c = Rc::clone(&syncing);
-        let applying_c = Rc::clone(&is_applying_accent);
-        let timer_c = Rc::clone(&save_timer);
-        let refs_c = refs.clone();
-        let status_c = status_cb.clone();
-        reset_accent_btn.connect_clicked(move |_| {
-            if applying_c.get() {
-                return;
-            }
-            if let Some(id) = timer_c.borrow_mut().take() {
-                id.remove();
-            }
-            let (prev_cfg, cfg_snapshot) = {
-                let mut st = state_c.borrow_mut();
-                let prev = st.clone();
-                if variant_c.borrow().eq_ignore_ascii_case("light") {
-                    st.accent_light = None;
-                } else {
-                    st.accent_dark = None;
-                }
-                (prev, st.clone())
-            };
-            let variant = variant_c.borrow().clone();
-            let primary = primary_c.borrow().clone();
-            update_accent_ui(&refs_c, &cfg_snapshot, &variant, &primary, &syncing_c, lang);
-            apply_accent_async(
-                cfg_snapshot,
-                prev_cfg,
-                Rc::clone(&state_c),
-                Rc::clone(&variant_c),
-                Rc::clone(&primary_c),
-                Rc::clone(&syncing_c),
-                refs_c.clone(),
-                Rc::clone(&applying_c),
-                status_c.clone(),
-                lang,
-            );
         });
     }
 
@@ -789,8 +497,7 @@ pub fn build_tuning_card(status_cb: &StatusCallback, lang: Lang) -> Box {
             let cfg_snapshot = {
                 let mut st = state_c.borrow_mut();
                 let fresh = AppearanceConfig {
-                    accent_dark: st.accent_dark.clone(),
-                    accent_light: st.accent_light.clone(),
+                    accent_overrides: st.accent_overrides.clone(),
                     ..Default::default()
                 };
                 *st = fresh.clone();
@@ -800,7 +507,7 @@ pub fn build_tuning_card(status_cb: &StatusCallback, lang: Lang) -> Box {
             send_hyprctl_live(cfg_snapshot.clone());
             let status_inner = status_c.clone();
             glib::MainContext::default().spawn_local(async move {
-                let res = gio::spawn_blocking(move || save_appearance_and_lua(&cfg_snapshot)).await;
+                let res = gio::spawn_blocking(move || save_appearance_files(&cfg_snapshot)).await;
                 match res {
                     Ok(Ok(())) => status_inner.ok(tr(
                         lang,
@@ -827,15 +534,6 @@ pub fn build_tuning_card(status_cb: &StatusCallback, lang: Lang) -> Box {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn rgb_hex_roundtrip() {
-        let hex = format_hex((135, 169, 135));
-        assert_eq!(hex, "#87a987");
-        assert_eq!(parse_hex_rgb(&hex), Some((135, 169, 135)));
-        assert_eq!(parse_hex_rgb("#abc"), Some((0xaa, 0xbb, 0xcc)));
-        assert_eq!(parse_hex_rgb("invalid"), None);
-    }
 
     #[test]
     fn opacity_rounds_to_two_decimals_and_clamps() {

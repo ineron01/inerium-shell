@@ -229,14 +229,12 @@ fn load_current_theme_and_presets() -> (ThemeConfig, Vec<(u8, u8, u8)>) {
     (cfg, presets)
 }
 
-fn clear_variant_accent_override(variant: &str) -> Result<(), String> {
+fn clear_theme_accent_override(theme_id: &str) -> Result<(), String> {
     let mut app_cfg = inerium_theme::load_appearance_config();
-    if variant.eq_ignore_ascii_case("light") {
-        app_cfg.accent_light = None;
-    } else {
-        app_cfg.accent_dark = None;
+    if app_cfg.accent_overrides.remove(theme_id).is_some() {
+        inerium_theme::save_appearance_config(&app_cfg)?;
     }
-    inerium_theme::save_appearance_config(&app_cfg)
+    Ok(())
 }
 
 fn set_action_buttons_sensitive(
@@ -558,7 +556,7 @@ pub fn build_theme_studio(
                     }
                     inerium_theme::save_theme_toml_to(&path, &cfg_snapshot)?;
                     if accent_edited {
-                        clear_variant_accent_override(&cfg_snapshot.theme.variant)?;
+                        clear_theme_accent_override(&cfg_snapshot.theme.id)?;
                     }
                     inerium_theme::apply_theme(&cfg_snapshot);
                     Ok(())
@@ -658,7 +656,7 @@ pub fn build_theme_studio(
                     }
                     inerium_theme::save_theme_toml_to(&path, &new_cfg)?;
                     if accent_edited {
-                        clear_variant_accent_override(&new_cfg.theme.variant)?;
+                        clear_theme_accent_override(&new_cfg.theme.id)?;
                     }
                     inerium_theme::apply_theme(&new_cfg);
                     let presets = extract_palette_presets(&new_cfg.palette);
