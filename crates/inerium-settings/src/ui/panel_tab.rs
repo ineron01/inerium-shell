@@ -153,6 +153,7 @@ pub fn format_module_label(id: &str, lang: Lang) -> String {
         "hotspot" => tr(lang, "Hotspot", "Точка доступа").to_string(),
         "bluetooth" => tr(lang, "Bluetooth", "Bluetooth").to_string(),
         "battery" => tr(lang, "Battery", "Батарея").to_string(),
+        "notifications" => tr(lang, "Notifications", "Уведомления").to_string(),
         "dnd" => tr(lang, "Do Not Disturb", "Не беспокоить").to_string(),
         "control" => tr(lang, "Control Center", "Центр управления").to_string(),
         "power" => tr(lang, "Power Menu", "Меню питания").to_string(),
