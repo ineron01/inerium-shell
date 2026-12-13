@@ -47,7 +47,7 @@ jobs:
       options: --user root
     steps:
       - name: Install runtime interpreters
-        run: pacman -Syu --noconfirm --needed git bash lua python shellcheck
+        run: pacman -Syu --noconfirm --needed git bash lua shellcheck
       - name: Configure Git safe directory
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
       - name: Checkout repository
@@ -66,7 +66,7 @@ jobs:
         run: |
           shellcheck -S warning -e SC2034 \
             *.sh scripts/*.sh local/bin/hypr-screenshot \
-            local/bin/inerium-askpass local/bin/inerium-browser \
+            local/bin/inerium-browser \
             system/novpn/bin/* system/novpn/dispatcher.d/*
       - name: Lua syntax check
         run: |

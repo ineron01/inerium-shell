@@ -50,9 +50,10 @@ Guidelines and architectural principles for working on the Inerium Shell desktop
 ## 2. Inerium Shell Daemon (`crates/inerium-shell`)
 
 ### Architecture
-- Pure `gtk4-rs` Layer-Shell daemon (without Relm4) managing popups (Control Center, Audio, Network, BT, Media, Power) and built-in **OSD** (`views/osd.rs` + `views/osd_watchers.rs` for keyboard layout & webcam inotify).
+- Pure `gtk4-rs` Layer-Shell daemon (without Relm4) managing popups (Control Center, Audio, Network, BT, Media, Power), built-in **OSD** (`views/osd.rs` + `views/osd_watchers.rs` for keyboard layout & webcam inotify), and the native **Launcher** (`views/launcher/`, `inerium-ctl launcher <drun|window|clipboard|clipboard-images>` with `novpn ` prefix / `Shift+Enter` split-tunnel launch, built-in QWERTY <-> ЙЦУКЕН search + aliases, and PNG/JPEG/WebP thumbnails via the `image` crate).
+- **Askpass Binary:** `inerium-askpass` (`src/bin/inerium-askpass.rs`) is a standalone one-shot `gtk4-rs` Layer-Shell password prompt (`NON_UNIQUE`, `KeyboardMode::Exclusive`) using `zeroize::Zeroizing` without storing secrets in the background daemon.
 - Control Center configuration: `~/.config/inerium/control_center.toml`.
-- IPC Client: `inerium-popup` (and `inerium-ctl osd`) communicates via Unix domain socket (`/run/user/<uid>/inerium-popups.sock`).
+- IPC Client: `inerium-popup` / `inerium-ctl` (`launcher`, `osd`) communicates via Unix domain socket (`/run/user/<uid>/inerium-popups.sock`).
 - Service: Managed via `inerium-popups.service` (`systemctl --user`).
 
 ### Engineering Guidelines
@@ -70,7 +71,7 @@ Guidelines and architectural principles for working on the Inerium Shell desktop
 ## 3. Inerium Bar (`crates/inerium-bar`)
 
 ### Architecture
-- Native GTK4 Layer-Shell status bar (`org.inerium.bar`) with per-monitor windows, workspaces, interactive clock + calendar popover, built-in status modules, custom buttons, and SNI system tray.
+- Native GTK4 Layer-Shell status bar (`org.inerium.bar`) with per-monitor windows, workspaces, interactive clock + calendar popover, built-in status modules (including Launcher defaulting to `inerium-ctl launcher drun` / `inerium-ctl launcher clipboard`), custom buttons, and SNI system tray.
 - Runs with `GSK_RENDERER=cairo` by default to keep PSS/RSS low.
 - Async D-Bus / SNI runtime (`tokio`, `zbus`, `system-tray`) is isolated inside `inerium-bar`.
 - Configuration & Styling: `~/.config/inerium/bar.toml` and `~/.config/inerium/bar.css`.
@@ -83,7 +84,7 @@ Guidelines and architectural principles for working on the Inerium Shell desktop
 ### Architecture & Codebase
 - Crate Type: Cargo workspace targeting lightweight native CLI/telemetry utilities and multicall dispatcher.
 - Core Library: `libinerium_tools` (shared telemetry, IPC, formatters, hardware abstractions).
-- **Multicall Dispatcher:** `inerium-ctl` — Single optimized binary handling commands via `argv[0]` symlink or explicit CLI subcommands (`toggle-rofi`, `osd`, `screenshot-meta`, replacing `python3` in `hypr-screenshot`).
+- **Multicall Dispatcher:** `inerium-ctl` — Single optimized binary handling commands via `argv[0]` symlink or explicit CLI subcommands (`launcher`, `osd`, `screenshot-meta`, plus `toggle-rofi` compatibility alias; replacing `python3` in `hypr-screenshot`).
 - Multicall Symlinks (8 tools): `inerium`, `inerium-dnd`, `inerium-hotspot`, `inerium-updates`, `inerium-clipboard`, `inerium-popup`, `inerium-theme`, `inerium-wallpaper` (plus `set-wallpaper`).
 - Hardware Regulator: `msi-fan-regulator` — Hardware-specific thermal curve regulator daemon built conditionally under `--features msi-ec`.
 

@@ -485,7 +485,6 @@ pub fn apply_theme_raw(theme: &ThemeConfig) {
     let _ = fs::create_dir_all(inerium_cfg_dir.join("hooks.d"));
     let _ = fs::create_dir_all(crate::appearance::generated_dir());
     let _ = fs::create_dir_all(cfg_root.join("hypr/config"));
-    let _ = fs::create_dir_all(cfg_root.join("rofi"));
     let _ = fs::create_dir_all(cfg_root.join("kitty/themes"));
     let _ = fs::create_dir_all(cfg_root.join("mako"));
     let _ = fs::create_dir_all(home.join(".local/share/color-schemes"));
@@ -672,10 +671,6 @@ pub fn apply_theme_raw(theme: &ThemeConfig) {
             let _ = atomic_write(&conf_path, &(lines.join("\n") + "\n"));
         }
     }
-
-    // 6. Rofi
-    let rofi_colors = cfg_root.join("rofi/colors.rasi");
-    let _ = atomic_write(&rofi_colors, &emit_rofi_rasi(theme));
 
     // 7. Kitty
     let kitty_theme = cfg_root.join("kitty/themes/current-theme.conf");
