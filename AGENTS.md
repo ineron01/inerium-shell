@@ -79,8 +79,8 @@ Guidelines and architectural principles for working on the Inerium Shell desktop
 ### Architecture & Codebase
 - Crate Type: Cargo workspace targeting lightweight native CLI/telemetry utilities and multicall dispatcher.
 - Core Library: `libinerium_tools` (shared telemetry, IPC, formatters, hardware abstractions).
-- Multicall Dispatcher: `inerium-ctl` — Single optimized binary handling commands via `argv[0]` symlink or explicit CLI subcommands (`notify`, `toggle-rofi`, `osd`).
-- Multicall Symlinks (14 tools): `inerium`, `inerium-battery`, `inerium-bluetooth`, `inerium-clock`, `inerium-dnd`, `inerium-hotspot`, `inerium-hwmon`, `inerium-layout`, `inerium-network`, `inerium-updates`, `inerium-clipboard`, `inerium-popup`, `inerium-theme`, `inerium-wallpaper` (plus `set-wallpaper`).
+- Multicall Dispatcher: `inerium-ctl` — Single optimized binary handling commands via `argv[0]` symlink or explicit CLI subcommands (`toggle-rofi`, `osd`).
+- Multicall Symlinks (8 tools): `inerium`, `inerium-dnd`, `inerium-hotspot`, `inerium-updates`, `inerium-clipboard`, `inerium-popup`, `inerium-theme`, `inerium-wallpaper` (plus `set-wallpaper`).
 - Hardware Regulator: `msi-fan-regulator` — Hardware-specific thermal curve regulator daemon built conditionally under `--features msi-ec`.
 
 ### Engineering & Output Protocol

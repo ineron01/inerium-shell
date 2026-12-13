@@ -337,3 +337,57 @@ pub fn read_cpu_temp() -> Option<i32> {
     *CACHED_CPU_TEMP_PATH.lock().unwrap_or_else(|e| e.into_inner()) = Some(found);
     Some((val / 1000) as i32)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cpu_hwmon_prioritizes_cpu_over_nvme_and_reads_package_label() {
+        let base = std::env::temp_dir().join(format!("inerium_hwmon_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+
+        // hwmon0: nvme (should be ignored when coretemp/k10temp exists)
+        let hw0 = base.join("hwmon0");
+        fs::create_dir_all(&hw0).unwrap();
+        fs::write(hw0.join("name"), "nvme\n").unwrap();
+        fs::write(hw0.join("temp1_input"), "39000\n").unwrap();
+
+        // hwmon1: acpitz (lower priority than coretemp)
+        let hw1 = base.join("hwmon1");
+        fs::create_dir_all(&hw1).unwrap();
+        fs::write(hw1.join("name"), "acpitz\n").unwrap();
+        fs::write(hw1.join("temp1_input"), "41000\n").unwrap();
+
+        // hwmon2: coretemp with Package id 0 on temp2
+        let hw2 = base.join("hwmon2");
+        fs::create_dir_all(&hw2).unwrap();
+        fs::write(hw2.join("name"), "coretemp\n").unwrap();
+        fs::write(hw2.join("temp1_label"), "Core 0\n").unwrap();
+        fs::write(hw2.join("temp1_input"), "48000\n").unwrap();
+        fs::write(hw2.join("temp2_label"), "Package id 0\n").unwrap();
+        fs::write(hw2.join("temp2_input"), "56000\n").unwrap();
+
+        assert_eq!(read_cpu_temp_from_base(&base), Some(56));
+
+        // Add k10temp (highest priority)
+        let hw3 = base.join("hwmon3");
+        fs::create_dir_all(&hw3).unwrap();
+        fs::write(hw3.join("name"), "k10temp\n").unwrap();
+        fs::write(hw3.join("temp1_label"), "Tctl\n").unwrap();
+        fs::write(hw3.join("temp1_input"), "62000\n").unwrap();
+
+        assert_eq!(read_cpu_temp_from_base(&base), Some(62));
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn cpu_hwmon_empty_dir_returns_none() {
+        let base = std::env::temp_dir().join(format!("inerium_hwmon_empty_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        assert_eq!(read_cpu_temp_from_base(&base), None);
+        let _ = fs::remove_dir_all(&base);
+    }
+}

@@ -19,8 +19,7 @@ jobs:
           pacman -Syu --noconfirm --needed \
             git rust pkgconf clang binutils \
             gtk4 gtk4-layer-shell vte4 \
-            pango cairo gdk-pixbuf2 glib2 \
-            gstreamer gst-plugins-base-libs
+            pango cairo gdk-pixbuf2 glib2
       - name: Configure Git safe directory
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
       - name: Checkout repository

@@ -1,26 +1,10 @@
 # Inerium Shell — Дополнительные модули и компоненты
 
-В состав Inerium Shell входят опциональные системные модули, которые устанавливаются как отдельные пакеты из репозитория `[inerium]` (`inerium-camera-bin`, `inerium-msi-cooling-bin`, `inerium-novpn`, `inerium-converter-bin`) или системные пакеты Arch (`rclone`, `github-cli`).
+В состав Inerium Shell входят опциональные системные модули, которые устанавливаются как отдельные пакеты из репозитория `[inerium]` (`inerium-msi-cooling-bin`, `inerium-novpn`, `inerium-converter-bin`) или системные пакеты Arch (`rclone`, `github-cli`).
 
 ---
 
-## 1. Inerium Camera (`inerium-camera-bin`)
-
-- **Описание:** Нативный Rust/GTK4 менеджер и стример виртуальной веб-камеры. Превращает Android-смартфон в веб-камеру высокого разрешения (1080p @ 30fps) для Linux по USB (ADB) или Wi-Fi/точке доступа.
-- **Состав (AUR-пакет `inerium-camera` / `inerium-camera-bin`):**
-  - `/usr/bin/inerium-camera` (алиасы `phone-webcam`, `phone-webcam-gui`)
-  - `/usr/lib/systemd/user/inerium-camera-bridge.service`
-  - `/usr/lib/udev/rules.d/99-phone-webcam.rules`
-  - `/usr/lib/modprobe.d/v4l2loopback.conf`
-- **Ключевые возможности:**
-  - Создает постоянный узел `/dev/video0` (`PhoneWebcam`), который не закрывается при остановке потока (транслирует студийный черный цвет), защищая звонки в Discord, Telegram, Chrome и OBS от вылетов.
-  - Горячее переключение между основной камерой, фронталкой и камерой ноутбука прямо во время созвона.
-  - Поддержка форматов 16:9 и портретного 9:16 с автоматическими черными полосами без растягивания кадра.
-- **Инструкция по настройке:** См. [Инструкция по подключению смартфона](camera-setup.ru.md).
-
----
-
-## 2. Модуль охлаждения MSI (`inerium-msi-cooling-bin`)
+## 1. Модуль охлаждения MSI (`inerium-msi-cooling-bin`)
 
 - **Описание:** Пропатченный DKMS-драйвер ядра `msi-ec` (пакет `msi-ec-dkms-git` из AUR) и системный демон регулировки скорости кулеров (`msi-fan-regulator`).
 - **Совместимость и особенности:**
@@ -38,7 +22,7 @@
 
 ---
 
-## 3. noVPN — обход VPN для отдельных программ (`inerium-novpn`)
+## 2. noVPN — обход VPN для отдельных программ (`inerium-novpn`)
 
 - **Описание:** Легковесная утилита split-tunneling на базе изолированных сетевых пространств имен Linux (`ip netns`). Позволяет запускать выбранные приложения напрямую через физический шлюз провайдера, минуя любой глобальный VPN (AmneziaVPN, WireGuard, OpenVPN).
 - **Состав (AUR-пакет `inerium-novpn`):**
@@ -57,7 +41,7 @@
 
 ---
 
-## 4. Интеграция с Google Drive (`rclone`)
+## 3. Интеграция с Google Drive (`rclone`)
 
 - **Описание:** Прямая фоновая синхронизация и монтирование Google Диска в файловый менеджер Dolphin через `rclone`.
 - **Состав:**
@@ -70,7 +54,7 @@
 
 ---
 
-## 5. Универсальный конвертер Dolphin (`inerium-converter-bin`)
+## 4. Универсальный конвертер Dolphin (`inerium-converter-bin`)
 
 - **Описание:** Высокопроизводительный нативный Rust-конвертер, интегрированный прямо в контекстное меню Dolphin KIO.
 - **Состав (AUR-пакет `inerium-converter` / `inerium-converter-bin`):**
@@ -84,7 +68,7 @@
 
 ---
 
-## 6. Консольный клиент GitHub (`github-cli`)
+## 5. Консольный клиент GitHub (`github-cli`)
 
 - **Описание:** Официальная консольная утилита GitHub (`github-cli` / `gh`), интегрированная в сценарий первого входа для быстрой авторизации, настройки git push по HTTPS и подписи коммитов.
 - **Состав:**

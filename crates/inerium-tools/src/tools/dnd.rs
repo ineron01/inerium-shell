@@ -1,19 +1,8 @@
-//! Inerium Dragon — Native Rust DND (Do Not Disturb) Watcher & Controller for Waybar
-//! - Instant state sync via PidRegistry & SelfPipe (SIGUSR1)
+//! Inerium Dragon — Native Rust DND (Do Not Disturb) Controller
 //! - Controls Mako notification daemon modes (dnd & do-not-disturb)
 //! - WirePlumber / PipeWire mute for notification audio & Telegram Desktop
-//! - Waybar streaming JSON format
 
-use std::io::{self, Write};
 use std::process::Command;
-
-use inerium_i18n::tr;
-use inerium_tools::format::escape_json;
-use inerium_tools::ipc::{PidRegistry, SelfPipe};
-
-fn dnd_registry() -> PidRegistry {
-    PidRegistry::new("dnd")
-}
 
 pub fn is_dnd_active() -> bool {
     if let Ok(output) = Command::new("makoctl").arg("mode").output() {
@@ -130,35 +119,6 @@ pub fn notify_dnd() {
     let _ = inerium_tools::bar::send_bar_command("refresh dnd");
 }
 
-fn format_output(dnd: bool) -> String {
-    let (icon, class, tooltip) = if dnd {
-        (
-            "󰂛",
-            "on",
-            tr(
-                "Notifications: Disabled (Do Not Disturb)\nLMB / RMB: Enable notifications",
-                "Уведомления: выключены (Не беспокоить)\nЛКМ / ПКМ: Включить уведомления",
-            ),
-        )
-    } else {
-        (
-            "󰂚",
-            "off",
-            tr(
-                "Notifications: Enabled\nLMB / RMB: Disable notifications (Do Not Disturb)",
-                "Уведомления: включены\nЛКМ / ПКМ: Выключить уведомления (Не беспокоить)",
-            ),
-        )
-    };
-
-    format!(
-        "{{\"text\":\"{}\",\"tooltip\":\"{}\",\"class\":\"{}\"}}",
-        escape_json(icon),
-        escape_json(tooltip),
-        class
-    )
-}
-
 pub fn run(args: &[String]) {
     if args.iter().any(|a| a == "--toggle" || a == "toggle") {
         toggle_dnd();
@@ -172,46 +132,5 @@ pub fn run(args: &[String]) {
         return;
     }
 
-    if args.iter().any(|a| a == "--status" || a == "status") {
-        println!("{}", if is_dnd_active() { "on" } else { "off" });
-        return;
-    }
-
-    // Streaming mode for Waybar
-    let reg = dnd_registry();
-    let _guard = reg.register();
-
-    let self_pipe = match SelfPipe::new() {
-        Ok(sp) => sp,
-        Err(e) => {
-            eprintln!("Failed to initialize self pipe: {e}");
-            return;
-        }
-    };
-
-    let stdout = io::stdout();
-    let mut handle = stdout.lock();
-
-    let current_state = is_dnd_active();
-    let initial = format_output(current_state);
-    if writeln!(handle, "{}", initial).is_err() || handle.flush().is_err() {
-        return;
-    }
-    let mut last_output = initial;
-
-    loop {
-        // Wait for SIGUSR1 notification or fallback poll every 15 seconds
-        if self_pipe.wait_event(15000) {
-            inerium_i18n::Lang::reinit();
-        }
-
-        let new_state = is_dnd_active();
-        let current = format_output(new_state);
-        if current != last_output {
-            if writeln!(handle, "{}", current).is_err() || handle.flush().is_err() {
-                break;
-            }
-            last_output = current;
-        }
-    }
+    println!("{}", if is_dnd_active() { "on" } else { "off" });
 }

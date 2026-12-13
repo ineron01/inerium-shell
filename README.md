@@ -41,11 +41,10 @@ inerium-shell/
 ├── crates/                  # Unified Rust workspace suite
 │   ├── dolphin-converter/   # Fast document/media converter CLI with ONNX background removal
 │   ├── inerium-bar/         # Native GTK4 Layer-Shell status bar, workspaces, calendar & tray
-│   ├── inerium-camera/      # High-performance virtual webcam manager (Android to /dev/video0)
 │   ├── inerium-greeter/     # Lightweight GTK4 login screen and session picker for greetd
 │   ├── inerium-hw/          # Dynamic sysfs hardware discovery & battery/thermal telemetry
 │   ├── inerium-i18n/        # Bilingual localization catalog (Russian / English)
-│   ├── inerium-polkit/      # Native GTK4/Relm4 Polkit authentication agent
+│   ├── inerium-polkit/      # Native GTK4 Polkit authentication agent
 │   ├── inerium-settings/    # Unified GTK4 settings center, theme/background studio & onboarding
 │   ├── inerium-shell/       # Pure gtk4-rs Layer-Shell control center, popups & built-in OSD
 │   ├── inerium-theme/       # Centralized theming engine, palette generator & token compiler
@@ -92,7 +91,6 @@ inerium init
 
 Optional split packages:
 - `inerium-greeter-bin`: Wayland `greetd` login greeter (enable with `sudo inerium greeter enable`)
-- `inerium-camera-bin`: Virtual webcam bridge (Android ADB/Wi-Fi → `/dev/video0`)
 - `inerium-converter-bin`: Fast Dolphin KIO media/document converter
 - `inerium-novpn`: Network-namespace split-tunneling helper
 - `inerium-msi-cooling-bin`: MSI laptop EC cooling and fan curve regulator (pair with `msi-ec-dkms-git` from AUR)
@@ -119,8 +117,7 @@ Optional split packages:
 ## Documentation & Guides
 
 - **[Hotkeys, Gestures & Inerium Bar Tutorial](docs/keybindings.md)** ([Русская версия](docs/keybindings.ru.md)) — Complete guide for system navigation, window tiling, shortcuts, touchpad gestures, and Inerium Bar interactive features.
-- **[Optional Modules & Add-ons Guide](docs/addons.md)** ([Русская версия](docs/addons.ru.md)) — Detailed documentation for Inerium Camera, MSI Cooling (`msi-ec` DKMS + fan regulator), and noVPN split-tunneling.
-- **[Android Phone Webcam Setup](docs/camera-setup.md)** ([Русская версия](docs/camera-setup.ru.md)) — One-time ADB setup instructions for using a smartphone as a Linux webcam.
+- **[Optional Modules & Add-ons Guide](docs/addons.md)** ([Русская версия](docs/addons.ru.md)) — Detailed documentation for MSI Cooling (`msi-ec` DKMS + fan regulator), and noVPN split-tunneling.
 
 ---
 
@@ -128,7 +125,6 @@ Optional split packages:
 
 ### Optional `[inerium]` Packages
 - `inerium-greeter-bin`: **Inerium Greeter** — GTK4 Wayland login screen and session picker for `greetd`.
-- `inerium-camera-bin`: **Inerium Camera** — Turns an Android phone (ADB/Wi-Fi) into a 1080p webcam (`/dev/video0`) with GTK4 GUI.
 - `inerium-converter-bin`: **Dolphin Converter** — Context-menu audio, video, document, and PDF converter with optional AI background removal.
 - `inerium-novpn`: **noVPN Split-Tunneling** — Run specific applications directly through physical network interfaces bypassing active VPNs.
 - `inerium-msi-cooling-bin`: **MSI Cooling Regulator** — Thermal management daemon (`msi-fan-regulator`) applying custom fan curves on MSI laptops (requires `msi-ec-dkms-git` from AUR).

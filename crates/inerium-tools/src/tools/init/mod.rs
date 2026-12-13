@@ -152,7 +152,7 @@ fn enable_systemd_units(root: &Path, cfg_dir: &Path, opts: &InitOptions) {
                 let p = entry.path();
                 let name = entry.file_name();
                 let name_s = name.to_string_lossy();
-                if matches!(name_s.as_ref(), "gdrive.service" | "inerium-camera-bridge.service") {
+                if name_s == "gdrive.service" {
                     continue;
                 }
                 if sys_units_dir.join(&name).exists() {

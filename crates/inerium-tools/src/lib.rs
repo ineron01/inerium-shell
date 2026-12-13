@@ -1,4 +1,4 @@
-//! inerium-tools — Shared system core for Inerium Waybar providers and desktop daemons.
+//! inerium-tools — Shared system core for Inerium desktop daemons and CLI utilities.
 
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 

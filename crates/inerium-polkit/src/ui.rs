@@ -1,31 +1,38 @@
-use gtk::prelude::*;
-use gtk4::{
-    glib::{clone, spawn_future_local},
-    prelude::OrientableExt,
-};
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use gio::prelude::*;
+use gtk4::prelude::*;
 use inerium_i18n::tr;
-use relm4::prelude::*;
+use inerium_theme::{DRAGON_VARS, LOTUS_VARS};
+use tokio::runtime::Handle as TokioHandle;
 use tokio::sync::mpsc;
 
 use crate::events::{AuthenticationAgentEvent, AuthenticationUserEvent};
 
-pub const INERIUM_CSS: &str = r#"
+const APP_ID: &str = "org.inerium.polkit";
+const RELOAD_DEBOUNCE_MS: u64 = 120;
+
+pub const POLKIT_CSS_RULES: &str = r#"
 window.inerium-polkit-window {
     background-color: transparent;
 }
 
 .inerium-card {
-    background-color: rgba(24, 22, 22, 0.97);
-    border: 1px solid rgba(197, 201, 197, 0.12);
+    background-color: @cc_bg;
+    border: 1px solid @cc_line;
     border-radius: 16px;
     padding: 22px 24px;
-    box-shadow: 0 16px 48px rgba(0, 0, 0, 0.85);
+    box-shadow: 0 16px 48px @cc_shadow;
     font-family: "JetBrainsMono Nerd Font", monospace;
-    color: #c5c9c5;
+    color: @cc_fg;
 }
 
 .polkit-icon {
-    color: #87a987;
+    color: @cc_primary;
     font-size: 26px;
     margin-right: 6px;
 }
@@ -33,17 +40,17 @@ window.inerium-polkit-window {
 .polkit-title {
     font-size: 14px;
     font-weight: 700;
-    color: #e6e2cc;
+    color: @cc_fg_bright;
 }
 
 .polkit-subtitle {
     font-size: 11px;
-    color: #737c73;
+    color: @cc_fg_muted;
 }
 
 .polkit-message-box {
-    background-color: #221f1f;
-    border: 1px solid rgba(197, 201, 197, 0.08);
+    background-color: @cc_surface;
+    border: 1px solid @cc_line;
     border-radius: 10px;
     padding: 10px 14px;
     margin-top: 14px;
@@ -52,22 +59,22 @@ window.inerium-polkit-window {
 
 .polkit-message {
     font-size: 12px;
-    color: #c5c9c5;
+    color: @cc_fg;
     line-height: 1.35;
 }
 
 .polkit-error {
     font-size: 11px;
-    color: #c4746e;
+    color: @cc_red;
     font-weight: 600;
     margin-bottom: 8px;
 }
 
 .inerium-input {
-    background-color: #221f1f;
-    border: 1px solid rgba(197, 201, 197, 0.12);
+    background-color: @cc_surface;
+    border: 1px solid @cc_line;
     border-radius: 10px;
-    color: #e6e2cc;
+    color: @cc_fg_bright;
     padding: 8px 12px;
     font-size: 13px;
     font-family: "JetBrainsMono Nerd Font", monospace;
@@ -75,24 +82,24 @@ window.inerium-polkit-window {
 }
 
 .inerium-input:focus-within {
-    border-color: #87a987;
-    box-shadow: 0 0 0 1px #87a987;
+    border-color: @cc_primary;
+    box-shadow: 0 0 0 1px @cc_primary;
 }
 
 .inerium-dropdown {
-    background-color: #221f1f;
-    border: 1px solid rgba(197, 201, 197, 0.10);
+    background-color: @cc_surface;
+    border: 1px solid @cc_line;
     border-radius: 8px;
-    color: #c5c9c5;
+    color: @cc_fg;
     font-size: 12px;
     margin-bottom: 10px;
 }
 
 .btn-cancel {
-    background-color: rgba(197, 201, 197, 0.06);
-    border: 1px solid rgba(197, 201, 197, 0.10);
+    background-color: @cc_surface;
+    border: 1px solid @cc_line;
     border-radius: 10px;
-    color: #c5c9c5;
+    color: @cc_fg;
     font-size: 12px;
     font-weight: 600;
     padding: 8px 20px;
@@ -102,15 +109,15 @@ window.inerium-polkit-window {
 }
 
 .btn-cancel:hover {
-    background-color: rgba(197, 201, 197, 0.12);
-    color: #e6e2cc;
+    background-color: @cc_surface_hover;
+    color: @cc_fg_bright;
 }
 
 .btn-confirm {
-    background-color: #87a987;
-    border: 1px solid #87a987;
+    background-color: @cc_primary;
+    border: 1px solid @cc_primary_border;
     border-radius: 10px;
-    color: #181616;
+    color: @cc_fg_on_accent;
     font-size: 12px;
     font-weight: 700;
     padding: 8px 22px;
@@ -120,333 +127,702 @@ window.inerium-polkit-window {
 }
 
 .btn-confirm:hover {
-    background-color: #98bb98;
-    border-color: #98bb98;
+    opacity: 0.9;
 }
 
 .btn-confirm:disabled {
-    background-color: rgba(135, 169, 135, 0.35);
-    color: rgba(24, 22, 22, 0.6);
-    border-color: transparent;
+    opacity: 0.45;
 }
 "#;
 
-#[derive(Debug, zeroize::ZeroizeOnDrop)]
-pub enum AppMsg {
-    Confirm { user: String, password: String },
-    Cancel,
-    AuthEvent(AuthenticationAgentEvent),
+#[derive(Clone)]
+struct ThemeProviders {
+    base: gtk4::CssProvider,
+    user: gtk4::CssProvider,
 }
 
-pub struct App {
-    message: String,
-    identities: Vec<String>,
+impl ThemeProviders {
+    fn new() -> Self {
+        Self {
+            base: gtk4::CssProvider::new(),
+            user: gtk4::CssProvider::new(),
+        }
+    }
+}
+
+struct ThemeWatcher {
+    monitor: gio::FileMonitor,
+    pending_source: Rc<RefCell<Option<glib::SourceId>>>,
+}
+
+impl ThemeWatcher {
+    fn cancel(&self) {
+        if let Some(source_id) = self.pending_source.borrow_mut().take() {
+            source_id.remove();
+        }
+        self.monitor.cancel();
+    }
+}
+
+impl Drop for ThemeWatcher {
+    fn drop(&mut self) {
+        self.cancel();
+    }
+}
+
+#[derive(Default)]
+struct AuthState {
     cookie: Option<String>,
-    retry_message: Option<String>,
     authenticating: bool,
-    sender: mpsc::Sender<AuthenticationUserEvent>,
 }
 
-#[allow(unused_assignments)]
-#[relm4::component(async, pub)]
-impl AsyncComponent for App {
-    type Input = AppMsg;
-    type Output = ();
-    type Init = (
-        mpsc::Sender<AuthenticationUserEvent>,
-        mpsc::Receiver<AuthenticationAgentEvent>,
-    );
-    type CommandOutput = ();
+#[derive(Clone)]
+struct DialogWidgets {
+    window: gtk4::ApplicationWindow,
+    message_label: gtk4::Label,
+    error_label: gtk4::Label,
+    identity_dropdown: gtk4::DropDown,
+    password_entry: gtk4::PasswordEntry,
+    confirm_button: gtk4::Button,
+}
 
-    view! {
-        gtk::Window {
-            set_title: Some(tr("Action Authentication", "Подтверждение действия")),
-            set_default_width: 440,
-            set_resizable: false,
-            set_modal: false,
-            set_hide_on_close: true,
-            add_css_class: "inerium-polkit-window",
-            #[watch]
-            set_visible: model.cookie.is_some(),
+#[derive(Default)]
+struct AppRuntimeState {
+    hold_guard: Option<gio::ApplicationHoldGuard>,
+    theme_providers: Option<ThemeProviders>,
+    theme_watcher: Option<ThemeWatcher>,
+}
 
-            connect_show[password_entry] => move |_| {
-                password_entry.grab_focus();
-            },
-            connect_close_request[cancel_button] => move |_| {
-                cancel_button.emit_clicked();
-                gtk4::glib::Propagation::Proceed
-            },
-
-            add_controller = gtk::EventControllerKey {
-                connect_key_pressed[sender] => move |_, key, _, _| {
-                    if key == gtk::gdk::Key::Escape {
-                        sender.input(AppMsg::Cancel);
-                        gtk4::glib::Propagation::Stop
-                    } else {
-                        gtk4::glib::Propagation::Proceed
-                    }
-                }
-            },
-
-            gtk::Box {
-                set_orientation: gtk::Orientation::Vertical,
-                add_css_class: "inerium-card",
-
-                // Шапка карточки
-                gtk::Box {
-                    set_orientation: gtk::Orientation::Horizontal,
-                    set_spacing: 12,
-                    set_margin_bottom: 4,
-
-                    gtk::Label {
-                        set_label: "󰌾",
-                        add_css_class: "polkit-icon",
-                    },
-
-                    gtk::Box {
-                        set_orientation: gtk::Orientation::Vertical,
-                        set_valign: gtk::Align::Center,
-
-                        gtk::Label {
-                            set_label: tr("Action Authentication", "Подтверждение действия"),
-                            set_xalign: 0.0,
-                            add_css_class: "polkit-title",
-                        },
-
-                        gtk::Label {
-                            set_label: tr("Superuser privilege elevation", "Повышение привилегий суперпользователя"),
-                            set_xalign: 0.0,
-                            add_css_class: "polkit-subtitle",
-                        },
-                    },
-                },
-
-                // Блок с сообщением действия
-                gtk::Box {
-                    set_orientation: gtk::Orientation::Vertical,
-                    add_css_class: "polkit-message-box",
-
-                    gtk::Label {
-                        #[watch]
-                        set_label: &model.message,
-                        set_wrap: true,
-                        set_xalign: 0.0,
-                        add_css_class: "polkit-message",
-                    },
-                },
-
-                // Сообщение об ошибке (при неверном пароле)
-                gtk::Label {
-                    #[watch]
-                    set_label: &if let Some(retry) = model.retry_message.clone() {
-                        format!("󰅚 {}", retry)
-                    } else {
-                        "".to_string()
-                    },
-                    #[watch]
-                    set_visible: model.retry_message.is_some(),
-                    set_xalign: 0.0,
-                    add_css_class: "polkit-error",
-                },
-
-                // Селектор пользователя (если больше одного)
-                #[name = "identity_dropdown"]
-                gtk::DropDown {
-                    add_css_class: "inerium-dropdown",
-                    #[watch]
-                    set_visible: model.identities.len() > 1,
-                    #[watch]
-                    set_model: Some(&gtk::StringList::new(&model.identities.iter().map(AsRef::as_ref).collect::<Vec<_>>())),
-                    #[watch]
-                    set_selected: {
-                        if let Some(Ok(user)) = etc_passwd::Passwd::current_user().ok().flatten().map(|p| p.name.into_string()) {
-                            model.identities.iter().position(|n| n == &user).unwrap_or(0) as u32
-                        } else {
-                            0
-                        }
-                    },
-                },
-
-                // Поле ввода пароля
-                #[name = "password_entry"]
-                gtk::PasswordEntry {
-                    set_hexpand: true,
-                    set_placeholder_text: Some(tr("Enter administrator password...", "Введите пароль администратора...")),
-                    set_show_peek_icon: true,
-                    add_css_class: "inerium-input",
-                    #[watch]
-                    set_editable: !model.authenticating,
-
-                    connect_activate[confirm_button] => move |_| {
-                        confirm_button.emit_clicked();
-                    }
-                },
-
-                // Панель кнопок (Отмена / Подтвердить)
-                gtk::Box {
-                    set_orientation: gtk::Orientation::Horizontal,
-                    set_halign: gtk::Align::End,
-                    set_spacing: 12,
-                    set_margin_top: 18,
-
-                    #[name = "cancel_button"]
-                    gtk::Button {
-                        set_label: tr("Cancel", "Отмена"),
-                        add_css_class: "btn-cancel",
-                        connect_clicked[sender, password_entry] => move |_| {
-                            sender.input(AppMsg::Cancel);
-                            password_entry.set_text("");
-                        }
-                    },
-
-                    #[name = "confirm_button"]
-                    gtk::Button {
-                        set_label: tr("Authenticate", "Подтвердить"),
-                        add_css_class: "btn-confirm",
-                        #[watch]
-                        set_sensitive: !model.authenticating,
-                        connect_clicked[sender, identity_dropdown, password_entry] => move |_| {
-                            let user_str = if let Some(item) = identity_dropdown.selected_item() {
-                                if let Ok(obj) = item.dynamic_cast::<gtk::StringObject>() {
-                                    obj.string().to_string()
-                                } else {
-                                    whoami_user()
-                                }
-                            } else {
-                                whoami_user()
-                            };
-
-                            sender.input(AppMsg::Confirm {
-                                user: user_str,
-                                password: password_entry.text().to_string(),
-                            });
-                            password_entry.set_text("");
-                        }
-                    },
-                },
-            }
-        }
+fn config_root_dir() -> PathBuf {
+    if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME")
+        && !xdg.is_empty()
+    {
+        return PathBuf::from(xdg);
     }
+    inerium_theme::get_home().join(".config")
+}
 
-    async fn init(
-        init: Self::Init,
-        root: Self::Root,
-        sender: AsyncComponentSender<Self>,
-    ) -> AsyncComponentParts<Self> {
-        let model = App {
-            message: String::new(),
-            identities: Vec::new(),
-            sender: init.0,
-            cookie: None,
-            authenticating: false,
-            retry_message: None,
-        };
+fn inerium_config_dir() -> PathBuf {
+    config_root_dir().join("inerium")
+}
 
-        spawn_future_local(clone!(
-            #[strong]
-            sender,
-            async move {
-                let mut receiver = init.1;
-                loop {
-                    let event = receiver.recv().await.expect("Channel closed");
-                    tracing::debug!("received event {:#?}", event);
-                    sender.input(AppMsg::AuthEvent(event));
-                }
-            }
-        ));
+fn polkit_style_path() -> PathBuf {
+    config_root_dir().join("inerium-polkit/style.css")
+}
 
-        let widgets = view_output!();
+fn fallback_vars(is_dark: bool) -> &'static str {
+    if is_dark { DRAGON_VARS } else { LOTUS_VARS }
+}
 
-        AsyncComponentParts { model, widgets }
+fn build_polkit_css(vars_css: Option<&str>, is_dark: bool) -> String {
+    let vars = match vars_css {
+        Some(s) if !s.trim().is_empty() => s,
+        _ => fallback_vars(is_dark),
+    };
+    format!("{vars}\n{POLKIT_CSS_RULES}")
+}
+
+fn load_theme_snapshot_blocking() -> (bool, String, Option<String>) {
+    let is_dark = inerium_theme::is_dark_theme();
+    let vars_path = inerium_config_dir().join("theme-vars.css");
+    let vars_raw = std::fs::read_to_string(&vars_path).ok();
+    let base_css = build_polkit_css(vars_raw.as_deref(), is_dark);
+
+    let user_path = polkit_style_path();
+    let user_css = std::fs::read_to_string(&user_path)
+        .ok()
+        .filter(|s| !s.trim().is_empty());
+
+    (is_dark, base_css, user_css)
+}
+
+fn apply_theme_to_gtk(
+    providers: &ThemeProviders,
+    is_dark: bool,
+    base_css: &str,
+    user_css: Option<&str>,
+) {
+    if let Some(settings) = gtk4::Settings::default() {
+        settings.set_gtk_application_prefer_dark_theme(is_dark);
     }
-
-    async fn update(
-        &mut self,
-        message: Self::Input,
-        _sender: AsyncComponentSender<Self>,
-        _root: &Self::Root,
-    ) {
-        match &message {
-            AppMsg::Confirm { user, password } => {
-                if let Some(cookie) = self.cookie.clone() {
-                    let _ = self
-                        .sender
-                        .send(AuthenticationUserEvent::ProvidedPassword {
-                            cookie,
-                            username: user.clone(),
-                            password: password.clone(),
-                        })
-                        .await;
-                    self.retry_message = Some(tr("Verifying password...", "Проверка пароля...").to_string());
-                    self.authenticating = true;
-                }
-            }
-            AppMsg::Cancel => {
-                if let Some(cookie) = self.cookie.clone() {
-                    let _ = self
-                        .sender
-                        .send(AuthenticationUserEvent::Canceled { cookie })
-                        .await;
-                    self.cookie = None;
-                    self.message.clear();
-                    self.retry_message = None;
-                    self.authenticating = false;
-                    self.identities.clear();
-                }
-            }
-            AppMsg::AuthEvent(ev) => match ev {
-                AuthenticationAgentEvent::Started {
-                    cookie,
-                    message,
-                    names,
-                } => {
-                    if self.cookie.is_none() {
-                        self.cookie = Some(cookie.clone());
-                        self.message = message.clone();
-                        self.identities = names.clone();
-                        self.authenticating = false;
-                        self.retry_message = None;
-                    }
-                }
-                AuthenticationAgentEvent::Canceled { cookie } => {
-                    if let Some(c) = &self.cookie
-                        && c == cookie
-                    {
-                        self.cookie = None;
-                        self.message.clear();
-                        self.identities.clear();
-                        self.retry_message = None;
-                        self.authenticating = false;
-                    }
-                }
-                AuthenticationAgentEvent::AuthorizationSucceeded { cookie } => {
-                    if let Some(c) = &self.cookie
-                        && c == cookie
-                    {
-                        tracing::debug!("Authorization succeeded, closing dialog.");
-                        self.cookie = None;
-                        self.message.clear();
-                        self.identities.clear();
-                        self.retry_message = None;
-                        self.authenticating = false;
-                    }
-                }
-                AuthenticationAgentEvent::AuthorizationRetry {
-                    cookie,
-                    retry_message,
-                } => {
-                    if let Some(c) = &self.cookie
-                        && c == cookie
-                    {
-                        self.retry_message = retry_message.clone().or_else(|| Some(tr("Incorrect password. Please try again.", "Неверный пароль. Повторите попытку.").to_string()));
-                        self.authenticating = false;
-                    }
-                }
-            },
-        }
+    providers.base.load_from_data(base_css);
+    match user_css {
+        Some(css) if !css.trim().is_empty() => providers.user.load_from_data(css),
+        _ => providers.user.load_from_data(""),
     }
 }
 
-fn whoami_user() -> String {
+fn reload_theme_async(providers: ThemeProviders) {
+    glib::spawn_future_local(async move {
+        match gio::spawn_blocking(load_theme_snapshot_blocking).await {
+            Ok((is_dark, base_css, user_css)) => {
+                apply_theme_to_gtk(&providers, is_dark, &base_css, user_css.as_deref());
+            }
+            Err(err) => {
+                tracing::warn!("Failed to reload polkit theme in background: {:?}", err);
+            }
+        }
+    });
+}
+
+fn is_watched_theme_file(file: &gio::File) -> bool {
+    file.basename().is_some_and(|name| {
+        name == Path::new("theme-vars.css") || name == Path::new("current.json")
+    })
+}
+
+fn start_theme_watcher(providers: ThemeProviders) -> Option<ThemeWatcher> {
+    let gdir = gio::File::for_path(inerium_config_dir());
+    let monitor = gdir
+        .monitor_directory(gio::FileMonitorFlags::WATCH_MOVES, gio::Cancellable::NONE)
+        .ok()?;
+
+    let pending_source: Rc<RefCell<Option<glib::SourceId>>> = Rc::new(RefCell::new(None));
+    let pending_for_monitor = Rc::clone(&pending_source);
+
+    monitor.connect_changed(move |_, file, other_file, event| {
+        if !matches!(
+            event,
+            gio::FileMonitorEvent::ChangesDoneHint
+                | gio::FileMonitorEvent::Created
+                | gio::FileMonitorEvent::MovedIn
+                | gio::FileMonitorEvent::Renamed
+                | gio::FileMonitorEvent::Changed
+                | gio::FileMonitorEvent::Deleted
+                | gio::FileMonitorEvent::MovedOut
+        ) {
+            return;
+        }
+
+        if !(is_watched_theme_file(file) || other_file.is_some_and(is_watched_theme_file)) {
+            return;
+        }
+
+        if let Some(source_id) = pending_for_monitor.borrow_mut().take() {
+            source_id.remove();
+        }
+
+        let pending_clone = Rc::clone(&pending_for_monitor);
+        let providers_clone = providers.clone();
+        let source_id = glib::timeout_add_local_once(
+            Duration::from_millis(RELOAD_DEBOUNCE_MS),
+            move || {
+                *pending_clone.borrow_mut() = None;
+                reload_theme_async(providers_clone);
+            },
+        );
+        *pending_for_monitor.borrow_mut() = Some(source_id);
+    });
+
+    Some(ThemeWatcher {
+        monitor,
+        pending_source,
+    })
+}
+
+fn select_identity_index(identities: &[String], current_user: Option<&str>) -> u32 {
+    let Some(user) = current_user else {
+        return 0;
+    };
+    identities
+        .iter()
+        .position(|name| name == user)
+        .and_then(|idx| u32::try_from(idx).ok())
+        .unwrap_or(0)
+}
+
+fn current_username() -> Option<String> {
+    etc_passwd::Passwd::current_user()
+        .ok()
+        .flatten()
+        .and_then(|p| p.name.into_string().ok())
+}
+
+fn fallback_username() -> String {
     std::env::var("USER").unwrap_or_else(|_| "root".to_string())
+}
+
+fn selected_username(dropdown: &gtk4::DropDown) -> String {
+    dropdown
+        .selected_item()
+        .and_then(|item| item.dynamic_cast::<gtk4::StringObject>().ok())
+        .map(|obj| obj.string().to_string())
+        .unwrap_or_else(fallback_username)
+}
+
+fn send_user_event(
+    rt_handle: &TokioHandle,
+    tx: &mpsc::Sender<AuthenticationUserEvent>,
+    event: AuthenticationUserEvent,
+) {
+    let tx_clone = tx.clone();
+    rt_handle.spawn(async move {
+        let _ = tx_clone.send(event).await;
+    });
+}
+
+fn reset_and_hide_dialog(state: &Rc<RefCell<AuthState>>, widgets: &DialogWidgets) {
+    {
+        let mut st = state.borrow_mut();
+        st.cookie = None;
+        st.authenticating = false;
+    }
+
+    widgets.password_entry.set_text("");
+    widgets.password_entry.set_editable(true);
+    widgets.confirm_button.set_sensitive(true);
+    widgets.error_label.set_label("");
+    widgets.error_label.set_visible(false);
+    widgets.message_label.set_label("");
+    widgets
+        .identity_dropdown
+        .set_model(None::<&gtk4::StringList>);
+    widgets.identity_dropdown.set_visible(false);
+    widgets.window.set_visible(false);
+}
+
+fn cancel_authentication(
+    state: &Rc<RefCell<AuthState>>,
+    widgets: &DialogWidgets,
+    user_tx: &mpsc::Sender<AuthenticationUserEvent>,
+    rt_handle: &TokioHandle,
+) {
+    let active_cookie = { state.borrow_mut().cookie.take() };
+    if let Some(cookie) = active_cookie {
+        send_user_event(
+            rt_handle,
+            user_tx,
+            AuthenticationUserEvent::Canceled { cookie },
+        );
+    }
+    reset_and_hide_dialog(state, widgets);
+}
+
+fn confirm_authentication(
+    state: &Rc<RefCell<AuthState>>,
+    widgets: &DialogWidgets,
+    user_tx: &mpsc::Sender<AuthenticationUserEvent>,
+    rt_handle: &TokioHandle,
+) {
+    let active_cookie = {
+        let mut st = state.borrow_mut();
+        if st.authenticating {
+            return;
+        }
+        let Some(cookie) = st.cookie.clone() else {
+            return;
+        };
+        st.authenticating = true;
+        cookie
+    };
+
+    let username = selected_username(&widgets.identity_dropdown);
+    let password = widgets.password_entry.text().to_string();
+    widgets.password_entry.set_text("");
+    widgets.password_entry.set_editable(false);
+    widgets.confirm_button.set_sensitive(false);
+    widgets
+        .error_label
+        .set_label(tr("Verifying password...", "Проверка пароля..."));
+    widgets.error_label.set_visible(true);
+
+    send_user_event(
+        rt_handle,
+        user_tx,
+        AuthenticationUserEvent::ProvidedPassword {
+            cookie: active_cookie,
+            username,
+            password,
+        },
+    );
+}
+
+fn handle_agent_event(
+    event: &AuthenticationAgentEvent,
+    state: &Rc<RefCell<AuthState>>,
+    widgets: &DialogWidgets,
+) {
+    match event {
+        AuthenticationAgentEvent::Started {
+            cookie,
+            message,
+            names,
+        } => {
+            {
+                let mut st = state.borrow_mut();
+                if st.cookie.is_some() {
+                    return;
+                }
+                st.cookie = Some(cookie.clone());
+                st.authenticating = false;
+            }
+
+            widgets.message_label.set_label(message);
+            let name_refs: Vec<&str> = names.iter().map(String::as_str).collect();
+            let model = gtk4::StringList::new(&name_refs);
+            widgets.identity_dropdown.set_model(Some(&model));
+            let selected = select_identity_index(names, current_username().as_deref());
+            widgets.identity_dropdown.set_selected(selected);
+            widgets.identity_dropdown.set_visible(names.len() > 1);
+
+            widgets.error_label.set_label("");
+            widgets.error_label.set_visible(false);
+            widgets.password_entry.set_text("");
+            widgets.password_entry.set_editable(true);
+            widgets.confirm_button.set_sensitive(true);
+
+            widgets.window.present();
+            widgets.password_entry.grab_focus();
+        }
+        AuthenticationAgentEvent::Canceled { cookie } => {
+            let matches = { state.borrow().cookie.as_deref() == Some(cookie.as_str()) };
+            if matches {
+                reset_and_hide_dialog(state, widgets);
+            }
+        }
+        AuthenticationAgentEvent::AuthorizationSucceeded { cookie } => {
+            let matches = { state.borrow().cookie.as_deref() == Some(cookie.as_str()) };
+            if matches {
+                tracing::debug!("Authorization succeeded, closing dialog.");
+                reset_and_hide_dialog(state, widgets);
+            }
+        }
+        AuthenticationAgentEvent::AuthorizationRetry {
+            cookie,
+            retry_message,
+        } => {
+            {
+                let mut st = state.borrow_mut();
+                if st.cookie.as_deref() != Some(cookie.as_str()) {
+                    return;
+                }
+                st.authenticating = false;
+            }
+
+            let msg = retry_message.clone().unwrap_or_else(|| {
+                tr(
+                    "Incorrect password. Please try again.",
+                    "Неверный пароль. Повторите попытку.",
+                )
+                .to_string()
+            });
+            widgets.error_label.set_label(&format!("󰅚 {msg}"));
+            widgets.error_label.set_visible(true);
+            widgets.password_entry.set_text("");
+            widgets.password_entry.set_editable(true);
+            widgets.confirm_button.set_sensitive(true);
+            widgets.password_entry.grab_focus();
+        }
+    }
+}
+
+fn build_dialog_window(app: &gtk4::Application) -> (DialogWidgets, gtk4::Button) {
+    let window = gtk4::ApplicationWindow::builder()
+        .application(app)
+        .title(tr("Action Authentication", "Подтверждение действия"))
+        .default_width(440)
+        .resizable(false)
+        .modal(false)
+        .hide_on_close(true)
+        .visible(false)
+        .build();
+    window.add_css_class("inerium-polkit-window");
+
+    let card = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .build();
+    card.add_css_class("inerium-card");
+
+    // Header
+    let header = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Horizontal)
+        .spacing(12)
+        .margin_bottom(4)
+        .build();
+
+    let icon = gtk4::Label::builder().label("󰌾").build();
+    icon.add_css_class("polkit-icon");
+    header.append(&icon);
+
+    let titles = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .valign(gtk4::Align::Center)
+        .build();
+
+    let title_label = gtk4::Label::builder()
+        .label(tr("Action Authentication", "Подтверждение действия"))
+        .xalign(0.0)
+        .build();
+    title_label.add_css_class("polkit-title");
+
+    let subtitle_label = gtk4::Label::builder()
+        .label(tr(
+            "Superuser privilege elevation",
+            "Повышение привилегий суперпользователя",
+        ))
+        .xalign(0.0)
+        .build();
+    subtitle_label.add_css_class("polkit-subtitle");
+
+    titles.append(&title_label);
+    titles.append(&subtitle_label);
+    header.append(&titles);
+    card.append(&header);
+
+    // Action message box
+    let message_box = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .build();
+    message_box.add_css_class("polkit-message-box");
+
+    let message_label = gtk4::Label::builder().wrap(true).xalign(0.0).build();
+    message_label.add_css_class("polkit-message");
+    message_box.append(&message_label);
+    card.append(&message_box);
+
+    // Error / status label
+    let error_label = gtk4::Label::builder()
+        .xalign(0.0)
+        .visible(false)
+        .wrap(true)
+        .build();
+    error_label.add_css_class("polkit-error");
+    card.append(&error_label);
+
+    // Identity selector (shown only when > 1 user)
+    let identity_dropdown = gtk4::DropDown::builder().visible(false).build();
+    identity_dropdown.add_css_class("inerium-dropdown");
+    card.append(&identity_dropdown);
+
+    // Password input
+    let password_entry = gtk4::PasswordEntry::builder()
+        .hexpand(true)
+        .placeholder_text(tr(
+            "Enter administrator password...",
+            "Введите пароль администратора...",
+        ))
+        .show_peek_icon(true)
+        .build();
+    password_entry.add_css_class("inerium-input");
+    card.append(&password_entry);
+
+    // Action buttons
+    let actions = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Horizontal)
+        .halign(gtk4::Align::End)
+        .spacing(12)
+        .margin_top(18)
+        .build();
+
+    let cancel_button = gtk4::Button::builder()
+        .label(tr("Cancel", "Отмена"))
+        .build();
+    cancel_button.add_css_class("btn-cancel");
+
+    let confirm_button = gtk4::Button::builder()
+        .label(tr("Authenticate", "Подтвердить"))
+        .build();
+    confirm_button.add_css_class("btn-confirm");
+
+    actions.append(&cancel_button);
+    actions.append(&confirm_button);
+    card.append(&actions);
+
+    window.set_child(Some(&card));
+
+    let widgets = DialogWidgets {
+        window,
+        message_label,
+        error_label,
+        identity_dropdown,
+        password_entry,
+        confirm_button,
+    };
+    (widgets, cancel_button)
+}
+
+pub fn run_app(
+    user_sender: mpsc::Sender<AuthenticationUserEvent>,
+    agent_receiver: mpsc::Receiver<AuthenticationAgentEvent>,
+    rt_handle: TokioHandle,
+) -> glib::ExitCode {
+    let app = gtk4::Application::builder()
+        .application_id(APP_ID)
+        .build();
+
+    let runtime_state = Rc::new(RefCell::new(AppRuntimeState::default()));
+    let agent_rx_slot = Rc::new(RefCell::new(Some(agent_receiver)));
+
+    let startup_state = Rc::clone(&runtime_state);
+    app.connect_startup(move |_| {
+        let providers = ThemeProviders::new();
+        // Apply in-memory fallback immediately so widgets never render unstyled,
+        // then load disk theme-vars.css / style.css off the GTK main thread.
+        apply_theme_to_gtk(&providers, true, &build_polkit_css(None, true), None);
+
+        if let Some(display) = gdk4::Display::default() {
+            gtk4::style_context_add_provider_for_display(
+                &display,
+                &providers.base,
+                gtk4::STYLE_PROVIDER_PRIORITY_USER + 100,
+            );
+            gtk4::style_context_add_provider_for_display(
+                &display,
+                &providers.user,
+                gtk4::STYLE_PROVIDER_PRIORITY_USER + 110,
+            );
+        }
+
+        reload_theme_async(providers.clone());
+        let watcher = start_theme_watcher(providers.clone());
+
+        let mut st = startup_state.borrow_mut();
+        st.theme_providers = Some(providers);
+        st.theme_watcher = watcher;
+    });
+
+    let activate_state = Rc::clone(&runtime_state);
+    let rx_slot_activate = Rc::clone(&agent_rx_slot);
+    app.connect_activate(move |app| {
+        static ACTIVATED: AtomicBool = AtomicBool::new(false);
+        if ACTIVATED.swap(true, Ordering::SeqCst) {
+            return;
+        }
+
+        {
+            let mut st = activate_state.borrow_mut();
+            st.hold_guard = Some(app.hold());
+        }
+
+        let auth_state = Rc::new(RefCell::new(AuthState::default()));
+        let (widgets, cancel_button) = build_dialog_window(app);
+
+        // Close button / compositor close request
+        {
+            let st = Rc::clone(&auth_state);
+            let w = widgets.clone();
+            let tx = user_sender.clone();
+            let rt = rt_handle.clone();
+            widgets.window.connect_close_request(move |_| {
+                cancel_authentication(&st, &w, &tx, &rt);
+                glib::Propagation::Stop
+            });
+        }
+
+        // Escape key cancels authentication
+        let key_controller = gtk4::EventControllerKey::new();
+        {
+            let st = Rc::clone(&auth_state);
+            let w = widgets.clone();
+            let tx = user_sender.clone();
+            let rt = rt_handle.clone();
+            key_controller.connect_key_pressed(move |_, key, _, _| {
+                if key == gdk4::Key::Escape {
+                    cancel_authentication(&st, &w, &tx, &rt);
+                    glib::Propagation::Stop
+                } else {
+                    glib::Propagation::Proceed
+                }
+            });
+        }
+        widgets.window.add_controller(key_controller);
+
+        // Cancel button
+        {
+            let st = Rc::clone(&auth_state);
+            let w = widgets.clone();
+            let tx = user_sender.clone();
+            let rt = rt_handle.clone();
+            cancel_button.connect_clicked(move |_| {
+                cancel_authentication(&st, &w, &tx, &rt);
+            });
+        }
+
+        // Confirm button
+        {
+            let st = Rc::clone(&auth_state);
+            let w = widgets.clone();
+            let tx = user_sender.clone();
+            let rt = rt_handle.clone();
+            widgets.confirm_button.connect_clicked(move |_| {
+                confirm_authentication(&st, &w, &tx, &rt);
+            });
+        }
+
+        // Enter in password field triggers confirmation
+        {
+            let st = Rc::clone(&auth_state);
+            let w = widgets.clone();
+            let tx = user_sender.clone();
+            let rt = rt_handle.clone();
+            widgets.password_entry.connect_activate(move |_| {
+                confirm_authentication(&st, &w, &tx, &rt);
+            });
+        }
+
+        // Receive Polkit D-Bus agent events on the GTK main loop
+        if let Some(mut agent_rx) = rx_slot_activate.borrow_mut().take() {
+            let st = Rc::clone(&auth_state);
+            let w = widgets.clone();
+            glib::spawn_future_local(async move {
+                while let Some(event) = agent_rx.recv().await {
+                    tracing::debug!("received event {:#?}", event);
+                    handle_agent_event(&event, &st, &w);
+                }
+                tracing::debug!("Polkit agent event channel closed.");
+            });
+        }
+    });
+
+    let shutdown_state = Rc::clone(&runtime_state);
+    app.connect_shutdown(move |_| {
+        let mut st = shutdown_state.borrow_mut();
+        if let Some(watcher) = st.theme_watcher.take() {
+            watcher.cancel();
+        }
+        st.hold_guard.take();
+        st.theme_providers.take();
+    });
+
+    app.run_with_args::<&str>(&[])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn build_polkit_css_uses_dark_and_light_fallbacks_with_semantic_tokens() {
+        let dark_css = build_polkit_css(None, true);
+        assert!(dark_css.contains(DRAGON_VARS));
+        assert!(dark_css.contains("@cc_bg"));
+        assert!(dark_css.contains("@cc_primary"));
+        assert!(dark_css.contains("@cc_red"));
+
+        let light_css = build_polkit_css(Some("   \n  "), false);
+        assert!(light_css.contains(LOTUS_VARS));
+        assert!(light_css.contains("@cc_fg_on_accent"));
+    }
+
+    #[test]
+    fn build_polkit_css_prefers_custom_vars_when_non_empty() {
+        let custom = "@define-color cc_bg #112233;";
+        let css = build_polkit_css(Some(custom), true);
+        assert!(css.starts_with(custom));
+        assert!(!css.contains(DRAGON_VARS));
+        assert!(css.contains(".inerium-card"));
+    }
+
+    #[test]
+    fn select_identity_index_picks_current_user_or_zero() {
+        let users = vec![
+            "root".to_string(),
+            "alice".to_string(),
+            "wheel".to_string(),
+        ];
+        assert_eq!(select_identity_index(&users, Some("alice")), 1);
+        assert_eq!(select_identity_index(&users, Some("unknown")), 0);
+        assert_eq!(select_identity_index(&users, None), 0);
+        assert_eq!(select_identity_index(&[], Some("alice")), 0);
+    }
 }

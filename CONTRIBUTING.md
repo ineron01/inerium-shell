@@ -10,13 +10,12 @@ Inerium Shell runs on Arch Linux / CachyOS. Ensure you have the core build toolc
 sudo pacman -Syu --needed \
     base-devel git rust pkgconf clang mold \
     gtk4 gtk4-layer-shell vte4 \
-    gstreamer gstreamer-vaapi gst-plugins-base gst-plugins-good \
     pango cairo gdk-pixbuf2 glib2 lua python
 ```
 
 ## 2. Repository Architecture
 
-- `crates/`: Unified Rust workspace containing system daemons, IPC bridges, and GTK4/Relm4 layer-shell surfaces.
+- `crates/`: Unified Rust workspace containing system daemons, IPC bridges, and GTK4 layer-shell surfaces.
 - `config/`: Desktop user configurations (`~/.config/` targets: Hyprland, Waybar, Rofi, Kitty, Fish, GTK, SwayOSD).
 - `local/bin/`: User CLI tools (`~/.local/bin/` targets without `.sh` / `.py` suffixes).
 - `system/`: System-level units, udev rules, sudoers templates, and modular add-ons (`camera`, `msi-cooling`, `novpn`).

@@ -9,8 +9,6 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use inerium_tools::ipc::PidRegistry;
-use inerium_tools::sys::posix::SIGUSR1;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -194,7 +192,6 @@ pub fn perform_check() -> UpdatesCache {
         }
     }
 
-    let _ = PidRegistry::notify_all("updates", SIGUSR1);
 
     cache
 }

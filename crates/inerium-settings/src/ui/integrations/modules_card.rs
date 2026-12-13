@@ -27,7 +27,6 @@ use crate::ui::StatusCallback;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ModuleId {
     IneriumGreeter,
-    IneriumCamera,
     IneriumConverter,
     IneriumNovpn,
     IneriumMsiCooling,
@@ -35,9 +34,8 @@ pub enum ModuleId {
     GithubCli,
 }
 
-const ALL_MODULES: [ModuleId; 7] = [
+const ALL_MODULES: [ModuleId; 6] = [
     ModuleId::IneriumGreeter,
-    ModuleId::IneriumCamera,
     ModuleId::IneriumConverter,
     ModuleId::IneriumNovpn,
     ModuleId::IneriumMsiCooling,
@@ -49,7 +47,6 @@ impl ModuleId {
     pub fn base_pkg(self) -> &'static str {
         match self {
             Self::IneriumGreeter => "inerium-greeter",
-            Self::IneriumCamera => "inerium-camera",
             Self::IneriumConverter => "inerium-converter",
             Self::IneriumNovpn => "inerium-novpn",
             Self::IneriumMsiCooling => "inerium-msi-cooling",
@@ -62,7 +59,6 @@ impl ModuleId {
         if has_inerium_repo {
             match self {
                 Self::IneriumGreeter => "inerium-greeter-bin",
-                Self::IneriumCamera => "inerium-camera-bin",
                 Self::IneriumConverter => "inerium-converter-bin",
                 Self::IneriumMsiCooling => "inerium-msi-cooling-bin",
                 Self::IneriumNovpn => "inerium-novpn",
@@ -77,7 +73,6 @@ impl ModuleId {
     pub fn title(self, lang: Lang) -> &'static str {
         match self {
             Self::IneriumGreeter => "Inerium Greeter",
-            Self::IneriumCamera => "Inerium Camera",
             Self::IneriumConverter => "Inerium Converter",
             Self::IneriumNovpn => "Inerium noVPN",
             Self::IneriumMsiCooling => "MSI Cooling",
@@ -92,11 +87,6 @@ impl ModuleId {
                 lang,
                 "Wayland login greeter (greetd)",
                 "Wayland-экран входа в систему (greetd)",
-            ),
-            Self::IneriumCamera => tr(
-                lang,
-                "Virtual webcam bridge (Android ADB -> /dev/video0, DKMS v4l2loopback-dkms)",
-                "Виртуальная веб-камера (Android ADB -> /dev/video0, DKMS v4l2loopback-dkms)",
             ),
             Self::IneriumConverter => tr(
                 lang,
@@ -131,7 +121,6 @@ impl ModuleId {
 enum ModuleStatus {
     NotInstalled,
     Greeter { enabled: bool },
-    Camera { active: bool },
     Novpn { active: bool },
     MsiCooling { has_msi_ec: bool, active: bool },
     SimpleInstalled,
@@ -190,7 +179,6 @@ pub fn build_install_command(
 ) -> String {
     let pkg = module.repo_pkg(has_inerium_repo);
     match module {
-        ModuleId::IneriumCamera => format!("sudo pacman -Syu --needed {headers_pkg} {pkg}"),
         ModuleId::IneriumMsiCooling => {
             let base = format!("sudo pacman -Syu --needed {headers_pkg} {pkg}");
             if let Some(helper @ (UpgradeHelper::Paru | UpgradeHelper::Yay)) = aur_helper {
@@ -231,10 +219,6 @@ fn is_module_installed(id: ModuleId, has_pacman: bool) -> bool {
             Path::new("/usr/bin/inerium-greeter").exists()
                 || Path::new("/usr/local/bin/inerium-greeter").exists()
         }
-        ModuleId::IneriumCamera => {
-            Path::new("/usr/lib/systemd/user/inerium-camera-bridge.service").exists()
-                || command_in_path("inerium-camera")
-        }
         ModuleId::IneriumConverter => {
             Path::new("/usr/share/kio/servicemenus/converter-document.desktop").exists()
                 || command_in_path("dolphin-convert")
@@ -262,11 +246,6 @@ fn probe_module_status(id: ModuleId, has_pacman: bool) -> ModuleStatus {
             let enabled = Path::new("/etc/greetd/inerium-greeter.json").exists()
                 && systemctl_quiet(&["is-enabled", "--quiet", "greetd.service"]);
             ModuleStatus::Greeter { enabled }
-        }
-        ModuleId::IneriumCamera => {
-            let active =
-                systemctl_quiet(&["--user", "is-active", "--quiet", "inerium-camera-bridge.service"]);
-            ModuleStatus::Camera { active }
         }
         ModuleId::IneriumNovpn => {
             let active = systemctl_quiet(&["is-active", "--quiet", "novpn.service"]);
@@ -375,26 +354,6 @@ fn run_in_external_terminal(cmd: &str, title: &str, status_cb: &StatusCallback, 
     }
 }
 
-fn launch_detached(cmd: &str, status_cb: &StatusCallback, lang: Lang) {
-    match Command::new(cmd)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-    {
-        Ok(mut child) => {
-            std::thread::spawn(move || {
-                let _ = child.wait();
-            });
-            status_cb.ok(&match lang {
-                Lang::En => format!("Launched {cmd}"),
-                Lang::Ru => format!("Запущено: {cmd}"),
-            });
-        }
-        Err(e) => status_cb.error(&format!("Failed to launch {cmd}: {e}")),
-    }
-}
-
 fn append_command_row(
     parent: &Box,
     cmd: &str,
@@ -470,8 +429,6 @@ fn build_module_subcard(
         ModuleStatus::Greeter { enabled: false } => {
             (tr(lang, "Needs setup", "Требует настройки"), "pill-pending")
         }
-        ModuleStatus::Camera { active: true } => (tr(lang, "Active", "Активен"), "pill-ok"),
-        ModuleStatus::Camera { active: false } => (tr(lang, "Installed", "Установлен"), "pill-ok"),
         ModuleStatus::Novpn { active: true } => (tr(lang, "Active", "Активен"), "pill-ok"),
         ModuleStatus::Novpn { active: false } => {
             (tr(lang, "Needs setup", "Требует настройки"), "pill-pending")
@@ -538,17 +495,6 @@ fn build_module_subcard(
                 );
             });
             action_row.append(&enable_btn);
-            card.append(&action_row);
-        }
-        ModuleStatus::Camera { .. } => {
-            let action_row = Box::new(Orientation::Horizontal, 8);
-            let open_btn = Button::with_label(tr(lang, "Open Camera", "Открыть камеру"));
-            open_btn.add_css_class("btn-primary");
-            let status_c = status_cb.clone();
-            open_btn.connect_clicked(move |_| {
-                launch_detached("inerium-camera", &status_c, lang);
-            });
-            action_row.append(&open_btn);
             card.append(&action_row);
         }
         ModuleStatus::MsiCooling {
@@ -801,15 +747,6 @@ Server = https://example.com/$arch
                 None,
             ),
             "sudo pacman -Syu --needed inerium-novpn"
-        );
-        assert_eq!(
-            build_install_command(
-                ModuleId::IneriumCamera,
-                true,
-                "linux-cachyos-headers",
-                Some(UpgradeHelper::Paru),
-            ),
-            "sudo pacman -Syu --needed linux-cachyos-headers inerium-camera-bin"
         );
         assert_eq!(
             build_install_command(

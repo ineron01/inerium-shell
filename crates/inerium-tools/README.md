@@ -3,19 +3,13 @@
 High-performance native Rust CLI utilities, IPC dispatchers, and telemetry providers for Inerium Shell and Inerium Bar.
 
 ## Binaries
-- `inerium-ctl`: Multicall dispatcher (`notify`, `toggle-rofi`, `osd`) and applet host.
+- `inerium-ctl`: Multicall dispatcher (`toggle-rofi`, `osd`) and applet host.
 - `msi-fan-regulator`: EC RAM cooling manager for MSI laptops (requires `--features msi-ec`).
 
 ## Multicall Applets (symlinks to `inerium-ctl`)
 - `inerium`: Core CLI (`init`, `update`, `check`, `abi`, `status`, `greeter`, `distro`, `theme`).
-- `inerium-battery`: Hardware-agnostic sysfs battery & AC adapter monitor & toggle.
-- `inerium-bluetooth`: Bluetooth status & toggle.
-- `inerium-clock`: Clock & date formatter.
 - `inerium-dnd`: Mako DND & WirePlumber mute controller.
 - `inerium-hotspot`: Wi-Fi AP controller (`status`, `status-plain`, `toggle`).
-- `inerium-hwmon`: Dynamic hwmon CPU temperature & RAM monitor.
-- `inerium-layout`: Hyprland keyboard layout tracker & switcher.
-- `inerium-network`: Direct kernel `getifaddrs()` network status.
 - `inerium-updates`: Arch & AUR update checker.
 - `inerium-clipboard`: Native Cliphist manager with ImageMagick thumbs.
 - `inerium-popup`: IPC client for `inerium-shell` daemon.

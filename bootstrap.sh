@@ -75,7 +75,6 @@ configure_inerium_repo
 
 declare -a ADDON_OPTIONS=(
     "inerium-greeter-bin"
-    "inerium-camera-bin"
     "inerium-converter-bin"
     "inerium-novpn"
     "inerium-msi-cooling-bin"
@@ -111,7 +110,7 @@ elif [[ -t 0 && -t 1 ]]; then
         declare -a addon_tokens=()
         read -ra addon_tokens <<< "$addon_input"
         for token in "${addon_tokens[@]+"${addon_tokens[@]}"}"; do
-            if [[ "$token" =~ ^[1-5]$ ]] && [[ -z "${seen_idx[$token]:-}" ]]; then
+            if [[ "$token" =~ ^[1-9][0-9]*$ ]] && (( token >= 1 && token <= ${#ADDON_OPTIONS[@]} )) && [[ -z "${seen_idx[$token]:-}" ]]; then
                 seen_idx[$token]=1
                 SELECTED_ADDONS+=("${ADDON_OPTIONS[$((token - 1))]}")
             fi
