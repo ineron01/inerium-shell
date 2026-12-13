@@ -31,7 +31,7 @@ fn notify_appearance_sockets() {
     let runtime_path = inerium_tools::sys::runtime_dir();
     let timeout = Duration::from_millis(300);
 
-    for sock_name in ["inerium-bar.sock", "inerium-popups.sock"] {
+    for sock_name in ["inerium-bar.sock", "inerium-popups.sock", "inerium-notifyd.sock"] {
         let sock_path = runtime_path.join(sock_name);
         let Ok(mut stream) = UnixStream::connect(&sock_path) else {
             continue;

@@ -259,6 +259,14 @@ pub fn builtin_module_meta(id: &str, lang: Lang) -> (&'static str, &'static str)
             "󰁹",
             tr(lang, "Battery charge and power profile", "Заряд батареи и профиль питания"),
         ),
+        "notifications" => (
+            "󰂚",
+            tr(
+                lang,
+                "Notification Center and Do Not Disturb",
+                "Центр уведомлений и режим «Не беспокоить»",
+            ),
+        ),
         "dnd" => (
             "󰂚",
             tr(lang, "Do Not Disturb notifications toggle", "Режим «Не беспокоить» для уведомлений"),

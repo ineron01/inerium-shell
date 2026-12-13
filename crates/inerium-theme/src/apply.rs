@@ -486,7 +486,6 @@ pub fn apply_theme_raw(theme: &ThemeConfig) {
     let _ = fs::create_dir_all(crate::appearance::generated_dir());
     let _ = fs::create_dir_all(cfg_root.join("hypr/config"));
     let _ = fs::create_dir_all(cfg_root.join("kitty/themes"));
-    let _ = fs::create_dir_all(cfg_root.join("mako"));
     let _ = fs::create_dir_all(home.join(".local/share/color-schemes"));
 
     // 1. Write metadata current.json & theme-vars.css
@@ -681,15 +680,6 @@ pub fn apply_theme_raw(theme: &ThemeConfig) {
         .stderr(Stdio::null())
         .status();
 
-    // 8. Mako
-    let mako_colors = cfg_root.join("mako/colors");
-    let _ = atomic_write(&mako_colors, &emit_mako_config(theme));
-    let _ = Command::new("makoctl")
-        .arg("reload")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-
     // 9. Hyprland
     let hypr_colors = crate::appearance::hypr_colors_lua_path();
     let _ = atomic_write(&hypr_colors, &emit_hyprland_lua(theme));
@@ -739,6 +729,17 @@ pub fn apply_theme_raw(theme: &ThemeConfig) {
         let _ = stream.set_write_timeout(timeout);
         if stream.write_all(b"reload-theme\n").is_ok() {
             let mut buf = [0u8; 16];
+            let _ = std::io::Read::read(&mut stream, &mut buf);
+        }
+    }
+
+    let notifyd_sock_path = get_runtime_dir().join("inerium-notifyd.sock");
+    if let Ok(mut stream) = UnixStream::connect(&notifyd_sock_path) {
+        let timeout = Some(std::time::Duration::from_millis(300));
+        let _ = stream.set_read_timeout(timeout);
+        let _ = stream.set_write_timeout(timeout);
+        if stream.write_all(b"reload-theme\n").is_ok() {
+            let mut buf = [0u8; 64];
             let _ = std::io::Read::read(&mut stream, &mut buf);
         }
     }

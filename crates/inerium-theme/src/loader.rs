@@ -372,7 +372,6 @@ mod tests {
             let _adwaita = crate::emit::emit_libadwaita_css(&theme);
             let _gtk_vars = crate::emit::emit_gtk_vars(&theme);
             let kitty = crate::emit::emit_kitty_conf(&theme);
-            let _mako = crate::emit::emit_mako_config(&theme);
             let _hypr = crate::emit::emit_hyprland_lua(&theme);
             let _qtct = crate::emit::emit_qtct_colors(&theme);
             let _kde = crate::emit::emit_kde_colors(&theme);

@@ -7,6 +7,7 @@ pub mod hwmon;
 pub mod layout;
 pub mod mpris;
 pub mod network;
+pub mod notifications;
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -321,6 +322,7 @@ pub struct BarModules {
     workspaces: Rc<WorkspacesController>,
     clock: Rc<ClockController>,
     tray: Rc<TrayController>,
+    notifications: Rc<notifications::NotificationsController>,
     dnd: Rc<DndController>,
     audio: Rc<audio::AudioController>,
     mpris: Rc<mpris::MprisController>,
@@ -348,6 +350,7 @@ impl BarModules {
             workspaces,
             clock: ClockController::new(app),
             tray: TrayController::new(),
+            notifications: notifications::NotificationsController::new(),
             dnd: DndController::new(),
             audio: audio::AudioController::new(),
             mpris: mpris::MprisController::new(),
@@ -389,6 +392,7 @@ impl BarModules {
             widget.set_tooltip_text(Some(kind.text(lang)));
         }
         self.dnd.refresh_locale();
+        self.notifications.refresh_locale();
         self.audio.refresh_locale();
         self.mpris.refresh_locale();
         self.hwmon.refresh_locale();
@@ -407,7 +411,11 @@ impl BarModules {
             return;
         }
         match module {
-            "dnd" => self.dnd.trigger_refresh(),
+            "notifications" => self.notifications.trigger_refresh(),
+            "dnd" => {
+                self.dnd.trigger_refresh();
+                self.notifications.trigger_refresh();
+            }
             "audio" => self.audio.trigger_refresh(),
             "mpris" => self.mpris.trigger_refresh(),
             "hwmon" => self.hwmon.trigger_refresh(),
@@ -490,6 +498,10 @@ impl BarModules {
             }
             "spacer" => {
                 self.attach_spacer(ctx, container);
+                true
+            }
+            "notifications" => {
+                self.notifications.attach(ctx, container, in_group);
                 true
             }
             "dnd" => {

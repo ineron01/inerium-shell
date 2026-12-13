@@ -153,6 +153,7 @@ pub fn format_module_label(id: &str, lang: Lang) -> String {
         "hotspot" => tr(lang, "Hotspot", "Точка доступа").to_string(),
         "bluetooth" => tr(lang, "Bluetooth", "Bluetooth").to_string(),
         "battery" => tr(lang, "Battery", "Батарея").to_string(),
+        "notifications" => tr(lang, "Notifications", "Уведомления").to_string(),
         "dnd" => tr(lang, "Do Not Disturb", "Не беспокоить").to_string(),
         "control" => tr(lang, "Control Center", "Центр управления").to_string(),
         "power" => tr(lang, "Power Menu", "Меню питания").to_string(),
@@ -853,6 +854,10 @@ pub fn build_panel_tab(status_cb: StatusCallback, lang: Lang) -> ScrolledWindow 
     // 3. Control Center Card
     let cc_card = crate::ui::interface::control_center_card::build_control_center_card(&status_cb, lang);
     root.append(&cc_card);
+
+    // 4. Notifications Card
+    let notif_card = crate::ui::notifications_card::build_notifications_card(&status_cb, lang);
+    root.append(&notif_card);
 
     // 3. Configuration & Reset Card
     let cfg_card = Box::new(Orientation::Vertical, 10);

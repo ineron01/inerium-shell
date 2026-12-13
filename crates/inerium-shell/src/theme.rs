@@ -355,6 +355,11 @@ window.popup-window decoration {
     border-color: @cc_red_border;
     color: @cc_fg_bright;
 }
+.cc-chip.amber.on {
+    background-color: @cc_amber_bg;
+    border-color: @cc_amber_border;
+    color: @cc_amber;
+}
 .cc-chip.active {
     background-color: @cc_primary_bg;
     border-color: @cc_primary_border;
@@ -1129,6 +1134,100 @@ window.launcher-window decoration {
     font-size: 11px;
     color: @cc_fg_muted;
     padding: 2px 4px 0 4px;
+}
+
+/* Notification Center */
+.notif-card {
+    background-color: @cc_surface;
+    border: 1px solid @cc_line;
+    border-radius: 10px;
+    padding: 8px 10px;
+    transition: background-color 120ms ease, border-color 120ms ease;
+}
+.notif-card:hover {
+    background-color: @cc_surface_hover;
+    border-color: @cc_line_light;
+}
+.notif-card.unread {
+    border-left: 3px solid @cc_primary;
+    background-color: @cc_primary_bg;
+}
+.notif-card.critical {
+    border-color: @cc_red_border;
+    background-color: @cc_red_bg;
+}
+.notif-card.low {
+    opacity: 0.78;
+}
+.notif-icon {
+    border-radius: 6px;
+}
+.notif-app {
+    font-size: 10.5px;
+    font-weight: 600;
+    color: @cc_fg_muted;
+}
+.notif-time {
+    font-size: 10px;
+    color: @cc_fg_muted;
+}
+.notif-summary {
+    font-size: 12px;
+    font-weight: 600;
+    color: @cc_fg_bright;
+}
+.notif-body {
+    font-size: 11px;
+    color: @cc_fg_subtle;
+}
+.notif-close-btn {
+    min-width: 20px;
+    min-height: 20px;
+    padding: 0 5px;
+    border-radius: 6px;
+    border: none;
+    background-image: none;
+    box-shadow: none;
+    background-color: transparent;
+    color: @cc_fg_muted;
+    font-size: 10.5px;
+}
+.notif-close-btn:hover {
+    background-color: @cc_red_bg;
+    color: @cc_red;
+}
+.notif-action-btn {
+    border-radius: 7px;
+    padding: 3px 8px;
+    border: 1px solid @cc_line;
+    background-color: @cc_surface_hover;
+    box-shadow: none;
+    font-size: 10.5px;
+    font-weight: 600;
+    color: @cc_fg;
+}
+.notif-action-btn:hover {
+    background-color: @cc_primary_bg;
+    border-color: @cc_primary_border;
+    color: @cc_fg_bright;
+}
+.notif-progress trough {
+    min-height: 4px;
+    border-radius: 2px;
+    background-color: @cc_slider_trough;
+}
+.notif-progress progress {
+    min-height: 4px;
+    border-radius: 2px;
+    background-color: @cc_slider_fill;
+}
+.notif-empty-ico {
+    font-size: 26px;
+    color: @cc_fg_muted;
+}
+.notif-empty {
+    font-size: 12px;
+    color: @cc_fg_muted;
 }
 "#;
 

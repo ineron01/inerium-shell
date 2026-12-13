@@ -47,7 +47,6 @@ package_inerium-shell-bin() {
         'libnotify'
         'libpulse'
         'lua'
-        'mako'
         'networkmanager'
         'noto-fonts'
         'noto-fonts-emoji'
@@ -96,7 +95,7 @@ package_inerium-shell-bin() {
 
     # Core binaries
     local bin
-    for bin in inerium-ctl inerium-bar inerium-shell inerium-settings inerium-polkit inerium-askpass; do
+    for bin in inerium-ctl inerium-bar inerium-shell inerium-settings inerium-polkit inerium-askpass inerium-notifyd; do
         install -Dm755 "${src}/bin/${bin}" "${pkgdir}/usr/bin/${bin}"
     done
     ln -s inerium-settings "${pkgdir}/usr/bin/inerium-setup"

@@ -37,7 +37,6 @@ pkgname = inerium-shell-bin
 	depends = libnotify
 	depends = libpulse
 	depends = lua
-	depends = mako
 	depends = networkmanager
 	depends = noto-fonts
 	depends = noto-fonts-emoji

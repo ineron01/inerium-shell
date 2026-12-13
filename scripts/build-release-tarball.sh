@@ -78,6 +78,7 @@ readonly -a BINARIES=(
     inerium-settings
     inerium-polkit
     inerium-askpass
+    inerium-notifyd
     inerium-greeter
     dolphin-convert
     msi-fan-regulator

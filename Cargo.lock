@@ -876,6 +876,26 @@ name = "inerium-i18n"
 version = "0.4.3"
 
 [[package]]
+name = "inerium-notifyd"
+version = "0.4.3"
+dependencies = [
+ "async-channel",
+ "gdk4",
+ "gio",
+ "glib",
+ "gtk4",
+ "gtk4-layer-shell",
+ "image",
+ "inerium-i18n",
+ "inerium-theme",
+ "inerium-tools",
+ "serde",
+ "serde_json",
+ "tokio",
+ "zbus",
+]
+
+[[package]]
 name = "inerium-polkit"
 version = "0.4.3"
 dependencies = [

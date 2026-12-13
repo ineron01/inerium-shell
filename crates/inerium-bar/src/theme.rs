@@ -359,6 +359,7 @@ window.bar-window decoration {
 }
 
 .bar-island.launcher-btn,
+.bar-island.notifications-btn,
 .bar-island.dnd-btn,
 .bar-island.audio-btn,
 .bar-island.hwmon-btn,
@@ -584,6 +585,24 @@ window.bar-window decoration {
 }
 
 .dnd-btn:hover {
+    background-color: @cc_surface_hover;
+    color: @cc_fg_bright;
+}
+
+.notifications-btn {
+    font-size: 1.05em;
+    color: @cc_fg_subtle;
+}
+
+.notifications-btn.has-unread {
+    color: @cc_primary;
+}
+
+.notifications-btn.on {
+    color: @cc_amber;
+}
+
+.notifications-btn:hover {
     background-color: @cc_surface_hover;
     color: @cc_fg_bright;
 }

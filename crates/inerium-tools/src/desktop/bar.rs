@@ -22,7 +22,7 @@ use std::time::Duration;
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
-/// List of all 16 built-in `inerium-bar` modules.
+/// List of all 17 built-in `inerium-bar` modules.
 pub const BUILTIN_MODULES: &[&str] = &[
     "launcher",
     "workspaces",
@@ -36,6 +36,7 @@ pub const BUILTIN_MODULES: &[&str] = &[
     "hotspot",
     "bluetooth",
     "battery",
+    "notifications",
     "dnd",
     "control",
     "power",
@@ -349,7 +350,7 @@ fn default_bar_groups() -> BTreeMap<String, BarGroupConfig> {
         "session".to_string(),
         BarGroupConfig {
             modules: vec![
-                "dnd".to_string(),
+                "notifications".to_string(),
                 "control".to_string(),
                 "power".to_string(),
             ],
@@ -727,9 +728,15 @@ mod tests {
         );
         assert_eq!(
             def.groups.get("session").map(|g| g.modules.as_slice()),
-            Some(&["dnd".to_string(), "control".to_string(), "power".to_string()][..])
+            Some(
+                &[
+                    "notifications".to_string(),
+                    "control".to_string(),
+                    "power".to_string()
+                ][..]
+            )
         );
-        assert_eq!(BUILTIN_MODULES.len(), 16);
+        assert_eq!(BUILTIN_MODULES.len(), 17);
 
         let mut extreme = BarConfig::default();
         extreme.bar.height = 10;

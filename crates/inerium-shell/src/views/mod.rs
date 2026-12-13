@@ -3,6 +3,7 @@ pub mod audio;
 pub mod bluetooth;
 pub mod network;
 pub mod media;
+pub mod notifications;
 pub mod osd;
 pub mod osd_watchers;
 pub mod power;
