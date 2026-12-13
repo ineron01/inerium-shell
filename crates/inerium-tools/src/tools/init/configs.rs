@@ -122,8 +122,6 @@ const STATIC_FILES: &[&str] = &[
     "gtk-4.0/gtk.css",
     "gtk-4.0/settings.ini",
     "kitty/kitty.conf",
-    "mako/config",
-    "mako/colors",
     "uwsm/env",
     "uwsm/env-hyprland",
     "btop/btop.conf",
@@ -412,11 +410,8 @@ where
     let mut entries = Vec::new();
     let cfg_src = root.join("config");
 
-    // Zone 3 static files (excluding mako/colors which is Zone 2 theme-generated)
+    // Zone 3 static files
     for &rel in STATIC_FILES {
-        if rel == "mako/colors" {
-            continue;
-        }
         let src = cfg_src.join(rel);
         if src.is_file() {
             entries.push(BuiltinEntry {
@@ -657,12 +652,20 @@ mod tests {
         let cfg = base.join("cfg");
         let data = base.join("data");
         let home = base.join("home");
+        let xdg_cfg = base.join("xdg_cfg");
+        let xdg_state = base.join("xdg_state");
+        let _env = super::super::tests::EnvGuard::set(&[
+            ("HOME", &home),
+            ("XDG_CONFIG_HOME", &xdg_cfg),
+            ("XDG_DATA_HOME", &data),
+            ("XDG_STATE_HOME", &xdg_state),
+        ]);
 
-        fs::create_dir_all(root.join("config/mako")).unwrap();
+        fs::create_dir_all(root.join("config/btop")).unwrap();
         fs::create_dir_all(root.join("config/kitty")).unwrap();
         fs::create_dir_all(root.join("config/hypr/inerium")).unwrap();
         fs::create_dir_all(root.join("themes")).unwrap();
-        fs::write(root.join("config/mako/config"), b"mako v1\n").unwrap();
+        fs::write(root.join("config/btop/btop.conf"), b"btop v1\n").unwrap();
         fs::write(root.join("config/kitty/kitty.conf"), b"kitty v1\n").unwrap();
         fs::write(root.join("config/hypr/inerium/rules.lua"), b"-- system rules\n").unwrap();
         fs::write(root.join("themes/kanagawa.toml"), b"theme v1\n").unwrap();
@@ -677,7 +680,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(r_dry.created.len(), 2);
-        assert!(!cfg.join("mako/config").exists());
+        assert!(!cfg.join("btop/btop.conf").exists());
         assert!(!cfg.join("inerium/themes/kanagawa.toml").exists());
         assert!(!cfg.join("hypr/inerium/rules.lua").exists());
 
@@ -694,9 +697,9 @@ mod tests {
         assert!(!cfg.join("inerium/themes/kanagawa.toml").exists());
         assert!(!cfg.join("hypr/inerium/rules.lua").exists());
 
-        // 2. User modifies mako/config and upstream updates both mako/config and kitty.conf
-        fs::write(cfg.join("mako/config"), b"user custom mako\n").unwrap();
-        fs::write(root.join("config/mako/config"), b"mako v2\n").unwrap();
+        // 2. User modifies btop/btop.conf and upstream updates both btop.conf and kitty.conf
+        fs::write(cfg.join("btop/btop.conf"), b"user custom btop\n").unwrap();
+        fs::write(root.join("config/btop/btop.conf"), b"btop v2\n").unwrap();
         fs::write(root.join("config/kitty/kitty.conf"), b"kitty v2\n").unwrap();
 
         // 3. Second sync never overwrites existing files
@@ -710,7 +713,7 @@ mod tests {
         .unwrap();
         assert!(r2.created.is_empty());
         assert_eq!(r2.unchanged, 2);
-        assert_eq!(fs::read_to_string(cfg.join("mako/config")).unwrap(), "user custom mako\n");
+        assert_eq!(fs::read_to_string(cfg.join("btop/btop.conf")).unwrap(), "user custom btop\n");
         assert_eq!(fs::read_to_string(cfg.join("kitty/kitty.conf")).unwrap(), "kitty v1\n");
 
         // 4. Symlinks are skipped

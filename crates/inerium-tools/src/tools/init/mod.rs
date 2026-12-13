@@ -10,7 +10,7 @@ use std::process::Command;
 
 use inerium_i18n::tr;
 
-pub const CURRENT_STATE_VERSION: u32 = 6;
+pub const CURRENT_STATE_VERSION: u32 = 7;
 
 pub struct InitOptions {
     pub dry_run: bool,
@@ -62,7 +62,7 @@ const USER_UNITS_ENABLE: &[&str] = &[
     "inerium-polkit.service",
     "inerium-popups.service",
     "inerium-updates.timer",
-    "mako.service",
+    "inerium-notify.service",
 ];
 
 const USER_UNITS_MASK: &[&str] = &[
@@ -103,9 +103,7 @@ fn ensure_zone2_theme(cfg_dir: &Path, dry_run: bool) {
     let cur_json = cfg_dir.join("inerium/current.json");
     let hypr_colors_ok = inerium_theme::hypr_colors_lua_path().is_file()
         || cfg_dir.join("hypr/config/colors.lua").is_file();
-    let theme_files_ok = cur_json.is_file()
-        && cfg_dir.join("mako/colors").is_file()
-        && hypr_colors_ok;
+    let theme_files_ok = cur_json.is_file() && hypr_colors_ok;
 
     if theme_files_ok {
         if dry_run {
@@ -132,7 +130,7 @@ fn enable_systemd_units(root: &Path, cfg_dir: &Path, opts: &InitOptions) {
     let units_dst = cfg_dir.join("systemd/user");
     let sys_units_dir = Path::new("/usr/lib/systemd/user");
     if units_src.is_dir() && fs::create_dir_all(&units_dst).is_ok() {
-        for sub in ["hypridle.service.d", "mako.service.d"] {
+        for sub in ["hypridle.service.d"] {
             if let Ok(entries) = fs::read_dir(units_src.join(sub)) {
                 for entry in entries.flatten() {
                     let name = entry.file_name();
@@ -267,21 +265,30 @@ pub fn run_init(args: &[String]) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
-    struct EnvGuard {
+    pub(super) static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    pub(super) struct EnvGuard {
+        _lock: std::sync::MutexGuard<'static, ()>,
         vars: Vec<(&'static str, Option<std::ffi::OsString>)>,
     }
 
     impl EnvGuard {
-        fn set(pairs: &[(&'static str, &Path)]) -> Self {
+        pub(super) fn set(pairs: &[(&'static str, &Path)]) -> Self {
+            let lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
             let mut vars = Vec::new();
             for &(k, v) in pairs {
                 vars.push((k, env::var_os(k)));
                 unsafe { env::set_var(k, v) };
             }
-            Self { vars }
+            vars.push((
+                "HYPRLAND_INSTANCE_SIGNATURE",
+                env::var_os("HYPRLAND_INSTANCE_SIGNATURE"),
+            ));
+            unsafe { env::remove_var("HYPRLAND_INSTANCE_SIGNATURE") };
+            Self { _lock: lock, vars }
         }
     }
 
@@ -362,14 +369,15 @@ mod tests {
             );
 
             assert!(cfg.join("hypr/inerium/rules.lua").is_file());
-            assert!(cfg.join("mako/config").is_file());
+            assert!(cfg.join("kitty/kitty.conf").is_file());
             assert!(cfg.join("hypr/hyprpaper.conf").is_file());
             assert!(data.join("inerium/wallpapers/.wallpapers_initialized").is_file());
-            assert!(cfg.join("mako/colors").is_file());
+            assert!(cfg.join("inerium/current.json").is_file());
+            assert!(cfg.join("inerium/generated/colors.lua").is_file());
             assert!(!cfg.join("waybar").exists());
 
             // Modify Zone 3 user file and tamper with Zone 1
-            fs::write(cfg.join("mako/config"), "# user custom mako\n").unwrap();
+            fs::write(cfg.join("kitty/kitty.conf"), "# user custom kitty\n").unwrap();
             fs::write(cfg.join("hypr/inerium/rules.lua"), "-- stale\n").unwrap();
 
             // 3. Second init preserves Zone 3, but updates Zone 1
@@ -383,8 +391,8 @@ mod tests {
             .unwrap();
 
             assert_eq!(
-                fs::read_to_string(cfg.join("mako/config")).unwrap(),
-                "# user custom mako\n"
+                fs::read_to_string(cfg.join("kitty/kitty.conf")).unwrap(),
+                "# user custom kitty\n"
             );
             assert_ne!(
                 fs::read_to_string(cfg.join("hypr/inerium/rules.lua")).unwrap(),

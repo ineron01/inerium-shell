@@ -18,6 +18,7 @@ const INERIUM_BINS: &[&str] = &[
     "inerium-greeter",
     "msi-fan-regulator",
     "inerium-askpass",
+    "inerium-notifyd",
 ];
 
 const SHADOW_CHECK_BINS: &[&str] = &[
@@ -39,6 +40,7 @@ const SHADOW_CHECK_BINS: &[&str] = &[
     "inerium-theme",
     "set-wallpaper",
     "inerium-askpass",
+    "inerium-notifyd",
     "inerium-browser",
     "hypr-screenshot",
     "inerium-abi-check",
@@ -46,14 +48,14 @@ const SHADOW_CHECK_BINS: &[&str] = &[
 
 const CORE_USER_UNITS: &[&str] = &[
     "inerium-bar.service",
-    "mako.service",
+    "inerium-notify.service",
     "inerium-polkit.service",
     "inerium-popups.service",
 ];
 
 const SHADOW_CHECK_UNITS: &[&str] = &[
     "inerium-bar.service",
-    "mako.service",
+    "inerium-notify.service",
     "inerium-polkit.service",
     "inerium-popups.service",
     "inerium-updates.service",
@@ -72,6 +74,10 @@ const DEPRECATED_OSD_UNITS: &[&str] = &[
 const DEPRECATED_LAUNCHER_UNITS: &[&str] = &[
     "inerium-desktop-indexer.path",
     "inerium-desktop-indexer.service",
+];
+
+const DEPRECATED_NOTIFY_UNITS: &[&str] = &[
+    "mako.service",
 ];
 
 #[derive(Default)]
@@ -114,51 +120,6 @@ fn backup_file(path: &Path) -> Result<PathBuf, String> {
     let bak = path.with_file_name(format!("{name}.bak.{ts}"));
     fs::copy(path, &bak).map_err(|e| format!("failed to backup {}: {e}", path.display()))?;
     Ok(bak)
-}
-
-/// Checks if mako config contains an active `include=` directive pointing to `mako/colors`.
-pub fn mako_has_colors_include(content: &str) -> bool {
-    content.lines().any(|line| {
-        let trimmed = line.trim();
-        !trimmed.starts_with('#')
-            && trimmed.starts_with("include")
-            && trimmed
-                .split_once('=')
-                .is_some_and(|(k, v)| k.trim() == "include" && v.contains("mako/colors"))
-    })
-}
-
-/// Inserts `include=~/.config/mako/colors` at the end of the global section (before first `[section]`).
-pub fn insert_mako_colors_include(content: &str) -> String {
-    let include_line = "include=~/.config/mako/colors";
-    let mut out = Vec::new();
-    let mut inserted = false;
-
-    for line in content.lines() {
-        let trimmed = line.trim();
-        if !inserted && trimmed.starts_with('[') && trimmed.ends_with(']') {
-            if out.last().is_some_and(|l: &&str| !l.trim().is_empty()) {
-                out.push("");
-            }
-            out.push(include_line);
-            out.push("");
-            inserted = true;
-        }
-        out.push(line);
-    }
-
-    if !inserted {
-        if out.last().is_some_and(|l: &&str| !l.trim().is_empty()) {
-            out.push("");
-        }
-        out.push(include_line);
-    }
-
-    let mut joined = out.join("\n");
-    if content.ends_with('\n') || !joined.ends_with('\n') {
-        joined.push('\n');
-    }
-    joined
 }
 
 /// Checks if `hyprland.lua` loads `inerium.rules` (ignoring Lua line comments).
@@ -736,61 +697,7 @@ fn check_shadowing(home: &Path, fix: bool, counters: &mut CheckCounters) {
 }
 
 fn check_config_bridges(cfg_dir: &Path, fix: bool, counters: &mut CheckCounters) {
-    // 1. Mako config include
-    let mako_cfg = cfg_dir.join("mako/config");
-    if !mako_cfg.exists() {
-        counters.warn(&format!("{} {}", tr("Missing", "Отсутствует"), mako_cfg.display()));
-    } else if let Ok(content) = fs::read_to_string(&mako_cfg) {
-        if mako_has_colors_include(&content) {
-            counters.ok(tr(
-                "Mako config includes ~/.config/mako/colors",
-                "Конфиг Mako подключает ~/.config/mako/colors",
-            ));
-        } else if fix && mako_cfg.is_symlink() {
-            counters.warn(&format!(
-                "{} ({})",
-                mako_cfg.display(),
-                tr(
-                    "symlink is not edited automatically",
-                    "симлинк не редактируется автоматически"
-                )
-            ));
-        } else if fix {
-            match backup_file(&mako_cfg) {
-                Ok(bak) => {
-                    let patched = insert_mako_colors_include(&content);
-                    if let Err(e) = fs::write(&mako_cfg, patched) {
-                        counters.fail(&format!(
-                            "{} {}: {e}",
-                            tr("Failed to update", "Не удалось обновить"),
-                            mako_cfg.display()
-                        ));
-                    } else {
-                        counters.ok(&format!(
-                            "{} {} ({}: {})",
-                            tr("Added include=~/.config/mako/colors to", "Добавлен include=~/.config/mako/colors в"),
-                            mako_cfg.display(),
-                            tr("backup", "бэкап"),
-                            bak.display()
-                        ));
-                    }
-                }
-                Err(e) => counters.fail(&e),
-            }
-        } else {
-            counters.warn(&format!(
-                "{} {} ({})",
-                mako_cfg.display(),
-                tr(
-                    "missing 'include=~/.config/mako/colors'",
-                    "не содержит 'include=~/.config/mako/colors'"
-                ),
-                tr("run 'inerium check --fix'", "запустите 'inerium check --fix'")
-            ));
-        }
-    }
-
-    // 2. Hyprland technical layer (Zone 1 / system layer)
+    // 1. Hyprland technical layer (Zone 1 / system layer)
     let hypr_rules = cfg_dir.join("hypr/inerium/rules.lua");
     let asset_root = super::init::resolve_asset_root();
     let system_rules_ok = asset_root
@@ -977,10 +884,6 @@ fn check_config_bridges(cfg_dir: &Path, fix: bool, counters: &mut CheckCounters)
     let cur_json = cfg_dir.join("inerium/current.json");
     if !cur_json.exists() {
         missing_theme.push(cur_json);
-    }
-    let mako_colors = cfg_dir.join("mako/colors");
-    if !mako_colors.exists() {
-        missing_theme.push(mako_colors);
     }
     let gen_hypr_colors = inerium_theme::hypr_colors_lua_path();
     let legacy_hypr_colors = cfg_dir.join("hypr/config/colors.lua");
@@ -1251,6 +1154,72 @@ fn cleanup_waybar_dropins(home: &Path, fix: bool, counters: &mut CheckCounters) 
     removed_any
 }
 
+fn cleanup_mako_dropins(home: &Path, fix: bool, counters: &mut CheckCounters) -> bool {
+    let mut removed_any = false;
+    let dropin_dir = home.join(".config/systemd/user/mako.service.d");
+    let p = dropin_dir.join("slice.conf");
+    if p.exists() || p.is_symlink() {
+        if fix {
+            match clean_shadow_path(&p, home) {
+                Ok(true) => {
+                    removed_any = true;
+                    counters.ok(&format!(
+                        "{}: {}",
+                        tr(
+                            "Removed deprecated mako drop-in",
+                            "Удалён устаревший drop-in mako"
+                        ),
+                        p.display()
+                    ));
+                }
+                Ok(false) => {
+                    counters.warn(&format!(
+                        "{}: {} ({})",
+                        tr(
+                            "Skipped dev-repo drop-in symlink",
+                            "Пропущен симлинк drop-in из dev-репо"
+                        ),
+                        p.display(),
+                        tr(
+                            "remove manually if unused",
+                            "удалите вручную, если не используется"
+                        )
+                    ));
+                }
+                Err(e) => {
+                    counters.fail(&format!(
+                        "{}: {} ({e})",
+                        tr(
+                            "Failed to remove deprecated drop-in",
+                            "Не удалось удалить устаревший drop-in"
+                        ),
+                        p.display()
+                    ));
+                }
+            }
+        } else {
+            counters.warn(&format!(
+                "{}: {} ({})",
+                tr(
+                    "Deprecated mako drop-in present",
+                    "Обнаружен устаревший drop-in mako"
+                ),
+                p.display(),
+                tr("run 'inerium check --fix'", "запустите 'inerium check --fix'")
+            ));
+        }
+    }
+    if fix
+        && dropin_dir.is_dir()
+        && !dropin_dir.is_symlink()
+        && fs::read_dir(&dropin_dir).is_ok_and(|mut it| it.next().is_none())
+        && fs::remove_dir(&dropin_dir).is_ok()
+    {
+        removed_any = true;
+    }
+    removed_any
+}
+
 fn check_systemd_units(home: &Path, fix: bool, counters: &mut CheckCounters) {
     for &unit in CORE_USER_UNITS {
         let Ok(out) = Command::new("systemctl")
@@ -1296,6 +1265,7 @@ fn check_systemd_units(home: &Path, fix: bool, counters: &mut CheckCounters) {
         .iter()
         .chain(DEPRECATED_OSD_UNITS.iter())
         .chain(DEPRECATED_LAUNCHER_UNITS.iter())
+        .chain(DEPRECATED_NOTIFY_UNITS.iter())
     {
         let Ok(enabled_out) = Command::new("systemctl")
             .args(["--user", "is-enabled", unit])
@@ -1344,6 +1314,7 @@ fn check_systemd_units(home: &Path, fix: bool, counters: &mut CheckCounters) {
         .iter()
         .chain(DEPRECATED_OSD_UNITS.iter())
         .chain(DEPRECATED_LAUNCHER_UNITS.iter())
+        .chain(DEPRECATED_NOTIFY_UNITS.iter())
     {
         let residual_paths = [
             home.join(".config/systemd/user").join(unit),
@@ -1393,6 +1364,9 @@ fn check_systemd_units(home: &Path, fix: bool, counters: &mut CheckCounters) {
     }
 
     if cleanup_waybar_dropins(home, fix, counters) {
+        removed_any_unit = true;
+    }
+    if cleanup_mako_dropins(home, fix, counters) {
         removed_any_unit = true;
     }
 
@@ -1553,22 +1527,44 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_mako_include_detection_and_insertion() {
-        let without = "width=360\nanchor=top-right\n\n[urgency=low]\ndefault-timeout=3000\n";
-        assert!(!mako_has_colors_include(without));
+    fn test_cleanup_mako_dropins_and_notify_units() {
+        assert!(CORE_USER_UNITS.contains(&"inerium-notify.service"));
+        assert!(!CORE_USER_UNITS.contains(&"mako.service"));
+        assert!(DEPRECATED_NOTIFY_UNITS.contains(&"mako.service"));
+        assert!(INERIUM_BINS.contains(&"inerium-notifyd"));
 
-        let patched = insert_mako_colors_include(without);
-        assert!(mako_has_colors_include(&patched));
-        let inc_idx = patched.find("include=~/.config/mako/colors").unwrap();
-        let sec_idx = patched.find("[urgency=low]").unwrap();
-        assert!(inc_idx < sec_idx, "include must appear before first section");
+        let base = std::env::temp_dir().join(format!("inerium_test_mako_dropins_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
 
-        let no_sections = "width=360\nanchor=top-right\n";
-        let patched_eof = insert_mako_colors_include(no_sections);
-        assert!(mako_has_colors_include(&patched_eof));
+        // Regular drop-in file + empty folder are removed
+        let home1 = base.join("h1");
+        let dropin_dir1 = home1.join(".config/systemd/user/mako.service.d");
+        fs::create_dir_all(&dropin_dir1).unwrap();
+        let slice_conf = dropin_dir1.join("slice.conf");
+        fs::write(&slice_conf, "[Service]\nSlice=app-graphical.slice\n").unwrap();
 
-        let commented = "# include=~/.config/mako/colors\nwidth=360\n";
-        assert!(!mako_has_colors_include(commented));
+        let mut counters1 = CheckCounters::default();
+        assert!(cleanup_mako_dropins(&home1, true, &mut counters1));
+        assert!(!slice_conf.exists());
+        assert!(!dropin_dir1.exists());
+
+        // Dev-repo symlink is preserved
+        let home2 = base.join("h2");
+        let repo_dropin = home2.join("Repos/inerium-shell/config/systemd/user/mako.service.d");
+        let dropin_dir2 = home2.join(".config/systemd/user/mako.service.d");
+        fs::create_dir_all(&repo_dropin).unwrap();
+        fs::create_dir_all(&dropin_dir2).unwrap();
+        let dev_target = repo_dropin.join("slice.conf");
+        fs::write(&dev_target, "[Service]\n").unwrap();
+        let sym_slice = dropin_dir2.join("slice.conf");
+        std::os::unix::fs::symlink(&dev_target, &sym_slice).unwrap();
+
+        let mut counters2 = CheckCounters::default();
+        assert!(!cleanup_mako_dropins(&home2, true, &mut counters2));
+        assert!(sym_slice.is_symlink());
+        assert!(dropin_dir2.exists());
+
+        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]
