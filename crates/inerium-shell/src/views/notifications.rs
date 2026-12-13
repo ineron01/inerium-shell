@@ -57,6 +57,7 @@ struct NotifState {
     dnd: bool,
     dnd_busy: bool,
     daemon_ok: bool,
+    history_enabled: bool,
     loaded_once: bool,
     items: Vec<StoredNotification>,
     last_sig: NotifSig,
@@ -245,6 +246,7 @@ fn build_icon_widget(item: &StoredNotification) -> Option<gtk4::Image> {
         img.add_css_class("notif-icon");
         img.set_pixel_size(32);
         img.set_valign(Align::Start);
+        img.set_visible(false);
 
         let path_buf = PathBuf::from(abs_path);
         let img_weak = img.downgrade();
@@ -262,6 +264,7 @@ fn build_icon_widget(item: &StoredNotification) -> Option<gtk4::Image> {
                     stride,
                 );
                 img.set_paintable(Some(&tex));
+                img.set_visible(true);
             }
         });
 
@@ -458,9 +461,11 @@ fn sync_header_ui(widgets: &ViewWidgets, state: &NotifState) {
         widgets.dnd_btn.set_css_classes(&["cc-chip"]);
     }
     widgets.dnd_btn.set_sensitive(!state.dnd_busy);
+    let show_clear = !state.daemon_ok || state.history_enabled;
+    widgets.clear_btn.set_visible(show_clear);
     widgets
         .clear_btn
-        .set_sensitive(state.daemon_ok && !state.items.is_empty());
+        .set_sensitive(state.daemon_ok && state.history_enabled && !state.items.is_empty());
 }
 
 fn rebuild_list(widgets: &ViewWidgets, state: &NotifState, tx: &async_channel::Sender<NotifMsg>) {
@@ -477,6 +482,17 @@ fn rebuild_list(widgets: &ViewWidgets, state: &NotifState, tx: &async_channel::S
             tr(
                 "Notification daemon is not running",
                 "Демон уведомлений не запущен",
+            ),
+        ));
+        return;
+    }
+
+    if !state.history_enabled {
+        widgets.list_box.append(&build_empty_state(
+            "",
+            tr(
+                "Notification history is disabled in Settings",
+                "История уведомлений отключена в настройках",
             ),
         ));
         return;
@@ -666,6 +682,7 @@ where
         dnd: false,
         dnd_busy: false,
         daemon_ok: true,
+        history_enabled: true,
         loaded_once: false,
         items: Vec::new(),
         last_sig: Vec::new(),
@@ -743,16 +760,20 @@ where
                         match result {
                             Ok((status, items)) => {
                                 let new_sig = compute_sig(&items);
-                                let changed = first_load
+                                let list_changed = first_load
                                     || !state.daemon_ok
-                                    || state.dnd != status.dnd
+                                    || state.history_enabled != status.history_enabled
                                     || state.last_sig != new_sig;
+                                let header_changed = list_changed || state.dnd != status.dnd;
                                 state.daemon_ok = true;
                                 state.dnd = status.dnd;
+                                state.history_enabled = status.history_enabled;
                                 state.items = items;
                                 state.last_sig = new_sig;
-                                if changed {
+                                if header_changed {
                                     sync_header_ui(&widgets, &state);
+                                }
+                                if list_changed {
                                     rebuild_list(&widgets, &state, &tx);
                                 }
                             }

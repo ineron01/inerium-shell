@@ -102,7 +102,11 @@ pub fn start_backend(ui_tx: async_channel::Sender<UiEvent>) -> Result<BackendHan
                     }
                 };
 
-                let store = Arc::new(Mutex::new(NotifyStore::new(icon_dir.clone())));
+                let cfg = inerium_tools::notifications::load_notifications_config();
+                let store = Arc::new(Mutex::new(NotifyStore::with_config(
+                    icon_dir.clone(),
+                    cfg,
+                )));
                 let bar = BarRefreshNotifier::new();
 
                 let conn = match start_dbus_service(

@@ -11,13 +11,153 @@
 //! Synchronous IPC protocol and client for `inerium-notifyd`.
 
 use serde::{Deserialize, Serialize};
-use std::io::{BufRead, BufReader, Read, Write};
+use std::fs::{self, OpenOptions};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
+
+static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+pub const DEFAULT_MAX_HISTORY: usize = 50;
+pub const MIN_MAX_HISTORY: usize = 5;
+pub const MAX_MAX_HISTORY: usize = 200;
 
 const IPC_TIMEOUT: Duration = Duration::from_millis(300);
 const MAX_RESPONSE_BYTES: u64 = 2 * 1024 * 1024;
+
+/// Configuration for `inerium-notifyd` notification history (`~/.config/inerium/notifications.toml`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NotificationsConfig {
+    pub history_enabled: bool,
+    pub max_history: usize,
+}
+
+impl Default for NotificationsConfig {
+    fn default() -> Self {
+        Self {
+            history_enabled: true,
+            max_history: DEFAULT_MAX_HISTORY,
+        }
+    }
+}
+
+impl NotificationsConfig {
+    /// Clamps `max_history` into `MIN_MAX_HISTORY..=MAX_MAX_HISTORY`.
+    pub fn normalized(mut self) -> Self {
+        self.max_history = self.max_history.clamp(MIN_MAX_HISTORY, MAX_MAX_HISTORY);
+        self
+    }
+}
+
+/// Returns the default path to `notifications.toml`.
+pub fn notifications_toml_path() -> PathBuf {
+    inerium_hw::sysfs::config_dir().join("inerium/notifications.toml")
+}
+
+/// Parses a `NotificationsConfig` from a TOML string and normalizes limits.
+pub fn parse_notifications_toml(raw: &str) -> Result<NotificationsConfig, String> {
+    toml::from_str::<NotificationsConfig>(raw)
+        .map(NotificationsConfig::normalized)
+        .map_err(|e| format!("Failed to parse notifications.toml: {e}"))
+}
+
+/// Loads `NotificationsConfig` from `path`, falling back to `Default` on missing/invalid files.
+pub fn load_notifications_config_from(path: &Path) -> NotificationsConfig {
+    let raw = match fs::read_to_string(path) {
+        Ok(content) => content,
+        Err(err) if err.kind() == ErrorKind::NotFound => return NotificationsConfig::default(),
+        Err(err) => {
+            eprintln!(
+                "inerium-tools: failed to read {}: {err}; using default NotificationsConfig",
+                path.display()
+            );
+            return NotificationsConfig::default();
+        }
+    };
+
+    match parse_notifications_toml(&raw) {
+        Ok(cfg) => cfg,
+        Err(err) => {
+            eprintln!(
+                "inerium-tools: {err} ({}); using default NotificationsConfig",
+                path.display()
+            );
+            NotificationsConfig::default()
+        }
+    }
+}
+
+/// Loads `NotificationsConfig` from the default config path.
+pub fn load_notifications_config() -> NotificationsConfig {
+    load_notifications_config_from(&notifications_toml_path())
+}
+
+fn ensure_not_symlink(path: &Path) -> Result<(), String> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            Err(format!("Refusing to write through symlink: {}", path.display()))
+        }
+        Ok(_) | Err(_) => Ok(()),
+    }
+}
+
+/// Atomically writes `cfg` as TOML to `path` via a unique temporary file in the same directory.
+pub fn save_notifications_config_to(path: &Path, cfg: &NotificationsConfig) -> Result<(), String> {
+    ensure_not_symlink(path)?;
+
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent)
+        .map_err(|e| format!("Failed to create config directory {}: {e}", parent.display()))?;
+
+    let normalized = cfg.clone().normalized();
+    let toml_str = toml::to_string_pretty(&normalized)
+        .map_err(|e| format!("Failed to serialize NotificationsConfig: {e}"))?;
+
+    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("notifications.toml");
+    let tmp_path = parent.join(format!(".{file_name}.tmp.{}.{seq}", std::process::id()));
+
+    let write_res = (|| -> std::io::Result<()> {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp_path)?;
+        file.write_all(toml_str.as_bytes())?;
+        file.sync_all()?;
+        Ok(())
+    })();
+
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!("Failed to save {}: {err}", path.display()));
+    }
+
+    if let Err(err) = ensure_not_symlink(path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+
+    if let Err(err) = fs::rename(&tmp_path, path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!("Failed to save {}: {err}", path.display()));
+    }
+
+    Ok(())
+}
+
+/// Saves `cfg` to the default `notifications.toml` path.
+pub fn save_notifications_config(cfg: &NotificationsConfig) -> Result<(), String> {
+    save_notifications_config_to(&notifications_toml_path(), cfg)
+}
 
 /// Returns the IPC socket path for `inerium-notifyd`.
 pub fn notifyd_sock_path() -> PathBuf {
@@ -79,12 +219,29 @@ pub struct StoredNotification {
     pub resident: bool,
 }
 
+fn default_true() -> bool {
+    true
+}
+
 /// Current status summary of `inerium-notifyd`.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NotifyStatus {
     pub dnd: bool,
     pub unread: usize,
     pub total: usize,
+    #[serde(default = "default_true")]
+    pub history_enabled: bool,
+}
+
+impl Default for NotifyStatus {
+    fn default() -> Self {
+        Self {
+            dnd: false,
+            unread: 0,
+            total: 0,
+            history_enabled: true,
+        }
+    }
 }
 
 /// IPC request messages accepted by `inerium-notifyd`.
@@ -101,6 +258,7 @@ pub enum NotifyRequest {
     InvokeAction { id: u32, action_key: String },
     ReloadTheme,
     ReloadAppearance,
+    ReloadConfig,
 }
 
 /// IPC response messages returned by `inerium-notifyd`.
@@ -127,6 +285,7 @@ pub fn parse_notify_request(line: &str) -> Result<NotifyRequest, String> {
     match trimmed {
         "reload-theme" => Ok(NotifyRequest::ReloadTheme),
         "reload-appearance" => Ok(NotifyRequest::ReloadAppearance),
+        "reload-config" => Ok(NotifyRequest::ReloadConfig),
         _ => serde_json::from_str::<NotifyRequest>(trimmed)
             .map_err(|e| format!("invalid notification IPC request: {e}")),
     }
@@ -246,6 +405,14 @@ pub fn send_reload_appearance() -> bool {
     )
 }
 
+/// Asks `inerium-notifyd` to reload `notifications.toml`, returning `true` on `Ok`.
+pub fn send_reload_config() -> bool {
+    matches!(
+        send_request(&NotifyRequest::ReloadConfig),
+        Ok(NotifyResponse::Ok)
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -290,6 +457,7 @@ mod tests {
             },
             NotifyRequest::ReloadTheme,
             NotifyRequest::ReloadAppearance,
+            NotifyRequest::ReloadConfig,
         ];
 
         for req in &requests {
@@ -306,6 +474,7 @@ mod tests {
             dnd: true,
             unread: 3,
             total: 5,
+            history_enabled: false,
         };
         let item = StoredNotification {
             id: 10,
@@ -359,6 +528,10 @@ mod tests {
             parse_notify_request(" reload-appearance \n").expect("trimmed reload-appearance"),
             NotifyRequest::ReloadAppearance
         );
+        assert_eq!(
+            parse_notify_request("reload-config").expect("plain reload-config"),
+            NotifyRequest::ReloadConfig
+        );
         assert!(parse_notify_request("").is_err());
         assert!(parse_notify_request("   \n\t ").is_err());
         assert!(parse_notify_request("{not valid json").is_err());
@@ -399,6 +572,7 @@ mod tests {
                 dnd: true,
                 unread: 2,
                 total: 4,
+                history_enabled: true,
             });
             let mut json = serde_json::to_string(&resp).expect("serialize response");
             json.push('\n');
@@ -415,9 +589,79 @@ mod tests {
                 dnd: true,
                 unread: 2,
                 total: 4,
+                history_enabled: true,
             })
         );
 
         server.join().expect("server thread finishes");
+    }
+
+    #[test]
+    fn parse_notifications_toml_defaults_partial_and_clamping() {
+        let empty = parse_notifications_toml("").expect("empty TOML parses");
+        assert_eq!(empty, NotificationsConfig::default());
+        assert!(empty.history_enabled);
+        assert_eq!(empty.max_history, DEFAULT_MAX_HISTORY);
+
+        let partial = parse_notifications_toml("history_enabled = false\n").expect("partial TOML");
+        assert!(!partial.history_enabled);
+        assert_eq!(partial.max_history, DEFAULT_MAX_HISTORY);
+
+        let low = parse_notifications_toml("max_history = 1\n").expect("low max_history");
+        assert_eq!(low.max_history, MIN_MAX_HISTORY);
+
+        let high = parse_notifications_toml("max_history = 999\n").expect("high max_history");
+        assert_eq!(high.max_history, MAX_MAX_HISTORY);
+    }
+
+    #[test]
+    fn save_and_load_notifications_config_roundtrip_and_rejects_symlink() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "inerium_notif_cfg_test_{}_{}",
+            std::process::id(),
+            nanos
+        ));
+        fs::create_dir_all(&dir).expect("create temp dir");
+
+        let cfg_path = dir.join("notifications.toml");
+        let missing = load_notifications_config_from(&cfg_path);
+        assert_eq!(missing, NotificationsConfig::default());
+
+        let custom = NotificationsConfig {
+            history_enabled: false,
+            max_history: 120,
+        };
+        save_notifications_config_to(&cfg_path, &custom).expect("save config");
+        let loaded = load_notifications_config_from(&cfg_path);
+        assert_eq!(loaded, custom);
+
+        let target = dir.join("real.toml");
+        fs::write(&target, "").expect("create symlink target");
+        let symlink_path = dir.join("symlink.toml");
+        std::os::unix::fs::symlink(&target, &symlink_path).expect("create symlink");
+        let err = save_notifications_config_to(&symlink_path, &custom)
+            .expect_err("refuse to write through symlink");
+        assert!(err.contains("symlink"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn notify_status_legacy_json_defaults_history_enabled_true() {
+        let legacy = r#"{"dnd":false,"unread":1,"total":2}"#;
+        let parsed: NotifyStatus = serde_json::from_str(legacy).expect("parse legacy status");
+        assert_eq!(
+            parsed,
+            NotifyStatus {
+                dnd: false,
+                unread: 1,
+                total: 2,
+                history_enabled: true,
+            }
+        );
     }
 }

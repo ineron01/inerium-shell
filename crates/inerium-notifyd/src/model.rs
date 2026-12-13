@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use inerium_tools::notifications::{
-    NotificationAction, NotificationUrgency, NotifyStatus, StoredNotification,
+    NotificationAction, NotificationUrgency, NotificationsConfig, NotifyStatus, StoredNotification,
 };
 use zbus::zvariant::{OwnedValue, Value};
 
@@ -479,6 +479,8 @@ fn now_unix_secs() -> u64 {
 pub struct NotifyStore {
     next_id: u32,
     dnd: bool,
+    history_enabled: bool,
+    max_history: usize,
     history: VecDeque<StoredNotification>,
     owned_icons: HashMap<u32, PathBuf>,
     dbus_open_ids: HashSet<u32>,
@@ -486,12 +488,20 @@ pub struct NotifyStore {
 }
 
 impl NotifyStore {
-    /// Creates a new empty [`NotifyStore`] using `icon_dir` for cached PNG thumbnails.
+    /// Creates a new empty [`NotifyStore`] with default configuration.
     pub fn new(icon_dir: PathBuf) -> Self {
+        Self::with_config(icon_dir, NotificationsConfig::default())
+    }
+
+    /// Creates a new empty [`NotifyStore`] using `icon_dir` and normalized `cfg`.
+    pub fn with_config(icon_dir: PathBuf, cfg: NotificationsConfig) -> Self {
+        let cfg = cfg.normalized();
         Self {
             next_id: 1,
             dnd: false,
-            history: VecDeque::with_capacity(MAX_HISTORY),
+            history_enabled: cfg.history_enabled,
+            max_history: cfg.max_history,
+            history: VecDeque::with_capacity(cfg.max_history),
             owned_icons: HashMap::new(),
             dbus_open_ids: HashSet::new(),
             icon_dir,
@@ -505,6 +515,7 @@ impl NotifyStore {
             dnd: self.dnd,
             unread,
             total: self.history.len(),
+            history_enabled: self.history_enabled,
         }
     }
 
@@ -553,12 +564,12 @@ impl NotifyStore {
             resident: incoming.hints.resident,
         };
 
-        if !incoming.hints.transient {
+        if self.history_enabled && !incoming.hints.transient {
             if let Some(pos) = self.history.iter().position(|item| item.id == id) {
                 let _ = self.history.remove(pos);
             }
             self.history.push_front(notification.clone());
-            while self.history.len() > MAX_HISTORY {
+            while self.history.len() > self.max_history {
                 if let Some(evicted) = self.history.pop_back() {
                     self.remove_owned_icon(evicted.id);
                 }
@@ -569,7 +580,7 @@ impl NotifyStore {
 
         if self.dnd {
             self.dbus_open_ids.remove(&id);
-            if incoming.hints.transient {
+            if !self.history_enabled || incoming.hints.transient {
                 self.remove_owned_icon(id);
             }
             PushOutcome {
@@ -663,6 +674,43 @@ impl NotifyStore {
     pub fn toggle_dnd(&mut self) -> NotifyStatus {
         self.dnd = !self.dnd;
         self.status()
+    }
+
+    /// Applies a new [`NotificationsConfig`], clearing or trimming history as needed.
+    /// Returns `true` if `history_enabled`, `max_history`, or history length changed.
+    pub fn apply_config(&mut self, cfg: NotificationsConfig) -> bool {
+        let cfg = cfg.normalized();
+        let prev_enabled = self.history_enabled;
+        let prev_max = self.max_history;
+        let prev_len = self.history.len();
+
+        self.history_enabled = cfg.history_enabled;
+        self.max_history = cfg.max_history;
+
+        if !self.history_enabled {
+            self.history.clear();
+            let stale_ids: Vec<u32> = self
+                .owned_icons
+                .keys()
+                .copied()
+                .filter(|id| !self.dbus_open_ids.contains(id))
+                .collect();
+            for id in stale_ids {
+                self.remove_owned_icon(id);
+            }
+        } else {
+            while self.history.len() > self.max_history {
+                if let Some(evicted) = self.history.pop_back()
+                    && !self.dbus_open_ids.contains(&evicted.id)
+                {
+                    self.remove_owned_icon(evicted.id);
+                }
+            }
+        }
+
+        prev_enabled != self.history_enabled
+            || prev_max != self.max_history
+            || prev_len != self.history.len()
     }
 
     /// Returns whether the stored notification with `id` has `resident == true`.
@@ -1017,5 +1065,112 @@ mod tests {
         let mut negative_val: HashMap<String, OwnedValue> = HashMap::new();
         negative_val.insert("value".to_string(), OwnedValue::from(-10i32));
         assert_eq!(parse_hints(&negative_val).progress, Some(0));
+    }
+
+    #[test]
+    fn history_disabled_skips_storage_and_cleans_icons_on_expire() {
+        let dir = TempDir::new("history-disabled");
+        let cfg = NotificationsConfig {
+            history_enabled: false,
+            max_history: 50,
+        };
+        let mut store = NotifyStore::with_config(dir.0.join("cache"), cfg);
+
+        let mut incoming = make_incoming("toast-only");
+        incoming.hints.image_data = Some(RawImageData {
+            width: 2,
+            height: 2,
+            rowstride: 6,
+            has_alpha: false,
+            bits_per_sample: 8,
+            channels: 3,
+            data: vec![100; 12],
+        });
+
+        let out = store.push_notify(incoming);
+        assert!(out.show_toast);
+        let status = store.status();
+        assert_eq!(status.total, 0);
+        assert!(!status.history_enabled);
+
+        let icon_path = PathBuf::from(out.notification.image_path.expect("owned icon path"));
+        assert!(icon_path.exists());
+
+        assert!(store.mark_toast_expired(out.notification.id));
+        assert!(!icon_path.exists());
+    }
+
+    #[test]
+    fn apply_config_disabling_history_clears_stored_items_and_keeps_open_toast_icon() {
+        let dir = TempDir::new("apply-disable");
+        let mut store = NotifyStore::new(dir.0.join("cache"));
+
+        let mut first = make_incoming("first");
+        first.hints.image_data = Some(RawImageData {
+            width: 2,
+            height: 2,
+            rowstride: 6,
+            has_alpha: false,
+            bits_per_sample: 8,
+            channels: 3,
+            data: vec![50; 12],
+        });
+        let first_out = store.push_notify(first);
+        let first_icon = PathBuf::from(first_out.notification.image_path.expect("first icon"));
+        assert!(store.mark_toast_expired(first_out.notification.id));
+
+        let mut second = make_incoming("second");
+        second.hints.image_data = Some(RawImageData {
+            width: 2,
+            height: 2,
+            rowstride: 6,
+            has_alpha: false,
+            bits_per_sample: 8,
+            channels: 3,
+            data: vec![80; 12],
+        });
+        let second_out = store.push_notify(second);
+        let second_icon = PathBuf::from(second_out.notification.image_path.expect("second icon"));
+
+        assert_eq!(store.status().total, 2);
+        assert!(first_icon.exists());
+        assert!(second_icon.exists());
+
+        let changed = store.apply_config(NotificationsConfig {
+            history_enabled: false,
+            max_history: 50,
+        });
+        assert!(changed);
+        assert_eq!(store.status().total, 0);
+        assert!(!store.status().history_enabled);
+        assert!(!first_icon.exists());
+        assert!(second_icon.exists());
+
+        assert!(store.mark_toast_expired(second_out.notification.id));
+        assert!(!second_icon.exists());
+    }
+
+    #[test]
+    fn apply_config_shrinking_max_history_trims_oldest() {
+        let dir = TempDir::new("apply-shrink");
+        let mut store = NotifyStore::new(dir.0.join("cache"));
+
+        for i in 1..=8 {
+            let out = store.push_notify(make_incoming(&format!("n{i}")));
+            assert!(store.mark_toast_expired(out.notification.id));
+        }
+        assert_eq!(store.status().total, 8);
+
+        let changed = store.apply_config(NotificationsConfig {
+            history_enabled: true,
+            max_history: 5,
+        });
+        assert!(changed);
+
+        let (status, items) = store.list();
+        assert_eq!(status.total, 5);
+        assert_eq!(items.len(), 5);
+        assert_eq!(items[0].summary, "n8");
+        assert_eq!(items[4].summary, "n4");
     }
 }

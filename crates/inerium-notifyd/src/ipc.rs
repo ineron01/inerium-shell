@@ -245,6 +245,21 @@ async fn dispatch_request(req: NotifyRequest, ctx: &IpcContext) -> NotifyRespons
             let _ = ctx.ui_tx.send(UiEvent::ReloadAppearance).await;
             NotifyResponse::Ok
         }
+        NotifyRequest::ReloadConfig => {
+            let cfg = tokio::task::spawn_blocking(
+                inerium_tools::notifications::load_notifications_config,
+            )
+            .await
+            .unwrap_or_default();
+            let changed = {
+                let mut store = ctx.store.lock().await;
+                store.apply_config(cfg)
+            };
+            if changed {
+                ctx.bar.notify_notifications();
+            }
+            NotifyResponse::Ok
+        }
     }
 }
 
