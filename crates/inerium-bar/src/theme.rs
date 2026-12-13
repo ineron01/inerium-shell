@@ -590,6 +590,22 @@ window.bar-window decoration {
     color: @cc_red;
 }
 
+.ws-btn.special {
+    color: @cc_amber;
+    background-color: alpha(@cc_amber, 0.12);
+}
+
+.ws-btn.special:hover {
+    background-color: alpha(@cc_amber, 0.20);
+    color: @cc_fg_bright;
+}
+
+.ws-btn.special.active {
+    min-width: 28px;
+    background-color: alpha(@cc_amber, 0.28);
+    color: @cc_fg_bright;
+}
+
 .clock-btn {
     min-height: 0;
     min-width: 0;

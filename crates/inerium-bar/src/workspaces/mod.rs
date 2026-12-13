@@ -15,8 +15,9 @@ use gtk4::{Box as GtkBox, Button, EventControllerScroll, EventControllerScrollFl
 use serde::Deserialize;
 
 use self::model::{
-    HyprEvent, WorkspaceItem, WorkspaceSnapshot, build_focus_workspace_cmd,
-    build_scroll_workspace_cmd, parse_batch_snapshot, parse_hypr_event,
+    HyprEvent, RawWorkspaceRef, WorkspaceItem, WorkspaceSnapshot, build_focus_workspace_cmd,
+    build_scroll_workspace_cmd, build_toggle_special_cmd, is_hypr_ok_response,
+    parse_batch_snapshot, parse_hypr_event,
 };
 
 const RECONNECT_DELAY: Duration = Duration::from_secs(1);
@@ -26,12 +27,7 @@ const BATCH_QUERY: &str = "[[BATCH]]j/workspaces ; j/monitors";
 #[derive(Deserialize)]
 struct RawClient {
     address: String,
-    workspace: RawClientWorkspace,
-}
-
-#[derive(Deserialize)]
-struct RawClientWorkspace {
-    id: i32,
+    workspace: RawWorkspaceRef,
 }
 
 struct MonitorWsView {
@@ -122,6 +118,7 @@ impl WorkspacesController {
         let mon_name = connector.to_string();
         let weak_inner = Rc::downgrade(&self.inner);
         let scroll_tx = cmd_tx.clone();
+        let weak_for_scroll = Weak::clone(&weak_inner);
         scroll.connect_scroll(move |_, _, dy| {
             let next = if dy < 0.0 {
                 true
@@ -131,7 +128,7 @@ impl WorkspacesController {
                 return glib::Propagation::Proceed;
             };
 
-            let focused_monitor = weak_inner
+            let focused_monitor = weak_for_scroll
                 .upgrade()
                 .and_then(|rc| rc.borrow().snapshot.focused_monitor.clone());
             let cmd = build_scroll_workspace_cmd(&mon_name, focused_monitor.as_deref(), next);
@@ -140,7 +137,7 @@ impl WorkspacesController {
         });
         island.add_controller(scroll);
 
-        rebuild_buttons(&island, &initial_items, &cmd_tx);
+        rebuild_buttons(&island, &initial_items, &cmd_tx, &weak_inner);
         left_box.append(&island);
 
         let mut st = self.inner.borrow_mut();
@@ -182,12 +179,18 @@ fn apply_snapshot(inner: &Rc<RefCell<ControllerInner>>, snapshot: WorkspaceSnaps
         (updates, cmd_tx.clone())
     };
 
+    let weak_inner = Rc::downgrade(inner);
     for (container, items) in updates {
-        rebuild_buttons(&container, &items, &cmd_tx);
+        rebuild_buttons(&container, &items, &cmd_tx, &weak_inner);
     }
 }
 
-fn rebuild_buttons(container: &GtkBox, items: &[WorkspaceItem], cmd_tx: &mpsc::Sender<String>) {
+fn rebuild_buttons(
+    container: &GtkBox,
+    items: &[WorkspaceItem],
+    cmd_tx: &mpsc::Sender<String>,
+    weak_inner: &Weak<RefCell<ControllerInner>>,
+) {
     while let Some(child) = container.first_child() {
         container.remove(&child);
     }
@@ -203,18 +206,43 @@ fn rebuild_buttons(container: &GtkBox, items: &[WorkspaceItem], cmd_tx: &mpsc::S
         if item.is_urgent {
             classes.push("urgent");
         }
-        if item.windows == 0 && !item.is_active {
+        if item.is_special {
+            classes.push("special");
+        }
+        if item.windows == 0 && !item.is_active && !item.is_special {
             classes.push("empty");
         }
         btn.set_css_classes(&classes);
 
-        let tx = cmd_tx.clone();
-        let ws_id = item.id;
-        let ws_name = item.name.clone();
-        btn.connect_clicked(move |_| {
-            let cmd = build_focus_workspace_cmd(ws_id, &ws_name);
-            let _ = tx.send(cmd);
-        });
+        if item.is_special {
+            let base = inerium_i18n::tr("Scratchpad", "Карман");
+            let tip = if item.windows > 0 {
+                format!("{base} ({})", item.windows)
+            } else {
+                base.to_string()
+            };
+            btn.set_tooltip_text(Some(&tip));
+
+            let tx = cmd_tx.clone();
+            let mon = item.monitor.clone();
+            let ws_name = item.name.clone();
+            let weak = Weak::clone(weak_inner);
+            btn.connect_clicked(move |_| {
+                let focused_monitor = weak
+                    .upgrade()
+                    .and_then(|rc| rc.borrow().snapshot.focused_monitor.clone());
+                let cmd = build_toggle_special_cmd(&mon, focused_monitor.as_deref(), &ws_name);
+                let _ = tx.send(cmd);
+            });
+        } else {
+            let tx = cmd_tx.clone();
+            let ws_id = item.id;
+            let ws_name = item.name.clone();
+            btn.connect_clicked(move |_| {
+                let cmd = build_focus_workspace_cmd(ws_id, &ws_name);
+                let _ = tx.send(cmd);
+            });
+        }
 
         container.append(&btn);
     }
@@ -222,10 +250,28 @@ fn rebuild_buttons(container: &GtkBox, items: &[WorkspaceItem], cmd_tx: &mpsc::S
     container.set_visible(!items.is_empty());
 }
 
+fn log_dedup(last_err: &mut Option<String>, msg: String) {
+    if last_err.as_deref() != Some(msg.as_str()) {
+        eprintln!("{msg}");
+        *last_err = Some(msg);
+    }
+}
+
 fn spawn_dispatch_worker(cmd_rx: mpsc::Receiver<String>) {
     thread::spawn(move || {
         while let Ok(cmd) = cmd_rx.recv() {
-            let _ = inerium_tools::ipc::hyprland::send_command(&cmd);
+            match inerium_tools::ipc::hyprland::send_command(&cmd) {
+                Ok(resp) if !is_hypr_ok_response(&resp) => {
+                    eprintln!(
+                        "inerium-bar: Hyprland dispatch returned non-ok response for `{cmd}`: {}",
+                        resp.trim()
+                    );
+                }
+                Err(e) => {
+                    eprintln!("inerium-bar: Hyprland dispatch failed for `{cmd}`: {e}");
+                }
+                Ok(_) => {}
+            }
         }
     });
 }
@@ -236,23 +282,47 @@ fn spawn_socket2_listener(
     stop_flag: Arc<AtomicBool>,
 ) {
     thread::spawn(move || {
-        let mut urgent_ids: HashSet<i32> = HashSet::new();
+        let mut urgent_keys: HashSet<String> = HashSet::new();
         let mut last_snapshot: Option<WorkspaceSnapshot> = None;
+        let mut last_conn_err: Option<String> = None;
+        let mut last_refresh_err: Option<String> = None;
 
         while !stop_flag.load(Ordering::SeqCst) {
             let Some(sock_path) = inerium_tools::ipc::hyprland::get_socket2() else {
+                log_dedup(
+                    &mut last_conn_err,
+                    "inerium-bar: Hyprland socket2 not found".to_string(),
+                );
                 thread::sleep(RECONNECT_DELAY);
                 continue;
             };
 
-            let Ok(stream) = UnixStream::connect(&sock_path) else {
-                thread::sleep(RECONNECT_DELAY);
-                continue;
+            let stream = match UnixStream::connect(&sock_path) {
+                Ok(s) => {
+                    last_conn_err = None;
+                    s
+                }
+                Err(e) => {
+                    log_dedup(
+                        &mut last_conn_err,
+                        format!(
+                            "inerium-bar: failed to connect to Hyprland socket2 ({}): {e}",
+                            sock_path.display()
+                        ),
+                    );
+                    thread::sleep(RECONNECT_DELAY);
+                    continue;
+                }
             };
             let _ = stream.set_read_timeout(Some(SOCKET2_READ_TIMEOUT));
 
             // Initial snapshot upon connection.
-            if !refresh_and_send(&mut urgent_ids, &mut last_snapshot, &snap_tx) {
+            if !refresh_and_send(
+                &mut urgent_keys,
+                &mut last_snapshot,
+                &mut last_refresh_err,
+                &snap_tx,
+            ) {
                 break;
             }
             if let Some(code) = crate::modules::layout::query_current_layout() {
@@ -275,16 +345,22 @@ fn spawn_socket2_listener(
                             | HyprEvent::FocusedMon { .. }
                             | HyprEvent::CreateWorkspace(_)
                             | HyprEvent::DestroyWorkspace(_)
-                            | HyprEvent::MoveWorkspace { .. } => continue,
+                            | HyprEvent::MoveWorkspace { .. }
+                            | HyprEvent::ActiveSpecial { .. } => continue,
                             HyprEvent::Urgent { address } => {
-                                if let Some(ws_id) = resolve_urgent_workspace(&address) {
-                                    urgent_ids.insert(ws_id);
+                                if let Some(ws_key) = resolve_urgent_workspace(&address) {
+                                    urgent_keys.insert(ws_key);
                                 }
                             }
-                            HyprEvent::WorkspaceV2 { id, .. }
-                            | HyprEvent::FocusedMonV2 { workspace_id: id, .. }
-                            | HyprEvent::DestroyWorkspaceV2 { id, .. } => {
-                                urgent_ids.remove(&id);
+                            HyprEvent::WorkspaceV2 { key, .. }
+                            | HyprEvent::FocusedMonV2 { key, .. }
+                            | HyprEvent::DestroyWorkspaceV2 { key, .. } => {
+                                urgent_keys.remove(&key);
+                            }
+                            HyprEvent::ActiveSpecialV2 { key, .. } => {
+                                if !key.is_empty() {
+                                    urgent_keys.remove(&key);
+                                }
                             }
                             HyprEvent::ActiveLayout(payload) => {
                                 if let Some(code) =
@@ -296,7 +372,12 @@ fn spawn_socket2_listener(
                             }
                             _ => {}
                         }
-                        if !refresh_and_send(&mut urgent_ids, &mut last_snapshot, &snap_tx) {
+                        if !refresh_and_send(
+                            &mut urgent_keys,
+                            &mut last_snapshot,
+                            &mut last_refresh_err,
+                            &snap_tx,
+                        ) {
                             return;
                         }
                     }
@@ -308,7 +389,10 @@ fn spawn_socket2_listener(
                     {
                         continue;
                     }
-                    Err(_) => break,
+                    Err(e) => {
+                        eprintln!("inerium-bar: socket2 read error: {e}");
+                        break;
+                    }
                 }
             }
 
@@ -320,15 +404,33 @@ fn spawn_socket2_listener(
 }
 
 fn refresh_and_send(
-    urgent_ids: &mut HashSet<i32>,
+    urgent_keys: &mut HashSet<String>,
     last_snapshot: &mut Option<WorkspaceSnapshot>,
+    last_err: &mut Option<String>,
     snap_tx: &async_channel::Sender<WorkspaceSnapshot>,
 ) -> bool {
-    let Ok(resp) = inerium_tools::ipc::hyprland::send_command(BATCH_QUERY) else {
-        return true;
+    let resp = match inerium_tools::ipc::hyprland::send_command(BATCH_QUERY) {
+        Ok(r) => r,
+        Err(e) => {
+            log_dedup(
+                last_err,
+                format!("inerium-bar: workspace batch query failed: {e}"),
+            );
+            return true;
+        }
     };
-    let Ok(snapshot) = parse_batch_snapshot(resp.as_bytes(), urgent_ids) else {
-        return true;
+    let snapshot = match parse_batch_snapshot(resp.as_bytes(), urgent_keys) {
+        Ok(s) => {
+            *last_err = None;
+            s
+        }
+        Err(e) => {
+            log_dedup(
+                last_err,
+                format!("inerium-bar: workspace snapshot parse failed: {e}"),
+            );
+            return true;
+        }
     };
 
     if let Some(focused_mon) = snapshot.focused_monitor.as_deref()
@@ -336,7 +438,7 @@ fn refresh_and_send(
     {
         for item in items {
             if item.is_active {
-                urgent_ids.remove(&item.id);
+                urgent_keys.remove(&item.key);
             }
         }
     }
@@ -350,15 +452,25 @@ fn refresh_and_send(
     true
 }
 
-fn resolve_urgent_workspace(address: &str) -> Option<i32> {
+fn resolve_urgent_workspace(address: &str) -> Option<String> {
     let norm_target = address.trim().trim_start_matches("0x");
     if norm_target.is_empty() {
         return None;
     }
-    let clients: Vec<RawClient> =
-        inerium_tools::ipc::hyprland::query_json("clients").ok()?;
+    let clients: Vec<RawClient> = match inerium_tools::ipc::hyprland::query_json("clients") {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("inerium-bar: failed to query clients for urgent window: {e}");
+            return None;
+        }
+    };
     clients
         .into_iter()
-        .find(|c| c.address.trim().trim_start_matches("0x").eq_ignore_ascii_case(norm_target))
-        .map(|c| c.workspace.id)
+        .find(|c| {
+            c.address
+                .trim()
+                .trim_start_matches("0x")
+                .eq_ignore_ascii_case(norm_target)
+        })
+        .and_then(|c| c.workspace.canonical_key())
 }

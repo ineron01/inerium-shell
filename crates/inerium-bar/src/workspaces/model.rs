@@ -1,4 +1,3 @@
-use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde::Deserialize;
@@ -7,16 +6,18 @@ use serde::Deserialize;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HyprEvent {
     Workspace(String),
-    WorkspaceV2 { id: i32, name: String },
+    WorkspaceV2 { key: String, name: String },
     FocusedMon { monitor: String, workspace: String },
-    FocusedMonV2 { monitor: String, workspace_id: i32 },
+    FocusedMonV2 { monitor: String, key: String },
     CreateWorkspace(String),
-    CreateWorkspaceV2 { id: i32, name: String },
+    CreateWorkspaceV2 { key: String, name: String },
     DestroyWorkspace(String),
-    DestroyWorkspaceV2 { id: i32, name: String },
+    DestroyWorkspaceV2 { key: String, name: String },
     MoveWorkspace { workspace: String, monitor: String },
-    MoveWorkspaceV2 { id: i32, workspace: String, monitor: String },
-    RenameWorkspace { id: i32, name: String },
+    MoveWorkspaceV2 { key: String, workspace: String, monitor: String },
+    RenameWorkspace { key: String, name: String },
+    ActiveSpecial { name: String, monitor: String },
+    ActiveSpecialV2 { key: String, name: String, monitor: String },
     Urgent { address: String },
     ActiveLayout(String),
     WindowChanged,
@@ -31,8 +32,8 @@ pub fn parse_hypr_event(line: &str) -> Option<HyprEvent> {
     match event {
         "workspace" => Some(HyprEvent::Workspace(data.to_string())),
         "workspacev2" => {
-            let (id, name) = parse_id_and_name(data)?;
-            Some(HyprEvent::WorkspaceV2 { id, name })
+            let (key, name) = parse_key_and_name(data)?;
+            Some(HyprEvent::WorkspaceV2 { key, name })
         }
         "focusedmon" => {
             let (monitor, workspace) = data.split_once(',')?;
@@ -42,22 +43,21 @@ pub fn parse_hypr_event(line: &str) -> Option<HyprEvent> {
             })
         }
         "focusedmonv2" => {
-            let (monitor, id_str) = data.split_once(',')?;
-            let workspace_id = id_str.trim().parse::<i32>().ok()?;
+            let (monitor, key) = data.split_once(',')?;
             Some(HyprEvent::FocusedMonV2 {
                 monitor: monitor.to_string(),
-                workspace_id,
+                key: key.trim().to_string(),
             })
         }
         "createworkspace" => Some(HyprEvent::CreateWorkspace(data.to_string())),
         "createworkspacev2" => {
-            let (id, name) = parse_id_and_name(data)?;
-            Some(HyprEvent::CreateWorkspaceV2 { id, name })
+            let (key, name) = parse_key_and_name(data)?;
+            Some(HyprEvent::CreateWorkspaceV2 { key, name })
         }
         "destroyworkspace" => Some(HyprEvent::DestroyWorkspace(data.to_string())),
         "destroyworkspacev2" => {
-            let (id, name) = parse_id_and_name(data)?;
-            Some(HyprEvent::DestroyWorkspaceV2 { id, name })
+            let (key, name) = parse_key_and_name(data)?;
+            Some(HyprEvent::DestroyWorkspaceV2 { key, name })
         }
         "moveworkspace" => {
             let (workspace, monitor) = data.split_once(',')?;
@@ -67,18 +67,33 @@ pub fn parse_hypr_event(line: &str) -> Option<HyprEvent> {
             })
         }
         "moveworkspacev2" => {
-            let (id_str, rest) = data.split_once(',')?;
-            let id = id_str.trim().parse::<i32>().ok()?;
+            let (key, rest) = data.split_once(',')?;
             let (workspace, monitor) = rest.rsplit_once(',')?;
             Some(HyprEvent::MoveWorkspaceV2 {
-                id,
+                key: key.trim().to_string(),
                 workspace: workspace.to_string(),
                 monitor: monitor.to_string(),
             })
         }
         "renameworkspace" => {
-            let (id, name) = parse_id_and_name(data)?;
-            Some(HyprEvent::RenameWorkspace { id, name })
+            let (key, name) = parse_key_and_name(data)?;
+            Some(HyprEvent::RenameWorkspace { key, name })
+        }
+        "activespecial" => {
+            let (name, monitor) = data.split_once(',')?;
+            Some(HyprEvent::ActiveSpecial {
+                name: name.to_string(),
+                monitor: monitor.to_string(),
+            })
+        }
+        "activespecialv2" => {
+            let (key, rest) = data.split_once(',')?;
+            let (name, monitor) = rest.rsplit_once(',')?;
+            Some(HyprEvent::ActiveSpecialV2 {
+                key: key.trim().to_string(),
+                name: name.to_string(),
+                monitor: monitor.to_string(),
+            })
         }
         "urgent" => Some(HyprEvent::Urgent {
             address: data.trim().to_string(),
@@ -93,22 +108,69 @@ pub fn parse_hypr_event(line: &str) -> Option<HyprEvent> {
     }
 }
 
-fn parse_id_and_name(data: &str) -> Option<(i32, String)> {
-    let (id_str, name) = data.split_once(',')?;
-    let id = id_str.trim().parse::<i32>().ok()?;
-    Some((id, name.to_string()))
+fn parse_key_and_name(data: &str) -> Option<(String, String)> {
+    let (key, name) = data.split_once(',')?;
+    Some((key.trim().to_string(), name.to_string()))
+}
+
+/// Computes the canonical string key for a Hyprland workspace across v0.57+ and legacy payloads.
+pub fn workspace_key(id: Option<i32>, address: Option<&str>, name: Option<&str>) -> Option<String> {
+    if let Some(addr) = address.map(str::trim).filter(|s| !s.is_empty()) {
+        return Some(addr.to_string());
+    }
+    if let Some(n) = id
+        && n > 0
+    {
+        return Some(n.to_string());
+    }
+    if let Some(raw_name) = name.map(str::trim).filter(|s| !s.is_empty()) {
+        return Some(raw_name.strip_prefix("name:").unwrap_or(raw_name).to_string());
+    }
+    if let Some(n) = id {
+        return Some(n.to_string());
+    }
+    None
+}
+
+/// Lightweight workspace reference embedded in Hyprland `j/monitors` and `j/clients`.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RawWorkspaceRef {
+    #[serde(default)]
+    pub(crate) address: String,
+    #[serde(default)]
+    pub(crate) id: Option<i32>,
+    #[serde(default)]
+    pub(crate) name: String,
+}
+
+impl RawWorkspaceRef {
+    pub(crate) fn canonical_key(&self) -> Option<String> {
+        workspace_key(self.id, Some(&self.address), Some(&self.name))
+    }
+
+    fn is_non_empty_special(&self) -> Option<String> {
+        let key = self.canonical_key()?;
+        // Legacy Hyprland emits {"id": 0, "name": ""} when no special workspace is open.
+        if key == "0" && self.name.trim().is_empty() && self.address.trim().is_empty() {
+            return None;
+        }
+        Some(key)
+    }
 }
 
 /// UI-ready representation of a single Hyprland workspace on a monitor.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkspaceItem {
-    pub id: i32,
+    pub key: String,
+    pub id: Option<i32>,
     pub name: String,
     pub label: String,
     pub monitor: String,
     pub windows: u32,
     pub is_active: bool,
     pub is_urgent: bool,
+    pub is_special: bool,
 }
 
 /// Immutable snapshot of all monitors and their sorted workspaces.
@@ -121,7 +183,12 @@ pub struct WorkspaceSnapshot {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RawWorkspace {
-    id: i32,
+    #[serde(default)]
+    address: String,
+    #[serde(default)]
+    id: Option<i32>,
+    #[serde(default, rename = "type")]
+    ws_type: String,
     name: String,
     monitor: String,
     #[serde(default)]
@@ -130,26 +197,31 @@ struct RawWorkspace {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct RawActiveWorkspace {
-    id: i32,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
 struct RawMonitor {
     name: String,
     #[serde(default)]
     focused: bool,
-    active_workspace: Option<RawActiveWorkspace>,
+    active_workspace: Option<RawWorkspaceRef>,
+    special_workspace: Option<RawWorkspaceRef>,
 }
 
 /// Computes the button display label for a workspace.
-pub fn workspace_display_label(id: i32, name: &str) -> String {
+pub fn workspace_display_label(id: Option<i32>, name: &str, is_special: bool) -> String {
+    if is_special {
+        let short = name.strip_prefix("special:").unwrap_or(name).trim();
+        return if short.is_empty() || short == "special" {
+            "\u{f05b2}".to_string()
+        } else {
+            format!("\u{f05b2} {short}")
+        };
+    }
     if name == "gaming" || name == "name:gaming" {
         return "\u{f02b4}".to_string();
     }
-    if id > 0 {
-        return id.to_string();
+    if let Some(v) = id
+        && v > 0
+    {
+        return v.to_string();
     }
     name.strip_prefix("name:").unwrap_or(name).to_string()
 }
@@ -157,7 +229,7 @@ pub fn workspace_display_label(id: i32, name: &str) -> String {
 /// Parses the concatenated JSON response from `[[BATCH]]j/workspaces ; j/monitors`.
 pub fn parse_batch_snapshot(
     buf: &[u8],
-    urgent_ids: &HashSet<i32>,
+    urgent_keys: &HashSet<String>,
 ) -> Result<WorkspaceSnapshot, String> {
     let mut stream = serde_json::Deserializer::from_slice(buf).into_iter::<serde_json::Value>();
 
@@ -176,33 +248,52 @@ pub fn parse_batch_snapshot(
         .map_err(|e| format!("Failed to decode monitors array: {e}"))?;
 
     let mut focused_monitor: Option<String> = None;
-    let mut active_by_monitor: HashMap<String, i32> = HashMap::new();
+    let mut active_by_monitor: HashMap<String, String> = HashMap::new();
+    let mut open_special_by_monitor: Vec<(String, String, RawWorkspaceRef)> = Vec::new();
     let mut by_monitor: BTreeMap<String, Vec<WorkspaceItem>> = BTreeMap::new();
 
     for mon in raw_monitors {
         if mon.focused && focused_monitor.is_none() {
             focused_monitor = Some(mon.name.clone());
         }
-        if let Some(aw) = mon.active_workspace {
-            active_by_monitor.insert(mon.name.clone(), aw.id);
+        if let Some(aw) = mon.active_workspace
+            && let Some(key) = aw.canonical_key()
+        {
+            active_by_monitor.insert(mon.name.clone(), key);
+        }
+        if let Some(sw) = mon.special_workspace
+            && let Some(key) = sw.is_non_empty_special()
+        {
+            open_special_by_monitor.push((mon.name.clone(), key, sw));
         }
         by_monitor.entry(mon.name).or_default();
     }
 
+    let mut special_workspaces: Vec<(String, RawWorkspace)> = Vec::new();
+
     for ws in raw_workspaces {
-        if ws.name.starts_with("special:") {
+        let Some(key) = workspace_key(ws.id, Some(&ws.address), Some(&ws.name)) else {
+            continue;
+        };
+        let is_special = ws.ws_type == "special"
+            || ws.name.starts_with("special:")
+            || ws.address.starts_with("special:");
+
+        if is_special {
+            special_workspaces.push((key, ws));
             continue;
         }
 
-        let is_active = active_by_monitor.get(&ws.monitor).copied() == Some(ws.id);
+        let is_active = active_by_monitor.get(&ws.monitor).map(String::as_str) == Some(key.as_str());
         let is_focused_mon = focused_monitor.as_deref() == Some(ws.monitor.as_str());
-        let is_urgent = urgent_ids.contains(&ws.id) && !(is_active && is_focused_mon);
-        let label = workspace_display_label(ws.id, &ws.name);
+        let is_urgent = urgent_keys.contains(&key) && !(is_active && is_focused_mon);
+        let label = workspace_display_label(ws.id, &ws.name, false);
 
         by_monitor
             .entry(ws.monitor.clone())
             .or_default()
             .push(WorkspaceItem {
+                key,
                 id: ws.id,
                 name: ws.name,
                 label,
@@ -210,22 +301,89 @@ pub fn parse_batch_snapshot(
                 windows: ws.windows,
                 is_active,
                 is_urgent,
+                is_special: false,
+            });
+    }
+
+    let mut placed_special_keys: HashSet<String> = HashSet::new();
+
+    for (mon_name, special_key, sw_ref) in open_special_by_monitor {
+        let matched = special_workspaces.iter().find(|(k, _)| k == &special_key);
+        let (id, name, windows) = if let Some((_, ws)) = matched {
+            let resolved_name = if ws.name.is_empty() {
+                sw_ref.name
+            } else {
+                ws.name.clone()
+            };
+            (ws.id.or(sw_ref.id), resolved_name, ws.windows)
+        } else {
+            (sw_ref.id, sw_ref.name, 0)
+        };
+
+        placed_special_keys.insert(special_key.clone());
+        let is_focused_mon = focused_monitor.as_deref() == Some(mon_name.as_str());
+        let is_urgent = urgent_keys.contains(&special_key) && !is_focused_mon;
+        let label = workspace_display_label(id, &name, true);
+
+        by_monitor
+            .entry(mon_name.clone())
+            .or_default()
+            .push(WorkspaceItem {
+                key: special_key,
+                id,
+                name,
+                label,
+                monitor: mon_name,
+                windows,
+                is_active: true,
+                is_urgent,
+                is_special: true,
+            });
+    }
+
+    for (key, ws) in special_workspaces {
+        if placed_special_keys.contains(&key) || ws.windows == 0 {
+            continue;
+        }
+        let is_urgent = urgent_keys.contains(&key);
+        let label = workspace_display_label(ws.id, &ws.name, true);
+
+        by_monitor
+            .entry(ws.monitor.clone())
+            .or_default()
+            .push(WorkspaceItem {
+                key,
+                id: ws.id,
+                name: ws.name,
+                label,
+                monitor: ws.monitor,
+                windows: ws.windows,
+                is_active: false,
+                is_urgent,
+                is_special: true,
             });
     }
 
     for items in by_monitor.values_mut() {
-        items.sort_by(|a, b| match (a.id > 0, b.id > 0) {
-            (true, false) => Ordering::Less,
-            (false, true) => Ordering::Greater,
-            (true, true) => a.id.cmp(&b.id),
-            (false, false) => a.name.cmp(&b.name),
-        });
+        items.sort_by(|a, b| sort_key(a).cmp(&sort_key(b)));
     }
 
     Ok(WorkspaceSnapshot {
         by_monitor,
         focused_monitor,
     })
+}
+
+fn sort_key(item: &WorkspaceItem) -> (u8, i32, &str) {
+    if item.is_special {
+        (2, 0, item.name.as_str())
+    } else if let Some(id) = item.id
+        && id > 0
+    {
+        (0, id, item.name.as_str())
+    } else {
+        (1, 0, item.name.as_str())
+    }
 }
 
 fn escape_lua_str(s: &str) -> String {
@@ -242,13 +400,39 @@ fn escape_lua_str(s: &str) -> String {
 }
 
 /// Builds a Hyprland Lua dispatch command to focus the given workspace.
-pub fn build_focus_workspace_cmd(id: i32, name: &str) -> String {
-    if id > 0 {
-        format!("dispatch hl.dsp.focus({{ workspace = {id} }})")
+pub fn build_focus_workspace_cmd(id: Option<i32>, name: &str) -> String {
+    if let Some(n) = id
+        && n > 0
+    {
+        format!("dispatch hl.dsp.focus({{ workspace = {n} }})")
     } else {
         let clean = name.strip_prefix("name:").unwrap_or(name);
         let escaped = escape_lua_str(clean);
         format!("dispatch hl.dsp.focus({{ workspace = \"name:{escaped}\" }})")
+    }
+}
+
+/// Builds a Hyprland Lua dispatch command to toggle a special workspace on `monitor`.
+pub fn build_toggle_special_cmd(
+    monitor: &str,
+    focused_monitor: Option<&str>,
+    special_name: &str,
+) -> String {
+    let clean = special_name.strip_prefix("special:").unwrap_or(special_name).trim();
+    let toggle_cmd = if clean.is_empty() || clean == "special" {
+        "dispatch hl.dsp.workspace.toggle_special()".to_string()
+    } else {
+        let escaped = escape_lua_str(clean);
+        format!("dispatch hl.dsp.workspace.toggle_special(\"{escaped}\")")
+    };
+
+    if focused_monitor != Some(monitor) {
+        let escaped_mon = escape_lua_str(monitor);
+        format!(
+            "[[BATCH]]dispatch hl.dsp.focus({{ monitor = \"{escaped_mon}\" }}) ; {toggle_cmd}"
+        )
+    } else {
+        toggle_cmd
     }
 }
 
@@ -269,6 +453,19 @@ pub fn build_scroll_workspace_cmd(
     }
 }
 
+/// Returns `true` when Hyprland's IPC response consists exclusively of one or more `"ok"` tokens.
+pub fn is_hypr_ok_response(resp: &str) -> bool {
+    let compact: String = resp.chars().filter(|c| !c.is_whitespace()).collect();
+    if compact.is_empty() {
+        return false;
+    }
+    let mut rest = compact.as_str();
+    while let Some(next) = rest.strip_prefix("ok") {
+        rest = next;
+    }
+    rest.is_empty()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -282,8 +479,15 @@ mod tests {
         assert_eq!(
             parse_hypr_event("workspacev2>>3,3\n"),
             Some(HyprEvent::WorkspaceV2 {
-                id: 3,
+                key: "3".to_string(),
                 name: "3".to_string()
+            })
+        );
+        assert_eq!(
+            parse_hypr_event("workspacev2>>gaming,gaming\n"),
+            Some(HyprEvent::WorkspaceV2 {
+                key: "gaming".to_string(),
+                name: "gaming".to_string()
             })
         );
         assert_eq!(
@@ -291,10 +495,10 @@ mod tests {
             Some(HyprEvent::CreateWorkspace("gaming".to_string()))
         );
         assert_eq!(
-            parse_hypr_event("createworkspacev2>>-1337,gaming\n"),
+            parse_hypr_event("createworkspacev2>>special:special,special:special\n"),
             Some(HyprEvent::CreateWorkspaceV2 {
-                id: -1337,
-                name: "gaming".to_string()
+                key: "special:special".to_string(),
+                name: "special:special".to_string()
             })
         );
         assert_eq!(
@@ -304,15 +508,15 @@ mod tests {
         assert_eq!(
             parse_hypr_event("destroyworkspacev2>>4,4\n"),
             Some(HyprEvent::DestroyWorkspaceV2 {
-                id: 4,
+                key: "4".to_string(),
                 name: "4".to_string()
             })
         );
         assert_eq!(
-            parse_hypr_event("moveworkspacev2>>5,5,HDMI-A-1\n"),
+            parse_hypr_event("moveworkspacev2>>gaming,gaming,HDMI-A-1\n"),
             Some(HyprEvent::MoveWorkspaceV2 {
-                id: 5,
-                workspace: "5".to_string(),
+                key: "gaming".to_string(),
+                workspace: "gaming".to_string(),
                 monitor: "HDMI-A-1".to_string()
             })
         );
@@ -330,10 +534,40 @@ mod tests {
             })
         );
         assert_eq!(
-            parse_hypr_event("focusedmonv2>>HDMI-A-1,4\n"),
+            parse_hypr_event("focusedmonv2>>eDP-2,gaming\n"),
             Some(HyprEvent::FocusedMonV2 {
-                monitor: "HDMI-A-1".to_string(),
-                workspace_id: 4
+                monitor: "eDP-2".to_string(),
+                key: "gaming".to_string()
+            })
+        );
+        assert_eq!(
+            parse_hypr_event("activespecial>>special:special,eDP-2\n"),
+            Some(HyprEvent::ActiveSpecial {
+                name: "special:special".to_string(),
+                monitor: "eDP-2".to_string()
+            })
+        );
+        assert_eq!(
+            parse_hypr_event("activespecial>>,eDP-2\n"),
+            Some(HyprEvent::ActiveSpecial {
+                name: String::new(),
+                monitor: "eDP-2".to_string()
+            })
+        );
+        assert_eq!(
+            parse_hypr_event("activespecialv2>>special:special,special:special,eDP-2\n"),
+            Some(HyprEvent::ActiveSpecialV2 {
+                key: "special:special".to_string(),
+                name: "special:special".to_string(),
+                monitor: "eDP-2".to_string()
+            })
+        );
+        assert_eq!(
+            parse_hypr_event("activespecialv2>>,,eDP-2\n"),
+            Some(HyprEvent::ActiveSpecialV2 {
+                key: String::new(),
+                name: String::new(),
+                monitor: "eDP-2".to_string()
             })
         );
 
@@ -351,64 +585,171 @@ mod tests {
     }
 
     #[test]
-    fn parse_batch_snapshot_two_monitors_gaming_and_special() {
+    fn parse_batch_snapshot_hyprland_057_named_gaming_and_monitors() {
         let batch = br#"
         [
-            {"id": 3, "name": "3", "monitor": "eDP-2", "windows": 0},
-            {"id": 1, "name": "1", "monitor": "eDP-2", "windows": 2},
-            {"id": 2, "name": "2", "monitor": "eDP-2", "windows": 1},
-            {"id": -1337, "name": "gaming", "monitor": "eDP-2", "windows": 1},
-            {"id": -98, "name": "special:scratch", "monitor": "eDP-2", "windows": 1},
-            {"id": 6, "name": "6", "monitor": "HDMI-A-1", "windows": 0},
-            {"id": 4, "name": "4", "monitor": "HDMI-A-1", "windows": 3},
-            {"id": 5, "name": "5", "monitor": "HDMI-A-1", "windows": 1}
+            {"address": "3", "id": 3, "type": "normal", "name": "3", "monitor": "eDP-2", "windows": 0},
+            {"address": "1", "id": 1, "type": "normal", "name": "1", "monitor": "eDP-2", "windows": 2},
+            {"address": "gaming", "id": null, "type": "named", "name": "gaming", "monitor": "eDP-2", "windows": 1},
+            {"address": "4", "id": 4, "type": "normal", "name": "4", "monitor": "HDMI-A-1", "windows": 3},
+            {"address": "5", "id": 5, "type": "normal", "name": "5", "monitor": "HDMI-A-1", "windows": 1}
         ]
         [
-            {"name": "eDP-2", "focused": true, "activeWorkspace": {"id": 2, "name": "2"}},
-            {"name": "HDMI-A-1", "focused": false, "activeWorkspace": {"id": 4, "name": "4"}}
+            {"name": "eDP-2", "focused": true, "activeWorkspace": {"address": "gaming", "type": "named", "name": "gaming"}, "specialWorkspace": {"address": "", "type": "", "name": ""}},
+            {"name": "HDMI-A-1", "focused": false, "activeWorkspace": {"address": "4", "id": 4, "type": "normal", "name": "4"}, "specialWorkspace": {"address": "", "type": "", "name": ""}}
         ]
         "#;
 
         let mut urgent = HashSet::new();
-        urgent.insert(2); // active on focused monitor -> must be cleared
-        urgent.insert(5); // on unfocused monitor -> must remain urgent
+        urgent.insert("gaming".to_string()); // active on focused monitor -> cleared
+        urgent.insert("5".to_string()); // unfocused monitor -> stays urgent
 
         let snap = parse_batch_snapshot(batch, &urgent).expect("valid batch");
         assert_eq!(snap.focused_monitor.as_deref(), Some("eDP-2"));
 
         let edp = snap.by_monitor.get("eDP-2").expect("eDP-2 present");
-        let edp_ids: Vec<i32> = edp.iter().map(|w| w.id).collect();
-        assert_eq!(edp_ids, vec![1, 2, 3, -1337]);
-        assert!(edp[1].is_active);
-        assert!(!edp[1].is_urgent);
-        assert_eq!(edp[2].windows, 0);
-        assert_eq!(edp[3].label, "\u{f02b4}");
+        let edp_keys: Vec<&str> = edp.iter().map(|w| w.key.as_str()).collect();
+        assert_eq!(edp_keys, vec!["1", "3", "gaming"]);
+        assert!(edp[2].is_active);
+        assert!(!edp[2].is_urgent);
+        assert!(!edp[2].is_special);
+        assert_eq!(edp[2].label, "\u{f02b4}");
 
         let hdmi = snap.by_monitor.get("HDMI-A-1").expect("HDMI-A-1 present");
-        let hdmi_ids: Vec<i32> = hdmi.iter().map(|w| w.id).collect();
-        assert_eq!(hdmi_ids, vec![4, 5, 6]);
+        let hdmi_keys: Vec<&str> = hdmi.iter().map(|w| w.key.as_str()).collect();
+        assert_eq!(hdmi_keys, vec!["4", "5"]);
         assert!(hdmi[0].is_active);
         assert!(hdmi[1].is_urgent);
-        assert_eq!(hdmi[2].windows, 0);
+    }
+
+    #[test]
+    fn parse_batch_snapshot_open_empty_special_keeps_normal_active() {
+        let batch = br#"
+        [
+            {"address": "1", "id": 1, "type": "normal", "name": "1", "monitor": "eDP-2", "windows": 1},
+            {"address": "special:special", "type": "special", "name": "special:special", "monitor": "eDP-2", "windows": 0}
+        ]
+        [
+            {"name": "eDP-2", "focused": true, "activeWorkspace": {"address": "1", "id": 1, "type": "normal", "name": "1"}, "specialWorkspace": {"address": "special:special", "type": "special", "name": "special:special"}}
+        ]
+        "#;
+
+        let snap = parse_batch_snapshot(batch, &HashSet::new()).expect("valid batch");
+        let edp = snap.by_monitor.get("eDP-2").expect("eDP-2 present");
+        assert_eq!(edp.len(), 2);
+        assert_eq!(edp[0].key, "1");
+        assert!(edp[0].is_active);
+        assert!(!edp[0].is_special);
+
+        assert_eq!(edp[1].key, "special:special");
+        assert!(edp[1].is_active);
+        assert!(edp[1].is_special);
+        assert_eq!(edp[1].windows, 0);
+        assert_eq!(edp[1].label, "\u{f05b2}");
+    }
+
+    #[test]
+    fn parse_batch_snapshot_closed_special_with_windows_is_visible_inactive() {
+        let batch = br#"
+        [
+            {"address": "1", "id": 1, "type": "normal", "name": "1", "monitor": "eDP-2", "windows": 1},
+            {"address": "special:special", "type": "special", "name": "special:special", "monitor": "eDP-2", "windows": 2}
+        ]
+        [
+            {"name": "eDP-2", "focused": true, "activeWorkspace": {"address": "1", "id": 1, "type": "normal", "name": "1"}, "specialWorkspace": {"address": "", "type": "", "name": ""}}
+        ]
+        "#;
+
+        let snap = parse_batch_snapshot(batch, &HashSet::new()).expect("valid batch");
+        let edp = snap.by_monitor.get("eDP-2").expect("eDP-2 present");
+        assert_eq!(edp.len(), 2);
+        assert!(edp[0].is_active);
+        assert!(!edp[1].is_active);
+        assert!(edp[1].is_special);
+        assert_eq!(edp[1].windows, 2);
+        assert_eq!(edp[1].label, "\u{f05b2}");
+    }
+
+    #[test]
+    fn parse_batch_snapshot_closed_empty_special_is_hidden() {
+        let batch = br#"
+        [
+            {"address": "1", "id": 1, "type": "normal", "name": "1", "monitor": "eDP-2", "windows": 1},
+            {"address": "special:special", "type": "special", "name": "special:special", "monitor": "eDP-2", "windows": 0}
+        ]
+        [
+            {"name": "eDP-2", "focused": true, "activeWorkspace": {"address": "1", "id": 1, "type": "normal", "name": "1"}, "specialWorkspace": {"address": "", "type": "", "name": ""}}
+        ]
+        "#;
+
+        let snap = parse_batch_snapshot(batch, &HashSet::new()).expect("valid batch");
+        let edp = snap.by_monitor.get("eDP-2").expect("eDP-2 present");
+        assert_eq!(edp.len(), 1);
+        assert_eq!(edp[0].key, "1");
+    }
+
+    #[test]
+    fn parse_batch_snapshot_named_special_and_legacy_json() {
+        let batch = br#"
+        [
+            {"id": -1337, "name": "gaming", "monitor": "eDP-2", "windows": 1},
+            {"id": -98, "name": "special:magic", "monitor": "eDP-2", "windows": 3},
+            {"id": 2, "name": "2", "monitor": "eDP-2", "windows": 1}
+        ]
+        [
+            {"name": "eDP-2", "focused": true, "activeWorkspace": {"id": 2, "name": "2"}, "specialWorkspace": {"id": 0, "name": ""}}
+        ]
+        "#;
+
+        let snap = parse_batch_snapshot(batch, &HashSet::new()).expect("valid legacy batch");
+        let edp = snap.by_monitor.get("eDP-2").expect("eDP-2 present");
+        let keys: Vec<&str> = edp.iter().map(|w| w.key.as_str()).collect();
+        assert_eq!(keys, vec!["2", "gaming", "special:magic"]);
+        assert!(edp[0].is_active);
+        assert_eq!(edp[1].label, "\u{f02b4}");
+        assert!(!edp[1].is_special);
+        assert!(edp[2].is_special);
+        assert!(!edp[2].is_active);
+        assert_eq!(edp[2].label, "\u{f05b2} magic");
     }
 
     #[test]
     fn build_focus_cmds() {
         assert_eq!(
-            build_focus_workspace_cmd(3, "3"),
+            build_focus_workspace_cmd(Some(3), "3"),
             "dispatch hl.dsp.focus({ workspace = 3 })"
         );
         assert_eq!(
-            build_focus_workspace_cmd(-1337, "gaming"),
+            build_focus_workspace_cmd(None, "gaming"),
             "dispatch hl.dsp.focus({ workspace = \"name:gaming\" })"
         );
         assert_eq!(
-            build_focus_workspace_cmd(-1337, "name:gaming"),
+            build_focus_workspace_cmd(Some(-1337), "name:gaming"),
             "dispatch hl.dsp.focus({ workspace = \"name:gaming\" })"
         );
         assert_eq!(
-            build_focus_workspace_cmd(-10, "a\"b\\c\n"),
+            build_focus_workspace_cmd(Some(-10), "a\"b\\c\n"),
             "dispatch hl.dsp.focus({ workspace = \"name:a\\\"b\\\\c\" })"
+        );
+    }
+
+    #[test]
+    fn build_toggle_special_cmds() {
+        assert_eq!(
+            build_toggle_special_cmd("eDP-2", Some("eDP-2"), "special:special"),
+            "dispatch hl.dsp.workspace.toggle_special()"
+        );
+        assert_eq!(
+            build_toggle_special_cmd("eDP-2", Some("eDP-2"), "special:magic"),
+            "dispatch hl.dsp.workspace.toggle_special(\"magic\")"
+        );
+        assert_eq!(
+            build_toggle_special_cmd("HDMI-A-1", Some("eDP-2"), "special:special"),
+            "[[BATCH]]dispatch hl.dsp.focus({ monitor = \"HDMI-A-1\" }) ; dispatch hl.dsp.workspace.toggle_special()"
+        );
+        assert_eq!(
+            build_toggle_special_cmd("HDMI-A-1", None, "special:magic"),
+            "[[BATCH]]dispatch hl.dsp.focus({ monitor = \"HDMI-A-1\" }) ; dispatch hl.dsp.workspace.toggle_special(\"magic\")"
         );
     }
 
@@ -430,5 +771,16 @@ mod tests {
             build_scroll_workspace_cmd("HDMI-A-1", None, false),
             "[[BATCH]]dispatch hl.dsp.focus({ monitor = \"HDMI-A-1\" }) ; dispatch hl.dsp.focus({ workspace = \"m-1\" })"
         );
+    }
+
+    #[test]
+    fn hypr_ok_response_checks() {
+        assert!(is_hypr_ok_response("ok"));
+        assert!(is_hypr_ok_response("ok\nok\n"));
+        assert!(is_hypr_ok_response("okok"));
+        assert!(!is_hypr_ok_response(""));
+        assert!(!is_hypr_ok_response("   \n"));
+        assert!(!is_hypr_ok_response("Invalid dispatcher"));
+        assert!(!is_hypr_ok_response("ok err"));
     }
 }
