@@ -20,3 +20,5 @@ async-channel = { workspace = true }
 gtk4-layer-shell = "0.8"
 serde = { workspace = true }
 serde_json = { workspace = true }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+sha2 = "0.10"

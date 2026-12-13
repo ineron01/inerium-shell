@@ -16,18 +16,18 @@ use inerium_i18n::tr;
 use inerium_tools::sys::posix::posix_localtime_r;
 
 const THUMB_SIZE: u32 = 256;
-const MAX_HISTORY_ITEMS: usize = 100;
+pub const MAX_HISTORY_ITEMS: usize = 100;
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
-struct ImageMetaItem {
+pub struct ImageMetaItem {
     #[serde(default)]
-    filename: String,
+    pub filename: String,
     #[serde(default)]
-    datetime: String,
+    pub datetime: String,
     #[serde(default)]
-    path: Option<String>,
+    pub path: Option<String>,
     #[serde(rename = "type", default)]
-    item_type: String,
+    pub item_type: String,
 }
 
 #[derive(Serialize, Deserialize, Debug)]
@@ -45,15 +45,15 @@ fn cache_dir() -> PathBuf {
     inerium_hw::sysfs::cache_dir().join("cliphist")
 }
 
-fn thumbs_dir() -> PathBuf {
+pub fn thumbs_dir() -> PathBuf {
     cache_dir().join("thumbs")
 }
 
-fn meta_file_path() -> PathBuf {
+pub fn meta_file_path() -> PathBuf {
     cache_dir().join("image-meta.json")
 }
 
-fn load_metadata_from(path: &Path) -> BTreeMap<String, ImageMetaItem> {
+pub fn load_metadata_from(path: &Path) -> BTreeMap<String, ImageMetaItem> {
     if let Ok(data) = fs::read_to_string(path)
         && let Ok(map) = serde_json::from_str(&data)
     {
@@ -62,11 +62,11 @@ fn load_metadata_from(path: &Path) -> BTreeMap<String, ImageMetaItem> {
     BTreeMap::new()
 }
 
-fn load_metadata() -> BTreeMap<String, ImageMetaItem> {
+pub fn load_metadata() -> BTreeMap<String, ImageMetaItem> {
     load_metadata_from(&meta_file_path())
 }
 
-fn save_metadata_to(
+pub fn save_metadata_to(
     path: &Path,
     mut meta: BTreeMap<String, ImageMetaItem>,
     max_items: usize,
@@ -226,7 +226,7 @@ pub fn run_register_screenshot(args: &[String]) -> Result<(), String> {
     )
 }
 
-fn cleanup_thumbs(active_cids: &HashSet<&str>) {
+pub fn cleanup_thumbs(active_cids: &HashSet<&str>) {
     let dir = thumbs_dir();
     let Ok(entries) = fs::read_dir(&dir) else {
         return;
@@ -234,7 +234,7 @@ fn cleanup_thumbs(active_cids: &HashSet<&str>) {
 
     for entry in entries.flatten() {
         let path = entry.path();
-        if !path.is_file() {
+        if path.is_symlink() || !path.is_file() {
             continue;
         }
 
@@ -272,7 +272,7 @@ fn get_cliphist_items() -> Vec<(String, String)> {
     items
 }
 
-fn extract_dimensions(content: &str) -> String {
+pub fn extract_dimensions(content: &str) -> String {
     // "[[ binary data 168 KiB png 720x920 ]]"
     for word in content.split_whitespace() {
         if let Some((w, h)) = word.split_once('x')
@@ -287,7 +287,7 @@ fn extract_dimensions(content: &str) -> String {
     String::new()
 }
 
-fn format_current_timestamp() -> (String, String) {
+pub fn format_current_timestamp() -> (String, String) {
     let now = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .unwrap_or_default()

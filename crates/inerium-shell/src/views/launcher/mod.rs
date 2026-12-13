@@ -8,8 +8,10 @@
     )
 )]
 
+pub mod clipboard;
 pub mod desktop;
 pub mod search;
+pub mod windows;
 
 /// Active mode of the native launcher popup.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
