@@ -26,7 +26,7 @@ border_active_secondary = "#ff79c6"
 text_primary      = "#f8f8f2"
 text_heading      = "#f8f8f2"
 text_muted        = "#6272a4"
-text_subtle       = "#6272a4"
+text_subtle       = "#b4bcd8"
 text_inverted     = "#282a36"
 
 slider_fill       = "#bd93f9"
@@ -39,9 +39,9 @@ accent_green      = "#50fa7b"
 accent_green_bg   = "rgba(80, 250, 123, 0.20)"
 accent_green_border = "rgba(80, 250, 123, 0.45)"
 
-accent_blue       = "#bd93f9"
-accent_blue_bg    = "rgba(189, 147, 249, 0.20)"
-accent_blue_border = "rgba(189, 147, 249, 0.45)"
+accent_blue       = "#8be9fd"
+accent_blue_bg    = "rgba(139, 233, 253, 0.20)"
+accent_blue_border = "rgba(139, 233, 253, 0.45)"
 
 accent_amber      = "#f1fa8c"
 accent_amber_bg   = "rgba(241, 250, 140, 0.20)"
@@ -63,6 +63,3 @@ shadow            = "rgba(0, 0, 0, 0.85)"
 modal_backdrop    = "rgba(33, 34, 44, 0.65)"
 slider_trough     = "rgba(98, 114, 164, 0.25)"
 slider_thumb      = "#f8f8f2"
-
-[display]
-temperature = 6500

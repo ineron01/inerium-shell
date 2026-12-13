@@ -274,18 +274,66 @@ fn system_action(cmd: &[&str], demo: bool) {
     }
 }
 
+/// Selects the freshest non-empty CSS file from `primary_candidates` by modification time
+/// (breaking ties in list order), falling back to the first non-empty file in `fallback_candidates`.
+fn pick_freshest_css_path(
+    primary_candidates: &[&Path],
+    fallback_candidates: &[&Path],
+) -> Option<PathBuf> {
+    let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
+    for path in primary_candidates {
+        let Ok(meta) = fs::metadata(path) else {
+            continue;
+        };
+        if !meta.is_file() || meta.len() == 0 {
+            continue;
+        }
+        let Ok(content) = fs::read_to_string(path) else {
+            continue;
+        };
+        if content.trim().is_empty() {
+            continue;
+        }
+        let mtime = meta.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+        let replace = match &best {
+            None => true,
+            Some((best_mtime, _)) => mtime > *best_mtime,
+        };
+        if replace {
+            best = Some((mtime, (*path).to_path_buf()));
+        }
+    }
+    if let Some((_, path)) = best {
+        return Some(path);
+    }
+    for path in fallback_candidates {
+        let Ok(meta) = fs::metadata(path) else {
+            continue;
+        };
+        if !meta.is_file() || meta.len() == 0 {
+            continue;
+        }
+        if let Ok(content) = fs::read_to_string(path)
+            && !content.trim().is_empty()
+        {
+            return Some((*path).to_path_buf());
+        }
+    }
+    None
+}
+
 fn load_theme_css() -> String {
-    let candidate_paths = [
+    let primary_candidates = [
         Path::new("/var/cache/inerium/greeter-theme.css"),
         Path::new("/var/tmp/inerium/greeter-theme.css"),
-        Path::new("/etc/greetd/inerium-greeter.css"),
     ];
-    for p in &candidate_paths {
-        if let Ok(content) = fs::read_to_string(p) {
-            let trimmed = content.trim();
-            if !trimmed.is_empty() {
-                return trimmed.to_string();
-            }
+    let fallback_candidates = [Path::new("/etc/greetd/inerium-greeter.css")];
+    if let Some(path) = pick_freshest_css_path(&primary_candidates, &fallback_candidates)
+        && let Ok(content) = fs::read_to_string(path)
+    {
+        let trimmed = content.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
         }
     }
     CSS.to_string()
@@ -306,6 +354,20 @@ fn resolve_background_path(configured: &str) -> Option<PathBuf> {
 fn build_ui(app: &gtk4::Application, demo: bool) {
     // 1. Применяем глобальный CSS (с подтягиванием темы)
     let provider = gtk4::CssProvider::new();
+    let parse_error: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
+    let err_slot = Rc::clone(&parse_error);
+    provider.connect_parsing_error(move |_, section, err| {
+        let mut slot = err_slot.borrow_mut();
+        if slot.is_none() {
+            let loc = section.start_location();
+            *slot = Some(format!(
+                "greeter-theme.css:{}:{}: {}",
+                loc.lines() + 1,
+                loc.line_chars() + 1,
+                err.message()
+            ));
+        }
+    });
     let theme_css = load_theme_css();
     provider.load_from_data(&theme_css);
     if let Some(disp) = gdk4::Display::default() {
@@ -316,7 +378,14 @@ fn build_ui(app: &gtk4::Application, demo: bool) {
         );
     }
 
-    let is_dark = !theme_css.contains("variant: light");
+    let parse_err = parse_error.borrow_mut().take();
+    let is_dark = if let Some(err) = parse_err {
+        eprintln!("[inerium-greeter] CSS parse error ({err}), falling back to built-in theme");
+        provider.load_from_data(CSS);
+        true
+    } else {
+        !theme_css.contains("variant: light")
+    };
     if let Some(settings) = gtk4::Settings::default() {
         settings.set_gtk_application_prefer_dark_theme(is_dark);
     }
@@ -735,4 +804,47 @@ fn main() -> glib::ExitCode {
     });
 
     app.run_with_args(&Vec::<String>::new())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::pick_freshest_css_path;
+    use std::fs;
+    use std::thread;
+    use std::time::Duration;
+
+    #[test]
+    fn test_pick_freshest_css_path_prefers_newer_and_skips_empty() {
+        let dir = std::env::temp_dir().join(format!("test_greeter_css_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let cache_css = dir.join("cache.css");
+        let tmp_css = dir.join("tmp.css");
+        let empty_css = dir.join("empty.css");
+        let fallback_css = dir.join("fallback.css");
+
+        fs::write(&cache_css, "window { color: #111; }").unwrap();
+        thread::sleep(Duration::from_millis(20));
+        fs::write(&tmp_css, "window { color: #222; }").unwrap();
+        thread::sleep(Duration::from_millis(20));
+        fs::write(&empty_css, "   \n  ").unwrap();
+        fs::write(&fallback_css, "window { color: #333; }").unwrap();
+
+        let picked = pick_freshest_css_path(
+            &[&cache_css, &tmp_css, &empty_css],
+            &[&fallback_css],
+        );
+        assert_eq!(picked.as_deref(), Some(tmp_css.as_path()));
+
+        // When primary candidates are missing or empty, fallback is chosen
+        let missing = dir.join("missing.css");
+        let picked_fallback = pick_freshest_css_path(
+            &[&missing, &empty_css],
+            &[&fallback_css],
+        );
+        assert_eq!(picked_fallback.as_deref(), Some(fallback_css.as_path()));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
