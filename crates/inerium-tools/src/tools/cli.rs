@@ -144,9 +144,6 @@ fn cmd_status() {
         || Path::new("/etc/systemd/system/msi-fan-regulator.service").is_file()
         || Path::new("/usr/lib/modules-load.d/msi-ec.conf").is_file()
         || Path::new("/etc/modules-load.d/msi-ec.conf").is_file();
-    let has_gh = crate::desktop::command_in_path("gh")
-        && (cfg_dir.join("inerium/first-login.d/10-github").exists()
-            || cfg_dir.join("gh/hosts.yml").is_file());
 
     let mark = |b: bool| if b { "✓" } else { " " };
 
@@ -187,7 +184,6 @@ fn cmd_status() {
         mark(has_msi),
         tr("MSI Cooling (msi-ec)", "Охлаждение MSI (msi-ec)")
     );
-    println!("  [{}] GitHub CLI (gh)", mark(has_gh));
 }
 
 fn cmd_update(args: &[String]) {

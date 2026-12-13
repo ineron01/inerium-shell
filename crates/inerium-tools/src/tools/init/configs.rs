@@ -213,7 +213,7 @@ pub fn deploy_zone3_configs(
             let p = entry.path();
             let name = entry.file_name();
             let name_s = name.to_string_lossy();
-            if matches!(name_s.as_ref(), "10-github" | "20-gdrive" | "30-novpn") {
+            if matches!(name_s.as_ref(), "20-gdrive" | "30-novpn") {
                 continue;
             }
             if p.is_file() {
@@ -238,13 +238,6 @@ pub fn deploy_conditional_addons<F>(
 where
     F: Fn(&str) -> bool,
 {
-    if has_cmd("gh") {
-        let src = root.join("first-login.d/10-github");
-        if src.is_file() {
-            copy_if_missing(&src, &cfg_dir.join("inerium/first-login.d/10-github"), dry_run)?;
-        }
-    }
-
     if has_cmd("rclone") {
         let items = [
             ("first-login.d/20-gdrive", "inerium/first-login.d/20-gdrive"),
@@ -477,14 +470,13 @@ where
         &cfg_dir.join("inerium/first-login.d"),
         |p| {
             p.file_name().is_none_or(|n| {
-                !matches!(n.to_string_lossy().as_ref(), "10-github" | "20-gdrive" | "30-novpn")
+                !matches!(n.to_string_lossy().as_ref(), "20-gdrive" | "30-novpn")
             })
         },
     );
 
     // Conditional addons
     for (cmd, src_rel, dst_rel) in [
-        ("gh", "first-login.d/10-github", "inerium/first-login.d/10-github"),
         ("rclone", "first-login.d/20-gdrive", "inerium/first-login.d/20-gdrive"),
         ("rclone", "config/rclone/filter.txt", "rclone/filter.txt"),
         ("rclone", "config/systemd/user/gdrive.service", "systemd/user/gdrive.service"),
@@ -595,7 +587,6 @@ mod tests {
         let root = base.join("root");
 
         for rel in [
-            "first-login.d/10-github",
             "first-login.d/20-gdrive",
             "first-login.d/30-novpn",
             "config/rclone/filter.txt",
@@ -609,7 +600,6 @@ mod tests {
         // 1. None installed -> nothing deployed
         let cfg_none = base.join("cfg_none");
         deploy_conditional_addons(&root, &cfg_none, false, |_| false).unwrap();
-        assert!(!cfg_none.join("inerium/first-login.d/10-github").exists());
         assert!(!cfg_none.join("inerium/first-login.d/20-gdrive").exists());
         assert!(!cfg_none.join("inerium/first-login.d/30-novpn").exists());
         assert!(!cfg_none.join("rclone/filter.txt").exists());
@@ -621,18 +611,15 @@ mod tests {
         assert!(cfg_rclone.join("inerium/first-login.d/20-gdrive").is_file());
         assert!(cfg_rclone.join("rclone/filter.txt").is_file());
         assert!(cfg_rclone.join("systemd/user/gdrive.service").is_file());
-        assert!(!cfg_rclone.join("inerium/first-login.d/10-github").exists());
         assert!(!cfg_rclone.join("inerium/first-login.d/30-novpn").exists());
 
-        // 3. gh + novpn installed -> only 10-github & 30-novpn deployed
-        let cfg_gh_novpn = base.join("cfg_gh_novpn");
-        deploy_conditional_addons(&root, &cfg_gh_novpn, false, |c| matches!(c, "gh" | "novpn"))
-            .unwrap();
-        assert!(cfg_gh_novpn.join("inerium/first-login.d/10-github").is_file());
-        assert!(cfg_gh_novpn.join("inerium/first-login.d/30-novpn").is_file());
-        assert!(!cfg_gh_novpn.join("inerium/first-login.d/20-gdrive").exists());
-        assert!(!cfg_gh_novpn.join("rclone/filter.txt").exists());
-        assert!(!cfg_gh_novpn.join("systemd/user/gdrive.service").exists());
+        // 3. novpn installed -> only 30-novpn deployed
+        let cfg_novpn = base.join("cfg_novpn");
+        deploy_conditional_addons(&root, &cfg_novpn, false, |c| c == "novpn").unwrap();
+        assert!(cfg_novpn.join("inerium/first-login.d/30-novpn").is_file());
+        assert!(!cfg_novpn.join("inerium/first-login.d/20-gdrive").exists());
+        assert!(!cfg_novpn.join("rclone/filter.txt").exists());
+        assert!(!cfg_novpn.join("systemd/user/gdrive.service").exists());
 
         let _ = fs::remove_dir_all(&base);
     }
