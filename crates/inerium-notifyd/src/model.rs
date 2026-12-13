@@ -57,6 +57,7 @@ pub enum UiEvent {
     ClearToasts,
     ReloadTheme,
     ReloadAppearance,
+    Shutdown,
 }
 
 /// Signals sent from the GTK4 UI or IPC into the backend Tokio/D-Bus loop.

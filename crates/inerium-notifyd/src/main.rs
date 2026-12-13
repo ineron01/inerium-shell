@@ -8,18 +8,24 @@
     )
 )]
 
-//! `inerium-notifyd` — D-Bus notification daemon and IPC server for Inerium Shell.
+//! `inerium-notifyd` — D-Bus notification daemon, IPC server, and GTK4 Layer-Shell toast UI.
 
 pub mod dbus;
 pub mod ipc;
 pub mod model;
+pub mod theme;
+pub mod ui;
 
+use std::cell::RefCell;
 use std::fs;
-use std::process::ExitCode;
+use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::thread::JoinHandle;
 
+use gio::prelude::*;
+use gtk4::CssProvider;
 use inerium_tools::notifications::notifyd_sock_path;
 use tokio::sync::{Mutex, Notify};
 
@@ -28,6 +34,10 @@ use crate::ipc::{IpcContext, bind_ipc_listener, run_ipc_server};
 use crate::model::{
     DaemonSignal, NotifyStore, UiEvent, cleanup_icon_cache_dir, icon_cache_dir,
 };
+use crate::theme::{ThemeMode, ThemeWatcher, build_notify_css, reload_theme_async};
+use crate::ui::ToastManager;
+
+const APP_ID: &str = "org.inerium.notifyd";
 
 /// Handle to the running Tokio/D-Bus/IPC backend thread.
 pub struct BackendHandle {
@@ -114,6 +124,39 @@ pub fn start_backend(ui_tx: async_channel::Sender<UiEvent>) -> Result<BackendHan
 
                 let bar_task =
                     tokio::spawn(Arc::clone(&bar).run_loop(Arc::clone(&shutdown_thread)));
+                let signal_task = tokio::spawn({
+                    let ui_tx = ui_tx.clone();
+                    let shutdown_sig = Arc::clone(&shutdown_thread);
+                    async move {
+                        let mut sigterm =
+                            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+                                .ok();
+                        let mut sigint =
+                            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
+                                .ok();
+                        tokio::select! {
+                            _ = shutdown_sig.notified() => {}
+                            _ = async {
+                                if let Some(ref mut s) = sigterm {
+                                    s.recv().await;
+                                } else {
+                                    std::future::pending::<()>().await;
+                                }
+                            } => {
+                                let _ = ui_tx.try_send(UiEvent::Shutdown);
+                            }
+                            _ = async {
+                                if let Some(ref mut s) = sigint {
+                                    s.recv().await;
+                                } else {
+                                    std::future::pending::<()>().await;
+                                }
+                            } => {
+                                let _ = ui_tx.try_send(UiEvent::Shutdown);
+                            }
+                        }
+                    }
+                });
                 let ipc_ctx = IpcContext {
                     store: Arc::clone(&store),
                     ui_tx: ui_tx.clone(),
@@ -137,6 +180,7 @@ pub fn start_backend(ui_tx: async_channel::Sender<UiEvent>) -> Result<BackendHan
                 .await;
 
                 shutdown_thread.notify_waiters();
+                let _ = signal_task.await;
                 let _ = ipc_task.await;
                 let _ = bar_task.await;
                 let _ = fs::remove_file(&sock_path);
@@ -162,41 +206,156 @@ pub fn start_backend(ui_tx: async_channel::Sender<UiEvent>) -> Result<BackendHan
     }
 }
 
-fn main() -> ExitCode {
-    let (ui_tx, ui_rx) = async_channel::unbounded::<UiEvent>();
-    let handle = match start_backend(ui_tx) {
-        Ok(handle) => handle,
-        Err(err) => {
-            eprintln!("inerium-notifyd: {err}");
-            return ExitCode::FAILURE;
-        }
-    };
+struct StartupState {
+    provider: CssProvider,
+    _watcher: Option<ThemeWatcher>,
+}
 
-    let rt = match tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-    {
-        Ok(rt) => rt,
-        Err(err) => {
-            eprintln!("inerium-notifyd: failed to build main runtime: {err}");
-            handle.shutdown();
-            return ExitCode::FAILURE;
-        }
-    };
+struct RuntimeState {
+    _hold: gio::ApplicationHoldGuard,
+    _toast_manager: Rc<ToastManager>,
+    _backend: BackendHandle,
+}
 
-    rt.block_on(async move {
-        loop {
-            tokio::select! {
-                _ = tokio::signal::ctrl_c() => break,
-                res = ui_rx.recv() => {
-                    if res.is_err() {
+fn print_help() {
+    println!(
+        "inerium-notifyd {}\n\
+         Notification daemon and GTK4 Layer-Shell toast UI for Inerium Shell.\n\n\
+         USAGE:\n\
+             inerium-notifyd [OPTIONS]\n\n\
+         OPTIONS:\n\
+             -h, --help       Print help information\n\
+             -V, --version    Print version information",
+        env!("CARGO_PKG_VERSION")
+    );
+}
+
+fn main() -> glib::ExitCode {
+    if let Some(arg) = std::env::args().nth(1) {
+        match arg.as_str() {
+            "-h" | "--help" => {
+                print_help();
+                return glib::ExitCode::SUCCESS;
+            }
+            "-V" | "--version" => {
+                println!("inerium-notifyd {}", env!("CARGO_PKG_VERSION"));
+                return glib::ExitCode::SUCCESS;
+            }
+            other => {
+                eprintln!("inerium-notifyd: unknown argument '{other}' (try --help)");
+                return glib::ExitCode::FAILURE;
+            }
+        }
+    }
+
+    // Isolate styling from external GTK_THEME overrides, and default to Cairo renderer
+    // to keep PSS/RSS low unless the user explicitly overrides GSK_RENDERER.
+    // SAFETY: Called on the main thread before spawning any threads or initializing GTK.
+    unsafe {
+        std::env::remove_var("GTK_THEME");
+        if std::env::var_os("GSK_RENDERER").is_none() {
+            std::env::set_var("GSK_RENDERER", "cairo");
+        }
+    }
+
+    let app = gtk4::Application::builder().application_id(APP_ID).build();
+
+    let startup_state: Rc<RefCell<Option<StartupState>>> = Rc::new(RefCell::new(None));
+    let runtime_state: Rc<RefCell<Option<RuntimeState>>> = Rc::new(RefCell::new(None));
+    let activated = Rc::new(AtomicBool::new(false));
+    let exit_failed = Rc::new(AtomicBool::new(false));
+
+    let startup_slot = Rc::clone(&startup_state);
+    app.connect_startup(move |_| {
+        let provider = CssProvider::new();
+        let fallback = build_notify_css(None, None, ThemeMode::Dark);
+        provider.load_from_data(&fallback);
+
+        if let Some(display) = gdk4::Display::default() {
+            gtk4::style_context_add_provider_for_display(
+                &display,
+                &provider,
+                gtk4::STYLE_PROVIDER_PRIORITY_USER + 100,
+            );
+        }
+
+        reload_theme_async(provider.clone());
+        let watcher = ThemeWatcher::start(provider.clone());
+
+        *startup_slot.borrow_mut() = Some(StartupState {
+            provider,
+            _watcher: watcher,
+        });
+    });
+
+    let startup_for_act = Rc::clone(&startup_state);
+    let runtime_for_act = Rc::clone(&runtime_state);
+    let activated_flag = Rc::clone(&activated);
+    let exit_failed_flag = Rc::clone(&exit_failed);
+    app.connect_activate(move |app| {
+        if activated_flag.swap(true, Ordering::SeqCst) {
+            return;
+        }
+
+        let hold = app.hold();
+        let (ui_tx, ui_rx) = async_channel::unbounded::<UiEvent>();
+        let backend = match start_backend(ui_tx) {
+            Ok(handle) => handle,
+            Err(err) => {
+                eprintln!("inerium-notifyd: {err}");
+                exit_failed_flag.store(true, Ordering::SeqCst);
+                drop(hold);
+                app.quit();
+                return;
+            }
+        };
+
+        let toast_manager = Rc::new(ToastManager::new(app.clone(), backend.sig_tx.clone()));
+        let toast_weak = Rc::downgrade(&toast_manager);
+        let provider_opt = startup_for_act
+            .borrow()
+            .as_ref()
+            .map(|s| s.provider.clone());
+        let app_ev = app.clone();
+
+        glib::spawn_future_local(async move {
+            while let Ok(ev) = ui_rx.recv().await {
+                match ev {
+                    UiEvent::ReloadTheme | UiEvent::ReloadAppearance => {
+                        if let Some(ref provider) = provider_opt {
+                            reload_theme_async(provider.clone());
+                        }
+                    }
+                    UiEvent::Shutdown => {
+                        app_ev.quit();
                         break;
+                    }
+                    other => {
+                        if let Some(tm) = toast_weak.upgrade() {
+                            tm.handle_event(other);
+                        }
                     }
                 }
             }
-        }
+        });
+
+        *runtime_for_act.borrow_mut() = Some(RuntimeState {
+            _hold: hold,
+            _toast_manager: toast_manager,
+            _backend: backend,
+        });
     });
 
-    handle.shutdown();
-    ExitCode::SUCCESS
+    let startup_for_shut = Rc::clone(&startup_state);
+    let runtime_for_shut = Rc::clone(&runtime_state);
+    app.connect_shutdown(move |_| {
+        let _ = runtime_for_shut.borrow_mut().take();
+        let _ = startup_for_shut.borrow_mut().take();
+    });
+
+    let code = app.run_with_args(&Vec::<String>::new());
+    if exit_failed.load(Ordering::SeqCst) {
+        return glib::ExitCode::FAILURE;
+    }
+    code
 }
