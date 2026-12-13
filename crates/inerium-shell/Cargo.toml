@@ -7,6 +7,14 @@ repository.workspace = true
 license.workspace = true
 authors.workspace = true
 
+[[bin]]
+name = "inerium-shell"
+path = "src/main.rs"
+
+[[bin]]
+name = "inerium-askpass"
+path = "src/bin/inerium-askpass.rs"
+
 [dependencies]
 inerium-i18n = { workspace = true }
 inerium-hw = { workspace = true }
@@ -22,3 +30,4 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 sha2 = "0.10"
+zeroize = { version = "1.8", features = ["zeroize_derive"] }
