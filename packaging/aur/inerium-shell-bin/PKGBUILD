@@ -29,7 +29,6 @@ package_inerium-shell-bin() {
         'brightnessctl'
         'cairo'
         'cliphist'
-        'ddcutil'
         'gcc-libs'
         'gdk-pixbuf2'
         'glib2'
@@ -52,21 +51,17 @@ package_inerium-shell-bin() {
         'networkmanager'
         'noto-fonts'
         'noto-fonts-emoji'
-        'nwg-look'
         'pacman-contrib'
         'pango'
         'papirus-icon-theme'
         'pipewire-alsa'
         'pipewire-pulse'
-        'power-profiles-daemon'
         'python'
         'qt5ct'
         'qt6ct'
         'rofi'
-        'satty'
         'slurp'
         'ttf-jetbrains-mono-nerd'
-        'upower'
         'uwsm'
         'vte4'
         'wireplumber'
@@ -86,6 +81,7 @@ package_inerium-shell-bin() {
         'inerium-msi-cooling: MSI laptop EC cooling and fan curve daemon'
         'btop: terminal system monitor'
         'blueman: Bluetooth manager GUI'
+        'ddcutil: external monitor brightness control (DDC/CI)'
         'dnsmasq: Wi-Fi hotspot DHCP/DNS support'
         'dolphin: KDE file manager'
         'fish: friendly interactive shell'
@@ -93,7 +89,9 @@ package_inerium-shell-bin() {
         'kitty: GPU-accelerated terminal emulator'
         'pavucontrol: PipeWire/PulseAudio volume control'
         'playerctl: media player control'
-        'rclone: Google Drive synchronization'
+        'power-profiles-daemon: power profile switching (Eco/Balance/Turbo)'
+        'rclone: Google Drive and WebDAV cloud storage mounts'
+        'satty: interactive screenshot annotation editor'
     )
 
     local src="${srcdir}/inerium-shell-${pkgver}"
@@ -134,7 +132,6 @@ package_inerium-shell-bin() {
     cp -a "${src}/themes" "${pkgdir}/usr/share/inerium-shell/themes"
     cp -a "${src}/wallpapers" "${pkgdir}/usr/share/inerium-shell/wallpapers"
     cp -a "${src}/color-schemes" "${pkgdir}/usr/share/inerium-shell/color-schemes"
-    cp -a "${src}/first-login.d" "${pkgdir}/usr/share/inerium-shell/first-login.d"
     rm -f "${pkgdir}/usr/share/inerium-shell/"**/silueta.onnx 2>/dev/null || true
 
     # Systemd user units (only own inerium-* units)
