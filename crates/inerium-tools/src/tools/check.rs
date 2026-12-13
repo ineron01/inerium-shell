@@ -17,6 +17,7 @@ const INERIUM_BINS: &[&str] = &[
     "dolphin-convert",
     "inerium-greeter",
     "msi-fan-regulator",
+    "inerium-askpass",
 ];
 
 const SHADOW_CHECK_BINS: &[&str] = &[
@@ -41,7 +42,6 @@ const SHADOW_CHECK_BINS: &[&str] = &[
     "inerium-browser",
     "hypr-screenshot",
     "inerium-abi-check",
-    "inerium-desktop-indexer",
 ];
 
 const CORE_USER_UNITS: &[&str] = &[
@@ -57,7 +57,6 @@ const SHADOW_CHECK_UNITS: &[&str] = &[
     "inerium-polkit.service",
     "inerium-popups.service",
     "inerium-updates.service",
-    "inerium-desktop-indexer.service",
 ];
 
 const DEPRECATED_BAR_UNITS: &[&str] = &[
@@ -68,6 +67,11 @@ const DEPRECATED_BAR_UNITS: &[&str] = &[
 const DEPRECATED_OSD_UNITS: &[&str] = &[
     "swayosd-server.service",
     "inerium-osd-watcher.service",
+];
+
+const DEPRECATED_LAUNCHER_UNITS: &[&str] = &[
+    "inerium-desktop-indexer.path",
+    "inerium-desktop-indexer.service",
 ];
 
 #[derive(Default)]
@@ -367,6 +371,24 @@ pub fn keybinds_lua_has_swayosd(content: &str) -> bool {
 /// Replaces `swayosd-client` commands with `inerium-ctl osd` in non-comment Lua code.
 pub fn patch_keybinds_lua_swayosd(content: &str) -> String {
     patch_lines_outside_comments(content, find_lua_comment_start, KEYBINDS_SWAYOSD_REPLACEMENTS)
+}
+
+const KEYBINDS_ROFI_REPLACEMENTS: &[(&str, &str)] = &[
+    ("inerium-ctl toggle-rofi drun", "inerium-ctl launcher drun"),
+    ("inerium-ctl toggle-rofi window", "inerium-ctl launcher window"),
+    ("rofi -show drun", "inerium-ctl launcher drun"),
+    ("rofi -show window", "inerium-ctl launcher window"),
+];
+
+/// Returns `true` if any non-comment Lua code in `keybinds.lua` references `toggle-rofi` or `rofi -show`.
+pub fn keybinds_lua_has_rofi(content: &str) -> bool {
+    has_needle_outside_comments(content, find_lua_comment_start, "toggle-rofi")
+        || has_needle_outside_comments(content, find_lua_comment_start, "rofi -show")
+}
+
+/// Replaces legacy Rofi launcher bindings with `inerium-ctl launcher` in non-comment Lua code.
+pub fn patch_keybinds_lua_rofi(content: &str) -> String {
+    patch_lines_outside_comments(content, find_lua_comment_start, KEYBINDS_ROFI_REPLACEMENTS)
 }
 
 /// Checks if `uwsm/env` has active (non-comment) `SUDO_ASKPASS` or `SSH_ASKPASS`
@@ -1050,21 +1072,36 @@ fn check_config_bridges(cfg_dir: &Path, fix: bool, counters: &mut CheckCounters)
     }
 
     // 5. Legacy swayosd-client -> inerium-ctl osd migration in keybinds.lua
-    migrate_swayosd_config(
+    migrate_keybinds_pattern(
         &cfg_dir.join("hypr/config/keybinds.lua"),
         fix,
         counters,
         keybinds_lua_has_swayosd,
         patch_keybinds_lua_swayosd,
+        "swayosd-client",
+        "inerium-ctl osd",
+    );
+
+    // 6. Legacy toggle-rofi / rofi -show -> inerium-ctl launcher migration in keybinds.lua
+    migrate_keybinds_pattern(
+        &cfg_dir.join("hypr/config/keybinds.lua"),
+        fix,
+        counters,
+        keybinds_lua_has_rofi,
+        patch_keybinds_lua_rofi,
+        "rofi/toggle-rofi",
+        "inerium-ctl launcher",
     );
 }
 
-fn migrate_swayosd_config(
+fn migrate_keybinds_pattern(
     path: &Path,
     fix: bool,
     counters: &mut CheckCounters,
-    has_swayosd: fn(&str) -> bool,
+    has_legacy: fn(&str) -> bool,
     patch: fn(&str) -> String,
+    legacy_name: &str,
+    target_name: &str,
 ) {
     if !path.exists() {
         return;
@@ -1072,7 +1109,7 @@ fn migrate_swayosd_config(
     let Ok(content) = fs::read_to_string(path) else {
         return;
     };
-    if !has_swayosd(&content) {
+    if !has_legacy(&content) {
         return;
     }
 
@@ -1089,12 +1126,10 @@ fn migrate_swayosd_config(
         let patched = patch(&content);
         if patched == content {
             counters.warn(&format!(
-                "{} ({})",
+                "{} ({} '{legacy_name}'; {})",
                 path.display(),
-                tr(
-                    "contains custom 'swayosd-client' call; update manually",
-                    "содержит нестандартный вызов 'swayosd-client', обновите вручную"
-                )
+                tr("contains custom", "содержит нестандартный вызов"),
+                tr("update manually", "обновите вручную"),
             ));
             return;
         }
@@ -1108,11 +1143,9 @@ fn migrate_swayosd_config(
                     ));
                 } else {
                     counters.ok(&format!(
-                        "{} {} ({}: {})",
-                        tr(
-                            "Migrated swayosd-client -> inerium-ctl osd in",
-                            "Мигрирован swayosd-client -> inerium-ctl osd в"
-                        ),
+                        "{} {legacy_name} -> {target_name} {} {} ({}: {})",
+                        tr("Migrated", "Мигрирован"),
+                        tr("in", "в"),
                         path.display(),
                         tr("backup", "бэкап"),
                         bak.display()
@@ -1123,15 +1156,31 @@ fn migrate_swayosd_config(
         }
     } else {
         counters.warn(&format!(
-            "{} {} ({})",
+            "{} {} '{legacy_name}' ({})",
             path.display(),
-            tr(
-                "references legacy 'swayosd-client'",
-                "содержит устаревший вызов 'swayosd-client'"
-            ),
+            tr("references legacy", "содержит устаревший вызов"),
             tr("run 'inerium check --fix'", "запустите 'inerium check --fix'")
         ));
     }
+}
+
+#[cfg(test)]
+fn migrate_swayosd_config(
+    path: &Path,
+    fix: bool,
+    counters: &mut CheckCounters,
+    has_swayosd: fn(&str) -> bool,
+    patch: fn(&str) -> String,
+) {
+    migrate_keybinds_pattern(
+        path,
+        fix,
+        counters,
+        has_swayosd,
+        patch,
+        "swayosd-client",
+        "inerium-ctl osd",
+    );
 }
 
 fn cleanup_waybar_dropins(home: &Path, fix: bool, counters: &mut CheckCounters) -> bool {
@@ -1243,7 +1292,11 @@ fn check_systemd_units(home: &Path, fix: bool, counters: &mut CheckCounters) {
 
     // Stop & disable deprecated units first (in particular hypr-ipc-bridge.service
     // so ExecStopPost restores .socket.real.sock -> .socket.sock before unit removal).
-    for &unit in DEPRECATED_BAR_UNITS.iter().chain(DEPRECATED_OSD_UNITS.iter()) {
+    for &unit in DEPRECATED_BAR_UNITS
+        .iter()
+        .chain(DEPRECATED_OSD_UNITS.iter())
+        .chain(DEPRECATED_LAUNCHER_UNITS.iter())
+    {
         let Ok(enabled_out) = Command::new("systemctl")
             .args(["--user", "is-enabled", unit])
             .output()
@@ -1287,10 +1340,16 @@ fn check_systemd_units(home: &Path, fix: bool, counters: &mut CheckCounters) {
     }
 
     let mut removed_any_unit = false;
-    for &unit in DEPRECATED_BAR_UNITS.iter().chain(DEPRECATED_OSD_UNITS.iter()) {
+    for &unit in DEPRECATED_BAR_UNITS
+        .iter()
+        .chain(DEPRECATED_OSD_UNITS.iter())
+        .chain(DEPRECATED_LAUNCHER_UNITS.iter())
+    {
         let residual_paths = [
             home.join(".config/systemd/user").join(unit),
             home.join(".config/systemd/user/graphical-session.target.wants")
+                .join(unit),
+            home.join(".config/systemd/user/default.target.wants")
                 .join(unit),
         ];
         for p in residual_paths {
@@ -1344,6 +1403,73 @@ fn check_systemd_units(home: &Path, fix: bool, counters: &mut CheckCounters) {
     }
 }
 
+/// Scans `apps_dir/*.desktop` for obsolete copies created by `inerium-desktop-indexer`
+/// (identified strictly by `X-Inerium-Indexed-Origin=system`), ignoring symlinks and non-files.
+fn cleanup_indexed_desktop_files_in(
+    apps_dir: &Path,
+    fix: bool,
+    counters: &mut CheckCounters,
+) -> usize {
+    let Ok(entries) = fs::read_dir(apps_dir) else {
+        return 0;
+    };
+
+    let mut targets: Vec<PathBuf> = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_symlink() || !path.is_file() {
+            continue;
+        }
+        if path.extension().and_then(|e| e.to_str()) != Some("desktop") {
+            continue;
+        }
+        let Ok(content) = fs::read_to_string(&path) else {
+            continue;
+        };
+        if content
+            .lines()
+            .any(|line| line.trim() == "X-Inerium-Indexed-Origin=system")
+        {
+            targets.push(path);
+        }
+    }
+
+    if targets.is_empty() {
+        return 0;
+    }
+
+    if !fix {
+        counters.warn(&format!(
+            "{}: {} {} (inerium check --fix)",
+            apps_dir.display(),
+            targets.len(),
+            tr(
+                "obsolete inerium-desktop-indexer .desktop copies found; remove with",
+                "устаревших .desktop-копий inerium-desktop-indexer; удалите через",
+            )
+        ));
+        return 0;
+    }
+
+    let mut removed = 0usize;
+    for path in targets {
+        if fs::remove_file(&path).is_ok() {
+            removed += 1;
+        }
+    }
+    if removed > 0 {
+        counters.ok(&format!(
+            "{}: {} {removed}",
+            apps_dir.display(),
+            tr(
+                "removed obsolete inerium-desktop-indexer .desktop copies:",
+                "удалено устаревших .desktop-копий inerium-desktop-indexer:",
+            )
+        ));
+    }
+    removed
+}
+
 pub fn run_check(fix: bool, abi_only: bool) -> i32 {
     let home = inerium_hw::sysfs::home_dir();
     let cfg_dir = inerium_hw::sysfs::config_dir();
@@ -1366,6 +1492,17 @@ pub fn run_check(fix: bool, abi_only: bool) -> i32 {
         check_shadowing(&home, fix, &mut counters);
         check_config_bridges(&cfg_dir, fix, &mut counters);
         check_systemd_units(&home, fix, &mut counters);
+
+        let apps_dir = inerium_hw::sysfs::data_dir().join("applications");
+        let removed_indexed = cleanup_indexed_desktop_files_in(&apps_dir, fix, &mut counters);
+        if fix && removed_indexed > 0 {
+            let _ = Command::new("update-desktop-database")
+                .arg(&apps_dir)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
+        }
 
         let state_dir = super::init::state_dir();
         match super::init::read_state_version(&state_dir) {
@@ -1758,6 +1895,129 @@ hl.bind(\"\", \"XF86MonBrightnessDown\", \"exec\", \"swayosd-client --brightness
             .flatten()
             .any(|e| e.file_name().to_string_lossy().starts_with("std.lua.bak."));
         assert!(has_bak, ".bak should be created when migrating regular file");
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn test_keybinds_lua_rofi_migration() {
+        let input = "\
+-- Comment: inerium-ctl toggle-rofi drun should stay untouched
+hl.bind(mainMod .. \" + Space\", hl.dsp.exec_cmd(\"inerium-ctl toggle-rofi drun\"))
+hl.bind(mainMod .. \" + Tab\", hl.dsp.exec_cmd(\"inerium-ctl toggle-rofi window\"))
+hl.bind(mainMod .. \" + R\", hl.dsp.exec_cmd(\"rofi -show drun\"))
+hl.bind(mainMod .. \" + W\", hl.dsp.exec_cmd(\"rofi -show window\"))
+";
+        assert!(keybinds_lua_has_rofi(input));
+        let patched = patch_keybinds_lua_rofi(input);
+        let expected = "\
+-- Comment: inerium-ctl toggle-rofi drun should stay untouched
+hl.bind(mainMod .. \" + Space\", hl.dsp.exec_cmd(\"inerium-ctl launcher drun\"))
+hl.bind(mainMod .. \" + Tab\", hl.dsp.exec_cmd(\"inerium-ctl launcher window\"))
+hl.bind(mainMod .. \" + R\", hl.dsp.exec_cmd(\"inerium-ctl launcher drun\"))
+hl.bind(mainMod .. \" + W\", hl.dsp.exec_cmd(\"inerium-ctl launcher window\"))
+";
+        assert_eq!(patched, expected);
+        assert!(!keybinds_lua_has_rofi(&patched));
+        assert_eq!(patch_keybinds_lua_rofi(&patched), patched);
+
+        // Regular file is migrated; symlink is untouched
+        let base = std::env::temp_dir().join(format!(
+            "inerium_check_rofi_migrate_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+
+        let rofi_target = base.join("rofi_target.lua");
+        let rofi_raw = "hl.bind(mainMod .. \" + Space\", hl.dsp.exec_cmd(\"inerium-ctl toggle-rofi drun\"))\n";
+        fs::write(&rofi_target, rofi_raw).unwrap();
+        let rofi_sym = base.join("rofi_sym.lua");
+        std::os::unix::fs::symlink(&rofi_target, &rofi_sym).unwrap();
+
+        let mut sym_counters = CheckCounters::default();
+        migrate_keybinds_pattern(
+            &rofi_sym,
+            true,
+            &mut sym_counters,
+            keybinds_lua_has_rofi,
+            patch_keybinds_lua_rofi,
+            "rofi/toggle-rofi",
+            "inerium-ctl launcher",
+        );
+        assert_eq!(sym_counters.warn, 1);
+        assert_eq!(fs::read_to_string(&rofi_target).unwrap(), rofi_raw);
+
+        let rofi_file = base.join("rofi_std.lua");
+        fs::write(&rofi_file, rofi_raw).unwrap();
+        let mut file_counters = CheckCounters::default();
+        migrate_keybinds_pattern(
+            &rofi_file,
+            true,
+            &mut file_counters,
+            keybinds_lua_has_rofi,
+            patch_keybinds_lua_rofi,
+            "rofi/toggle-rofi",
+            "inerium-ctl launcher",
+        );
+        assert_eq!(file_counters.ok, 1);
+        assert_eq!(
+            fs::read_to_string(&rofi_file).unwrap(),
+            "hl.bind(mainMod .. \" + Space\", hl.dsp.exec_cmd(\"inerium-ctl launcher drun\"))\n"
+        );
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn test_cleanup_indexed_desktop_files_in() {
+        let base = std::env::temp_dir().join(format!(
+            "inerium_check_indexed_desktop_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+
+        let sys_copy = base.join("firefox.desktop");
+        fs::write(
+            &sys_copy,
+            "[Desktop Entry]\nName=Firefox\nX-Inerium-Indexed-Origin=system\n",
+        )
+        .unwrap();
+
+        let user_copy = base.join("custom.desktop");
+        fs::write(
+            &user_copy,
+            "[Desktop Entry]\nName=Custom\nX-Inerium-Indexed-Origin=user\n",
+        )
+        .unwrap();
+
+        let plain_copy = base.join("plain.desktop");
+        fs::write(&plain_copy, "[Desktop Entry]\nName=Plain\n").unwrap();
+
+        let sym_target = base.join("target.txt");
+        fs::write(&sym_target, "X-Inerium-Indexed-Origin=system\n").unwrap();
+        let sym_copy = base.join("linked.desktop");
+        std::os::unix::fs::symlink(&sym_target, &sym_copy).unwrap();
+
+        let mut dry_counters = CheckCounters::default();
+        assert_eq!(
+            cleanup_indexed_desktop_files_in(&base, false, &mut dry_counters),
+            0
+        );
+        assert_eq!(dry_counters.warn, 1);
+        assert!(sys_copy.exists());
+
+        let mut fix_counters = CheckCounters::default();
+        assert_eq!(
+            cleanup_indexed_desktop_files_in(&base, true, &mut fix_counters),
+            1
+        );
+        assert_eq!(fix_counters.ok, 1);
+        assert!(!sys_copy.exists(), "system indexed copy must be removed");
+        assert!(user_copy.exists(), "user copy must be preserved");
+        assert!(plain_copy.exists(), "plain .desktop must be preserved");
+        assert!(sym_copy.exists(), "symlink must never be removed");
 
         let _ = fs::remove_dir_all(&base);
     }

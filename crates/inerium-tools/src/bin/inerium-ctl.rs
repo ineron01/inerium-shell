@@ -54,7 +54,8 @@ fn print_help() {
     println!("    <tool-symlink> [ARGS...]");
     println!();
     println!("SUBCOMMANDS:");
-    println!("    toggle-rofi <drun|window>  Toggle rofi drun/window (closes other non-askpass rofi)");
+    println!("    launcher [drun|window|clipboard|clipboard-images]  Open native inerium-shell launcher");
+    println!("    toggle-rofi <drun|window>  Compatibility alias for 'launcher'");
     println!("    osd <subcommand> [args]    Show OSD / adjust volume or brightness");
     println!("    screenshot-meta <path> [name] [dt]  Register screenshot metadata & rotate cache");
     println!();
@@ -99,8 +100,14 @@ fn main() {
         "-h" | "--help" | "help" => {
             print_help();
         }
+        "launcher" => {
+            if let Err(e) = inerium_tools::tools::launcher::run_launcher(&args[2..]) {
+                eprintln!("{e}");
+                process::exit(1);
+            }
+        }
         "toggle-rofi" => {
-            if let Err(e) = inerium_tools::tools::rofi::run_toggle_rofi(&args[2..]) {
+            if let Err(e) = inerium_tools::tools::launcher::run_toggle_rofi(&args[2..]) {
                 eprintln!("{e}");
                 process::exit(1);
             }

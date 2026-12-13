@@ -56,10 +56,8 @@ package_inerium-shell-bin() {
         'papirus-icon-theme'
         'pipewire-alsa'
         'pipewire-pulse'
-        'python'
         'qt5ct'
         'qt6ct'
-        'rofi'
         'slurp'
         'ttf-jetbrains-mono-nerd'
         'uwsm'
@@ -85,7 +83,7 @@ package_inerium-shell-bin() {
         'dnsmasq: Wi-Fi hotspot DHCP/DNS support'
         'dolphin: KDE file manager'
         'fish: friendly interactive shell'
-        'imagemagick: wallpaper thumbnail processing'
+        'imagemagick: additional image format conversions'
         'kitty: GPU-accelerated terminal emulator'
         'pavucontrol: PipeWire/PulseAudio volume control'
         'playerctl: media player control'
@@ -98,7 +96,7 @@ package_inerium-shell-bin() {
 
     # Core binaries
     local bin
-    for bin in inerium-ctl inerium-bar inerium-shell inerium-settings inerium-polkit; do
+    for bin in inerium-ctl inerium-bar inerium-shell inerium-settings inerium-polkit inerium-askpass; do
         install -Dm755 "${src}/bin/${bin}" "${pkgdir}/usr/bin/${bin}"
     done
     ln -s inerium-settings "${pkgdir}/usr/bin/inerium-setup"
@@ -124,7 +122,6 @@ package_inerium-shell-bin() {
         install -Dm755 "$script" "${pkgdir}/usr/bin/$(basename "$script")"
     done
     install -Dm755 "${src}/system/usr/bin/inerium-abi-check" "${pkgdir}/usr/bin/inerium-abi-check"
-    install -Dm755 "${src}/system/usr/bin/inerium-desktop-indexer" "${pkgdir}/usr/bin/inerium-desktop-indexer"
 
     # Assets in /usr/share/inerium-shell/
     install -dm755 "${pkgdir}/usr/share/inerium-shell"

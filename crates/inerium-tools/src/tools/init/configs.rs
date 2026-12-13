@@ -138,7 +138,6 @@ const STATIC_FILES: &[&str] = &[
 
 const GLOB_DIRS: &[(&str, &str)] = &[
     ("kitty/themes", "conf"),
-    ("rofi", "rasi"),
     ("fish/functions", "fish"),
     ("qt5ct/colors", "conf"),
     ("qt6ct/colors", "conf"),

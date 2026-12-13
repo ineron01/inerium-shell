@@ -9,7 +9,7 @@ pub mod hotspot;
 pub mod init;
 pub mod osd;
 pub mod popup;
-pub mod rofi;
+pub mod launcher;
 pub mod theme;
 pub mod updates;
 pub mod wallpaper;
