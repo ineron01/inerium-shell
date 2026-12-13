@@ -44,7 +44,7 @@ inerium-shell/
 │   ├── inerium-greeter/     # Lightweight GTK4 login screen and session picker for greetd
 │   ├── inerium-hw/          # Dynamic sysfs hardware discovery & battery/thermal telemetry
 │   ├── inerium-i18n/        # Bilingual localization catalog (Russian / English)
-│   ├── inerium-polkit/      # Native GTK4/Relm4 Polkit authentication agent
+│   ├── inerium-polkit/      # Native GTK4 Polkit authentication agent
 │   ├── inerium-settings/    # Unified GTK4 settings center, theme/background studio & onboarding
 │   ├── inerium-shell/       # Pure gtk4-rs Layer-Shell control center, popups & built-in OSD
 │   ├── inerium-theme/       # Centralized theming engine, palette generator & token compiler
