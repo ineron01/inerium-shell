@@ -4,6 +4,15 @@ Guidelines and architectural principles for working on the Inerium Shell desktop
 
 ---
 
+## 0. Workspace Invariants
+- **Hardware Universality:** Public crates and configs must use vendor-agnostic sysfs/kernel ABIs, dynamic node discovery, and graceful fallbacks; vendor-specific quirks (`msi-ec`) belong strictly behind `--features msi-ec`.
+- **UI Stack:** Use pure `gtk4-rs` for UI crates (no `relm4`); never perform blocking I/O on the GTK main thread.
+- **Error Handling:** Enforce strict error handling in production code (`Result`/`Option`; no `unwrap`, `expect`, or `panic`).
+- **Config Migrations:** Must check `!path.is_symlink()` and preserve user overrides (`user.lua` / `user.css`).
+- **Shared Non-UI Crates:** `inerium-hw`, `libinerium_tools`, `inerium-theme`, and `inerium-i18n` must not depend on GTK, GLib, or Tokio.
+
+---
+
 ## 1. Hyprland Lua Configuration Guidelines
 
 ### Architecture & Layout
@@ -47,8 +56,8 @@ Guidelines and architectural principles for working on the Inerium Shell desktop
 2. **Dimension Constraints:** Popups must enforce maximum heights with `GtkScrolledWindow` to prevent stretching outside display bounds on high device counts.
 3. **Quality & Validation:**
    ```bash
-   cargo check --workspace --all-targets -j 4
-   cargo clippy --workspace --all-targets -j 4 -- -D warnings
+   cargo check --workspace --all-targets
+   cargo clippy --workspace --all-targets -- -D warnings
    ```
 4. **Reload Procedure:** Restart via `systemctl --user restart inerium-popups` after packaging/installation.
 
@@ -78,7 +87,7 @@ Guidelines and architectural principles for working on the Inerium Shell desktop
 1. **Non-blocking Execution:** Never perform unbounded I/O, heavy polling, or sleeping on the main execution thread. Use async tasks or event sockets.
 2. **Quality & Lint Gate:** Always ensure clean compilation before packaging:
    ```bash
-   cargo check --workspace --all-targets -j 4
-   cargo clippy --workspace --all-targets -j 4 -- -D warnings
+   cargo check --workspace --all-targets
+   cargo clippy --workspace --all-targets -- -D warnings
    ```
 3. **Packaging:** Distributed via `[inerium]` Arch packages (`inerium-shell-bin` / `inerium-msi-cooling-bin`); do not shadow system binaries in `~/.local/bin/` on packaged dev hosts.
