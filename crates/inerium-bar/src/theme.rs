@@ -57,15 +57,30 @@ impl ThemeProviders {
     }
 }
 
+/// Reads optional generated appearance overrides from `~/.config/inerium/appearance.css`.
+fn read_appearance_css() -> String {
+    let path = inerium_theme::appearance_css_path();
+    match std::fs::read_to_string(&path) {
+        Ok(s) if !s.trim().is_empty() => s,
+        _ => String::new(),
+    }
+}
+
 /// Reads theme CSS variables from `~/.config/inerium/theme-vars.css` with
-/// fallback to built-in Kanagawa Dragon/Lotus tokens, then appends bar CSS.
+/// fallback to built-in Kanagawa Dragon/Lotus tokens, then appends bar CSS
+/// and optional `appearance.css`.
 pub fn get_theme_css(mode: ThemeMode) -> String {
     let vars_path = inerium_theme::get_home().join(".config/inerium/theme-vars.css");
     let vars = match std::fs::read_to_string(&vars_path) {
         Ok(s) if !s.trim().is_empty() => s,
         _ => fallback_vars(mode).to_string(),
     };
-    format!("{vars}\n{BAR_CSS_RULES}")
+    let appearance = read_appearance_css();
+    if appearance.is_empty() {
+        format!("{vars}\n{BAR_CSS_RULES}")
+    } else {
+        format!("{vars}\n{BAR_CSS_RULES}\n{appearance}")
+    }
 }
 
 /// Reads optional user overrides from `~/.config/inerium/bar.css`.
@@ -232,6 +247,7 @@ fn is_theme_file(file: &gio::File) -> bool {
         name == Path::new("theme-vars.css")
             || name == Path::new("current.json")
             || name == Path::new("bar.css")
+            || name == Path::new("appearance.css")
     })
 }
 
