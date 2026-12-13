@@ -87,13 +87,17 @@ where
     let scroll_content = Box::new(Orientation::Vertical, 12);
     let render_steps: RenderStepsCb = Rc::new(RefCell::new(None));
 
+    let (novpn_section, refresh_novpn) = novpn_card::build_novpn_section(status_cb.clone(), lang);
+
     let (modules_widget, refresh_modules) = modules_card::build_modules_card(
         paths.clone(),
         status_cb.clone(),
         lang,
         {
             let render_steps = render_steps.clone();
+            let refresh_novpn = refresh_novpn.clone();
             move || {
+                refresh_novpn();
                 if let Some(ref f) = *render_steps.borrow() {
                     f(true);
                 }
@@ -101,6 +105,7 @@ where
         },
     );
     scroll_content.append(&modules_widget);
+    scroll_content.append(&novpn_section);
 
     let steps_section = Box::new(Orientation::Vertical, 10);
     steps_section.add_css_class("setup-card");
@@ -418,8 +423,8 @@ where
                 if step.status == StepStatus::Pending && deferred.contains(&step.id) {
                     step.status = StepStatus::Deferred;
                 }
-                let is_optional = step.id.contains("gdrive") || step.id.contains("rclone") || step.id.contains("novpn");
-                // Cloud storage and noVPN are optional by default; don't count towards blocking pending
+                let is_optional = step.id.contains("gdrive") || step.id.contains("rclone");
+                // Cloud storage is optional by default; don't count towards blocking pending
                 if step.status == StepStatus::Pending && !is_optional {
                     pending_count += 1;
                 }
@@ -471,20 +476,6 @@ where
                     continue;
                 }
 
-                let is_novpn = step.id.contains("novpn");
-                if is_novpn && step.status != StepStatus::Configured {
-                    let card = novpn_card::build_novpn_card(
-                        &step,
-                        &paths,
-                        &status_cb,
-                        lang,
-                        &deferred_ids,
-                        &render_steps_ref,
-                    );
-                    list_box.append(&card);
-                    continue;
-                }
-
                 let card = step_card::build_generic_step_card(
                     &step,
                     &paths,
@@ -512,10 +503,12 @@ where
         let cached_recheck = cached_steps.clone();
         let render_recheck = render_steps.clone();
         let refresh_modules_c = refresh_modules;
+        let refresh_novpn_c = refresh_novpn;
         let status_cb = status_cb.clone();
         recheck_btn.connect_clicked(move |btn| {
             btn.set_sensitive(false);
             refresh_modules_c();
+            refresh_novpn_c();
             let btn_c = btn.clone();
             let paths_bg = paths_recheck.clone();
             let cached_c = cached_recheck.clone();

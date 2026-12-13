@@ -254,18 +254,12 @@ fn try_deploy_addons(config_home: &Path) -> bool {
         return false;
     };
     let first_login_dir = config_home.join("inerium/first-login.d");
-    let tracked = ["20-gdrive", "30-novpn"];
-    let existed_before = [
-        first_login_dir.join("20-gdrive").exists(),
-        first_login_dir.join("30-novpn").exists(),
-    ];
+    let gdrive_step = first_login_dir.join("20-gdrive");
+    let existed_before = gdrive_step.exists();
     if deploy_conditional_addons(&root, config_home, false, command_in_path).is_err() {
         return false;
     }
-    tracked
-        .iter()
-        .zip(existed_before.iter())
-        .any(|(name, &was_there)| !was_there && first_login_dir.join(name).exists())
+    !existed_before && gdrive_step.exists()
 }
 
 pub fn is_msi_host_from(sys_vendor: Option<&str>, has_msi_ec: bool) -> bool {
@@ -560,8 +554,8 @@ fn build_module_subcard(
         ModuleStatus::Novpn { .. } => {
             let note = Label::new(Some(tr(
                 lang,
-                "Configuration is available in the \"Accounts & Setup Steps\" section below.",
-                "Настройка доступна в секции «Аккаунты и шаги настройки» ниже.",
+                "Manage service and direct browser shortcuts in the noVPN section below.",
+                "Управление службой и ярлыками браузеров — в секции noVPN ниже.",
             )));
             note.add_css_class("card-muted");
             note.set_wrap(true);
