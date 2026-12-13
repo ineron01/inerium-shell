@@ -15,7 +15,6 @@ const INERIUM_BINS: &[&str] = &[
     "inerium-settings",
     "inerium-polkit",
     "dolphin-convert",
-    "inerium-camera",
     "inerium-greeter",
     "msi-fan-regulator",
 ];
@@ -29,7 +28,6 @@ const SHADOW_CHECK_BINS: &[&str] = &[
     "inerium-setup",
     "inerium-polkit",
     "dolphin-convert",
-    "inerium-camera",
     "inerium-greeter",
     "msi-fan-regulator",
     "inerium-clipboard",
@@ -44,8 +42,6 @@ const SHADOW_CHECK_BINS: &[&str] = &[
     "hypr-screenshot",
     "inerium-abi-check",
     "inerium-desktop-indexer",
-    "phone-webcam",
-    "phone-webcam-gui",
 ];
 
 const CORE_USER_UNITS: &[&str] = &[
@@ -62,7 +58,6 @@ const SHADOW_CHECK_UNITS: &[&str] = &[
     "inerium-popups.service",
     "inerium-updates.service",
     "inerium-desktop-indexer.service",
-    "inerium-camera-bridge.service",
 ];
 
 const DEPRECATED_BAR_UNITS: &[&str] = &[

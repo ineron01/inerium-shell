@@ -8,7 +8,6 @@ members = [
     "crates/inerium-greeter",
     "crates/inerium-settings",
     "crates/dolphin-converter",
-    "crates/inerium-camera",
     "crates/inerium-polkit",
     "crates/inerium-theme",
     "crates/inerium-bar",

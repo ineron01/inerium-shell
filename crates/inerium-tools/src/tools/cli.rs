@@ -140,10 +140,6 @@ fn cmd_status() {
             || data_dir
                 .join("kio/servicemenus/converter-document.desktop")
                 .is_file();
-    let has_camera = Path::new("/usr/lib/systemd/user/inerium-camera-bridge.service").is_file()
-        || cfg_dir
-            .join("systemd/user/inerium-camera-bridge.service")
-            .is_file();
     let has_msi = Path::new("/usr/lib/systemd/system/msi-fan-regulator.service").is_file()
         || Path::new("/etc/systemd/system/msi-fan-regulator.service").is_file()
         || Path::new("/usr/lib/modules-load.d/msi-ec.conf").is_file()
@@ -186,7 +182,6 @@ fn cmd_status() {
     );
     println!("  [{}] Google Drive (rclone)", mark(has_gdrive));
     println!("  [{}] Dolphin Converter", mark(has_dolphin));
-    println!("  [{}] Inerium Camera (v4l2loopback)", mark(has_camera));
     println!(
         "  [{}] {}",
         mark(has_msi),
