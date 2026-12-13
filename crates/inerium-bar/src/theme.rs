@@ -57,25 +57,13 @@ impl ThemeProviders {
     }
 }
 
-/// Reads optional generated appearance overrides from `~/.config/inerium/appearance.css`.
-fn read_appearance_css() -> String {
-    let path = inerium_theme::appearance_css_path();
-    match std::fs::read_to_string(&path) {
-        Ok(s) if !s.trim().is_empty() => s,
-        _ => String::new(),
-    }
-}
-
-/// Reads theme CSS variables from `~/.config/inerium/theme-vars.css` with
-/// fallback to built-in Kanagawa Dragon/Lotus tokens, then appends bar CSS
-/// and optional `appearance.css`.
+/// Reads theme CSS variables from `~/.config/inerium/generated/theme-vars.css`
+/// (with legacy fallback) or built-in Kanagawa Dragon/Lotus tokens, then appends
+/// bar CSS and optional `appearance.css`.
 pub fn get_theme_css(mode: ThemeMode) -> String {
-    let vars_path = inerium_theme::get_home().join(".config/inerium/theme-vars.css");
-    let vars = match std::fs::read_to_string(&vars_path) {
-        Ok(s) if !s.trim().is_empty() => s,
-        _ => fallback_vars(mode).to_string(),
-    };
-    let appearance = read_appearance_css();
+    let vars = inerium_theme::read_theme_vars_css()
+        .unwrap_or_else(|| fallback_vars(mode).to_string());
+    let appearance = inerium_theme::read_appearance_css().unwrap_or_default();
     if appearance.is_empty() {
         format!("{vars}\n{BAR_CSS_RULES}")
     } else {
@@ -143,10 +131,10 @@ pub fn reload_theme_async(providers: ThemeProviders) {
     });
 }
 
-/// Keeps the directory monitor alive for `~/.config/inerium/` and cancels
-/// pending debounced reloads on drop.
+/// Keeps directory monitors alive for `~/.config/inerium/` and `generated/`,
+/// and cancels pending debounced reloads on drop.
 pub struct ThemeWatcher {
-    monitor: gio::FileMonitor,
+    monitors: Rc<RefCell<Vec<gio::FileMonitor>>>,
     pending_theme_source: Rc<RefCell<Option<glib::SourceId>>>,
     pending_bar_source: Rc<RefCell<Option<glib::SourceId>>>,
 }
@@ -159,12 +147,49 @@ impl Drop for ThemeWatcher {
         if let Some(source_id) = self.pending_bar_source.borrow_mut().take() {
             source_id.remove();
         }
-        self.monitor.cancel();
+        let monitors: Vec<gio::FileMonitor> = self.monitors.borrow_mut().drain(..).collect();
+        for monitor in monitors {
+            monitor.cancel();
+        }
     }
 }
 
-/// Starts watching `~/.config/inerium/` for theme files (`theme-vars.css`, `current.json`, `bar.css`)
-/// and `bar.toml` changes with a 120 ms debounce, without leaking timers or reentering `RefCell`.
+fn is_relevant_monitor_event(event: gio::FileMonitorEvent) -> bool {
+    matches!(
+        event,
+        gio::FileMonitorEvent::ChangesDoneHint
+            | gio::FileMonitorEvent::Created
+            | gio::FileMonitorEvent::MovedIn
+            | gio::FileMonitorEvent::Renamed
+            | gio::FileMonitorEvent::Changed
+            | gio::FileMonitorEvent::Deleted
+            | gio::FileMonitorEvent::MovedOut
+    )
+}
+
+fn schedule_theme_reload(
+    pending_theme: &Rc<RefCell<Option<glib::SourceId>>>,
+    providers: &ThemeProviders,
+) {
+    if let Some(source_id) = pending_theme.borrow_mut().take() {
+        source_id.remove();
+    }
+
+    let pending_clone = Rc::clone(pending_theme);
+    let providers_clone = providers.clone();
+    let source_id = glib::timeout_add_local_once(
+        Duration::from_millis(RELOAD_DEBOUNCE_MS),
+        move || {
+            *pending_clone.borrow_mut() = None;
+            reload_theme_async(providers_clone);
+        },
+    );
+    *pending_theme.borrow_mut() = Some(source_id);
+}
+
+/// Starts watching `~/.config/inerium/` and `generated/` for theme files (`theme-vars.css`,
+/// `appearance.css`, `current.json`, `bar.css`) and `bar.toml` changes with a 120 ms debounce,
+/// without leaking timers or reentering `RefCell`.
 pub fn start_theme_watcher(
     providers: ThemeProviders,
     ipc_tx: async_channel::Sender<BarIpcCommand>,
@@ -173,47 +198,27 @@ pub fn start_theme_watcher(
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .map(Path::to_path_buf)
-        .unwrap_or_else(|| inerium_theme::get_home().join(".config/inerium"));
+        .unwrap_or_else(|| inerium_theme::loader::config_root().join("inerium"));
     let gdir = gio::File::for_path(&config_dir);
     let monitor = gdir
         .monitor_directory(gio::FileMonitorFlags::WATCH_MOVES, gio::Cancellable::NONE)
         .ok()?;
 
+    let monitors: Rc<RefCell<Vec<gio::FileMonitor>>> = Rc::new(RefCell::new(vec![monitor.clone()]));
     let pending_theme_source: Rc<RefCell<Option<glib::SourceId>>> = Rc::new(RefCell::new(None));
     let pending_bar_source: Rc<RefCell<Option<glib::SourceId>>> = Rc::new(RefCell::new(None));
 
     let pending_theme_for_monitor = Rc::clone(&pending_theme_source);
     let pending_bar_for_monitor = Rc::clone(&pending_bar_source);
+    let providers_for_monitor = providers.clone();
     monitor.connect_changed(move |_, file, other_file, event| {
-        if !matches!(
-            event,
-            gio::FileMonitorEvent::ChangesDoneHint
-                | gio::FileMonitorEvent::Created
-                | gio::FileMonitorEvent::MovedIn
-                | gio::FileMonitorEvent::Renamed
-                | gio::FileMonitorEvent::Changed
-                | gio::FileMonitorEvent::Deleted
-                | gio::FileMonitorEvent::MovedOut
-        ) {
+        if !is_relevant_monitor_event(event) {
             return;
         }
 
         let is_theme = is_theme_file(file) || other_file.is_some_and(is_theme_file);
         if is_theme {
-            if let Some(source_id) = pending_theme_for_monitor.borrow_mut().take() {
-                source_id.remove();
-            }
-
-            let pending_clone = Rc::clone(&pending_theme_for_monitor);
-            let providers_clone = providers.clone();
-            let source_id = glib::timeout_add_local_once(
-                Duration::from_millis(RELOAD_DEBOUNCE_MS),
-                move || {
-                    *pending_clone.borrow_mut() = None;
-                    reload_theme_async(providers_clone);
-                },
-            );
-            *pending_theme_for_monitor.borrow_mut() = Some(source_id);
+            schedule_theme_reload(&pending_theme_for_monitor, &providers_for_monitor);
         }
 
         let is_bar_toml = is_bar_toml_file(file) || other_file.is_some_and(is_bar_toml_file);
@@ -235,10 +240,50 @@ pub fn start_theme_watcher(
         }
     });
 
+    let (gen_tx, gen_rx) = async_channel::bounded::<PathBuf>(1);
+    let gen_dir_bg = inerium_theme::generated_dir();
+    std::thread::spawn(move || {
+        let _ = std::fs::create_dir_all(&gen_dir_bg);
+        let _ = gen_tx.send_blocking(gen_dir_bg);
+    });
+
+    let monitors_weak = Rc::downgrade(&monitors);
+    let pending_theme_for_gen = Rc::clone(&pending_theme_source);
+    glib::spawn_future_local(async move {
+        let Ok(gen_dir) = gen_rx.recv().await else {
+            return;
+        };
+        let Some(monitors_rc) = monitors_weak.upgrade() else {
+            return;
+        };
+        let gdir = gio::File::for_path(&gen_dir);
+        if let Ok(gen_monitor) =
+            gdir.monitor_directory(gio::FileMonitorFlags::WATCH_MOVES, gio::Cancellable::NONE)
+        {
+            gen_monitor.connect_changed(move |_, file, other_file, event| {
+                if !is_relevant_monitor_event(event) {
+                    return;
+                }
+                if is_generated_theme_file(file)
+                    || other_file.is_some_and(is_generated_theme_file)
+                {
+                    schedule_theme_reload(&pending_theme_for_gen, &providers);
+                }
+            });
+            monitors_rc.borrow_mut().push(gen_monitor);
+        }
+    });
+
     Some(ThemeWatcher {
-        monitor,
+        monitors,
         pending_theme_source,
         pending_bar_source,
+    })
+}
+
+fn is_generated_theme_file(file: &gio::File) -> bool {
+    file.basename().is_some_and(|name| {
+        name == Path::new("theme-vars.css") || name == Path::new("appearance.css")
     })
 }
 
