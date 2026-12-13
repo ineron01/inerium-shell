@@ -1,18 +1,12 @@
 //! Inerium Tools — Individual tool implementations unified under inerium-ctl
 
-pub mod battery;
-pub mod bluetooth;
 pub mod check;
 pub mod cli;
 pub mod clipboard;
-pub mod clock;
 pub mod dnd;
 pub mod greeter;
 pub mod hotspot;
-pub mod hwmon;
 pub mod init;
-pub mod layout;
-pub mod network;
 pub mod osd;
 pub mod popup;
 pub mod rofi;
@@ -24,14 +18,8 @@ pub mod wallpaper;
 pub fn run_tool(name: &str, args: &[String]) -> Result<(), String> {
     match name {
         "inerium" => cli::run(args),
-        "inerium-battery" | "battery" => battery::run(args),
-        "inerium-bluetooth" | "bluetooth" => bluetooth::run(args),
-        "inerium-clock" | "clock" => clock::run(args),
         "inerium-dnd" | "dnd" => dnd::run(args),
         "inerium-hotspot" | "hotspot" => hotspot::run(args),
-        "inerium-hwmon" | "hwmon" => hwmon::run(args),
-        "inerium-layout" | "layout" => layout::run(args),
-        "inerium-network" | "network" => network::run(args),
         "inerium-updates" | "updates" => updates::run(args),
         "inerium-clipboard" | "clipboard" => clipboard::run(args),
         "inerium-popup" | "popup" => popup::run(args),

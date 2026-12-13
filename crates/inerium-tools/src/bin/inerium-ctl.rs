@@ -6,19 +6,12 @@ use std::env;
 use std::path::Path;
 use std::process;
 
-use inerium_tools::ipc::PidRegistry;
 use inerium_tools::tools::run_tool;
 
 const TOOLS: &[&str] = &[
     "inerium",
-    "inerium-battery",
-    "inerium-bluetooth",
-    "inerium-clock",
     "inerium-dnd",
     "inerium-hotspot",
-    "inerium-hwmon",
-    "inerium-layout",
-    "inerium-network",
     "inerium-updates",
     "inerium-clipboard",
     "inerium-popup",
@@ -53,18 +46,6 @@ fn set_process_name(name: &str) {
     }
 }
 
-fn parse_signal(sig_str: Option<&str>) -> i32 {
-    match sig_str {
-        None => libc::SIGUSR1,
-        Some("SIGUSR1") | Some("USR1") | Some("10") => libc::SIGUSR1,
-        Some("SIGUSR2") | Some("USR2") | Some("12") => libc::SIGUSR2,
-        Some("SIGHUP") | Some("HUP") | Some("1") => libc::SIGHUP,
-        Some("SIGTERM") | Some("TERM") | Some("15") => libc::SIGTERM,
-        Some("SIGINT") | Some("INT") | Some("2") => libc::SIGINT,
-        Some(num) => num.parse::<i32>().unwrap_or(libc::SIGUSR1),
-    }
-}
-
 fn print_help() {
     println!("inerium-ctl — Multicall dispatcher and IPC manager for Inerium Shell");
     println!();
@@ -73,7 +54,6 @@ fn print_help() {
     println!("    <tool-symlink> [ARGS...]");
     println!();
     println!("SUBCOMMANDS:");
-    println!("    notify <target> [signal]   Send signal to target daemon (default: SIGUSR1)");
     println!("    toggle-rofi <drun|window>  Toggle rofi drun/window (closes other non-askpass rofi)");
     println!("    osd <subcommand> [args]    Show OSD / adjust volume or brightness");
     println!();
@@ -117,28 +97,6 @@ fn main() {
     match subcmd.as_str() {
         "-h" | "--help" | "help" => {
             print_help();
-        }
-        "notify" => {
-            if args.len() < 3 {
-                eprintln!("Usage: inerium-ctl notify <target> [signal]");
-                process::exit(1);
-            }
-            let target = &args[2];
-            let sig = parse_signal(args.get(3).map(|s| s.as_str()));
-
-            match PidRegistry::notify_all(target, sig) {
-                Ok(0) => {
-                    eprintln!("No active process found for target: {target}");
-                    process::exit(1);
-                }
-                Ok(_count) => {
-                    // Success (exits with 0)
-                }
-                Err(e) => {
-                    eprintln!("Error notifying {target}: {e}");
-                    process::exit(1);
-                }
-            }
         }
         "toggle-rofi" => {
             if let Err(e) = inerium_tools::tools::rofi::run_toggle_rofi(&args[2..]) {

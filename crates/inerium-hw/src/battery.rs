@@ -243,4 +243,29 @@ mod tests {
 
         let _ = fs::remove_dir_all(&tmp_dir);
     }
+
+    #[test]
+    fn test_type_c_pd_and_multi_battery_detection() {
+        let root = std::env::temp_dir().join(format!("inerium_bat_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+
+        let usb_pd = root.join("ucsi-source-psy-USBC000:001");
+        fs::create_dir_all(&usb_pd).unwrap();
+        fs::write(usb_pd.join("type"), "USB_PD\n").unwrap();
+        fs::write(usb_pd.join("online"), "1\n").unwrap();
+
+        let bat0 = root.join("BAT0");
+        let bat1 = root.join("BAT1");
+        fs::create_dir_all(&bat0).unwrap();
+        fs::create_dir_all(&bat1).unwrap();
+        fs::write(bat0.join("type"), "Battery\n").unwrap();
+        fs::write(bat1.join("type"), "Battery\n").unwrap();
+
+        let (bats, ac) = discover_power_supplies_in(&root);
+        assert!(ac);
+        assert_eq!(bats.len(), 2);
+
+        let _ = fs::remove_dir_all(&root);
+    }
 }
