@@ -176,6 +176,9 @@ impl ToastManager {
             UiEvent::ClearToasts => {
                 clear_all_toasts(&self.inner);
             }
+            UiEvent::ClearNonCriticalToasts => {
+                clear_non_critical_toasts(&self.inner);
+            }
             UiEvent::ReloadTheme | UiEvent::ReloadAppearance | UiEvent::Shutdown => {}
         }
     }
@@ -516,6 +519,40 @@ fn clear_all_toasts(state_rc: &Rc<RefCell<ToastState>>) {
 
     if let Some(win) = win_to_close {
         win.close();
+    }
+}
+
+fn clear_non_critical_toasts(state_rc: &Rc<RefCell<ToastState>>) {
+    let (removed_cards, stack_opt, win_to_close) = {
+        let mut st = state_rc.borrow_mut();
+        let mut kept = Vec::with_capacity(st.toasts.len());
+        let mut removed_cards = Vec::new();
+        for mut toast in st.toasts.drain(..) {
+            if toast.urgency == NotificationUrgency::Critical {
+                kept.push(toast);
+            } else {
+                if let Some(source_id) = toast.timer_id.take() {
+                    source_id.remove();
+                }
+                removed_cards.push(toast.card);
+            }
+        }
+        st.toasts = kept;
+
+        if st.toasts.is_empty() {
+            let _ = st.stack_box.take();
+            (removed_cards, None, st.window.take())
+        } else {
+            (removed_cards, st.stack_box.clone(), None)
+        }
+    };
+
+    if let Some(win) = win_to_close {
+        win.close();
+    } else if let Some(stack) = stack_opt {
+        for card in removed_cards {
+            stack.remove(&card);
+        }
     }
 }
 

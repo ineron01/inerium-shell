@@ -141,14 +141,14 @@ async fn dispatch_request(req: NotifyRequest, ctx: &IpcContext) -> NotifyRespons
                 let mut store = ctx.store.lock().await;
                 let (status, changed) = store.set_dnd(enabled);
                 let expired_ids = if enabled {
-                    store.expire_all_open()
+                    store.expire_non_critical_open()
                 } else {
                     Vec::new()
                 };
                 (status, changed, expired_ids)
             };
             if enabled {
-                let _ = ctx.ui_tx.send(UiEvent::ClearToasts).await;
+                let _ = ctx.ui_tx.send(UiEvent::ClearNonCriticalToasts).await;
                 if let Some(conn) = ctx.conn.as_ref() {
                     for id in expired_ids {
                         emit_notification_closed(conn, id, CloseReason::Expired).await;
@@ -165,14 +165,14 @@ async fn dispatch_request(req: NotifyRequest, ctx: &IpcContext) -> NotifyRespons
                 let mut store = ctx.store.lock().await;
                 let status = store.toggle_dnd();
                 let expired_ids = if status.dnd {
-                    store.expire_all_open()
+                    store.expire_non_critical_open()
                 } else {
                     Vec::new()
                 };
                 (status, expired_ids)
             };
             if status.dnd {
-                let _ = ctx.ui_tx.send(UiEvent::ClearToasts).await;
+                let _ = ctx.ui_tx.send(UiEvent::ClearNonCriticalToasts).await;
                 if let Some(conn) = ctx.conn.as_ref() {
                     for id in expired_ids {
                         emit_notification_closed(conn, id, CloseReason::Expired).await;
@@ -345,7 +345,10 @@ mod tests {
         .expect("join")
         .expect("set_dnd");
         assert!(matches!(dnd_resp, NotifyResponse::Status(s) if s.dnd));
-        assert_eq!(ui_rx.recv().await.expect("ClearToasts"), UiEvent::ClearToasts);
+        assert_eq!(
+            ui_rx.recv().await.expect("ClearNonCriticalToasts"),
+            UiEvent::ClearNonCriticalToasts
+        );
 
         let p = sock_path.clone();
         let list_resp =

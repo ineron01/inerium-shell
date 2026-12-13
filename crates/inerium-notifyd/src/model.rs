@@ -10,7 +10,7 @@
 
 //! Domain model, freedesktop hint parsing, ring-buffer store, and PNG thumbnail cache.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::fs::{self, File};
 use std::io::BufWriter;
 use std::path::{Path, PathBuf};
@@ -55,6 +55,7 @@ pub enum UiEvent {
         id: u32,
     },
     ClearToasts,
+    ClearNonCriticalToasts,
     ReloadTheme,
     ReloadAppearance,
     Shutdown,
@@ -483,7 +484,7 @@ pub struct NotifyStore {
     max_history: usize,
     history: VecDeque<StoredNotification>,
     owned_icons: HashMap<u32, PathBuf>,
-    dbus_open_ids: HashSet<u32>,
+    dbus_open_ids: HashMap<u32, NotificationUrgency>,
     icon_dir: PathBuf,
 }
 
@@ -503,7 +504,7 @@ impl NotifyStore {
             max_history: cfg.max_history,
             history: VecDeque::with_capacity(cfg.max_history),
             owned_icons: HashMap::new(),
-            dbus_open_ids: HashSet::new(),
+            dbus_open_ids: HashMap::new(),
             icon_dir,
         }
     }
@@ -576,9 +577,9 @@ impl NotifyStore {
             }
         }
 
-        self.dbus_open_ids.insert(id);
+        self.dbus_open_ids.insert(id, notification.urgency);
 
-        if self.dnd {
+        if self.dnd && notification.urgency != NotificationUrgency::Critical {
             self.dbus_open_ids.remove(&id);
             if !self.history_enabled || incoming.hints.transient {
                 self.remove_owned_icon(id);
@@ -606,7 +607,7 @@ impl NotifyStore {
             let _ = self.history.remove(pos);
         }
         self.remove_owned_icon(id);
-        self.dbus_open_ids.remove(&id)
+        self.dbus_open_ids.remove(&id).is_some()
     }
 
     /// Marks an active toast as expired without removing the notification from history.
@@ -615,14 +616,21 @@ impl NotifyStore {
         if !self.history.iter().any(|item| item.id == id) {
             self.remove_owned_icon(id);
         }
-        self.dbus_open_ids.remove(&id)
+        self.dbus_open_ids.remove(&id).is_some()
     }
 
-    /// Expires all currently open D-Bus notifications (e.g. when entering DND),
-    /// preserving stored history while cleaning up transient owned icons.
-    pub fn expire_all_open(&mut self) -> Vec<u32> {
-        let expired_ids: Vec<u32> = self.dbus_open_ids.drain().collect();
+    /// Expires all currently open non-critical D-Bus notifications (e.g. when entering DND),
+    /// preserving critical toasts and stored history while cleaning up transient owned icons.
+    pub fn expire_non_critical_open(&mut self) -> Vec<u32> {
+        let expired_ids: Vec<u32> = self
+            .dbus_open_ids
+            .iter()
+            .filter_map(|(&id, &urgency)| {
+                (urgency != NotificationUrgency::Critical).then_some(id)
+            })
+            .collect();
         for &id in &expired_ids {
+            self.dbus_open_ids.remove(&id);
             if !self.history.iter().any(|item| item.id == id) {
                 self.remove_owned_icon(id);
             }
@@ -637,7 +645,7 @@ impl NotifyStore {
             let _ = self.history.remove(pos);
         }
         self.remove_owned_icon(id);
-        self.dbus_open_ids.remove(&id)
+        self.dbus_open_ids.remove(&id).is_some()
     }
 
     /// Clears all notifications from history and returns all open D-Bus IDs
@@ -648,7 +656,7 @@ impl NotifyStore {
         for path in owned {
             let _ = fs::remove_file(path);
         }
-        self.dbus_open_ids.drain().collect()
+        self.dbus_open_ids.drain().map(|(id, _)| id).collect()
     }
 
     /// Marks every stored notification as read. Returns `true` if any changed.
@@ -693,7 +701,7 @@ impl NotifyStore {
                 .owned_icons
                 .keys()
                 .copied()
-                .filter(|id| !self.dbus_open_ids.contains(id))
+                .filter(|id| !self.dbus_open_ids.contains_key(id))
                 .collect();
             for id in stale_ids {
                 self.remove_owned_icon(id);
@@ -701,7 +709,7 @@ impl NotifyStore {
         } else {
             while self.history.len() > self.max_history {
                 if let Some(evicted) = self.history.pop_back()
-                    && !self.dbus_open_ids.contains(&evicted.id)
+                    && !self.dbus_open_ids.contains_key(&evicted.id)
                 {
                     self.remove_owned_icon(evicted.id);
                 }
@@ -980,8 +988,23 @@ mod tests {
     }
 
     #[test]
-    fn expire_all_open_preserves_history_and_cleans_transient_icons() {
-        let dir = TempDir::new("expire-all");
+    fn dnd_allows_critical_notifications() {
+        let dir = TempDir::new("dnd-critical");
+        let mut store = NotifyStore::new(dir.0.clone());
+        store.set_dnd(true);
+
+        let mut incoming = make_incoming("critical-alert");
+        incoming.hints.urgency = NotificationUrgency::Critical;
+
+        let out = store.push_notify(incoming);
+        assert!(out.show_toast);
+        assert_eq!(out.immediate_close_reason, None);
+        assert!(store.dismiss(out.notification.id));
+    }
+
+    #[test]
+    fn expire_non_critical_open_preserves_critical_and_history() {
+        let dir = TempDir::new("expire-non-critical");
         let mut store = NotifyStore::new(dir.0.join("cache"));
 
         let persistent_out = store.push_notify(make_incoming("persistent"));
@@ -1006,15 +1029,20 @@ mod tests {
         );
         assert!(transient_icon.exists());
 
-        let mut expired = store.expire_all_open();
+        let mut critical = make_incoming("critical");
+        critical.hints.urgency = NotificationUrgency::Critical;
+        let critical_out = store.push_notify(critical);
+
+        let mut expired = store.expire_non_critical_open();
         expired.sort_unstable();
         assert_eq!(
             expired,
             vec![persistent_out.notification.id, transient_out.notification.id]
         );
-        assert_eq!(store.status().total, 1);
+        assert_eq!(store.status().total, 2);
         assert!(!transient_icon.exists());
-        assert!(store.expire_all_open().is_empty());
+        assert!(store.expire_non_critical_open().is_empty());
+        assert!(store.dismiss(critical_out.notification.id));
     }
 
     #[test]
