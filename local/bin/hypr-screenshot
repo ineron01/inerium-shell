@@ -11,7 +11,7 @@ is_ru() {
 }
 
 # Directory for storing screenshots cache
-CACHE_DIR="${HOME}/.cache/screenshots"
+CACHE_DIR="${XDG_CACHE_HOME:-${HOME}/.cache}/screenshots"
 mkdir -p "$CACHE_DIR"
 
 DATETIME=$(date +'%Y-%m-%d_%H-%M-%S')
@@ -39,54 +39,7 @@ esac
 wl-copy --type image/png < "$FILEPATH"
 
 # Register screenshot metadata (date, time, filename) for clipboard previews
-python3 - "$FILEPATH" "$FILENAME" "$HUMAN_DATE" <<'PYEOF' 2>/dev/null || true
-import json, os, hashlib, sys
-filepath = sys.argv[1]
-filename = sys.argv[2]
-human_date = sys.argv[3]
-cache_dir = os.path.expanduser('~/.cache/cliphist')
-os.makedirs(cache_dir, exist_ok=True)
-meta_file = os.path.join(cache_dir, 'image-meta.json')
-try:
-    with open(filepath, 'rb') as f:
-        img_bytes = f.read()
-    h = hashlib.sha256(img_bytes).hexdigest()
-    data = {}
-    if os.path.exists(meta_file):
-        try:
-            with open(meta_file, 'r', encoding='utf-8') as f:
-                data = json.load(f)
-        except Exception:
-            pass
-    data[h] = {
-        'filename': filename,
-        'datetime': human_date,
-        'path': filepath,
-        'type': 'screenshot'
-    }
-    if len(data) > 100:
-        data = dict(list(data.items())[-100:])
-    with open(meta_file, 'w', encoding='utf-8') as f:
-        json.dump(data, f, ensure_ascii=False, indent=2)
-
-    shot_dir = os.path.dirname(filepath)
-    shots = [
-        os.path.join(shot_dir, fn)
-        for fn in os.listdir(shot_dir)
-        if fn.startswith('screenshot_') and fn.endswith('.png')
-    ]
-    if len(shots) > 100:
-        shots.sort(key=os.path.getmtime)
-        cur_real = os.path.realpath(filepath)
-        for old_shot in shots[:-100]:
-            if os.path.realpath(old_shot) != cur_real:
-                try:
-                    os.remove(old_shot)
-                except Exception:
-                    pass
-except Exception:
-    pass
-PYEOF
+inerium-ctl screenshot-meta "$FILEPATH" "$FILENAME" "$HUMAN_DATE" >/dev/null 2>&1 || true
 
 # Send notification; open editor on click
 if is_ru; then

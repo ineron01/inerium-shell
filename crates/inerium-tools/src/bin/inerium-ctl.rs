@@ -56,6 +56,7 @@ fn print_help() {
     println!("SUBCOMMANDS:");
     println!("    toggle-rofi <drun|window>  Toggle rofi drun/window (closes other non-askpass rofi)");
     println!("    osd <subcommand> [args]    Show OSD / adjust volume or brightness");
+    println!("    screenshot-meta <path> [name] [dt]  Register screenshot metadata & rotate cache");
     println!();
     println!("AVAILABLE TOOLS:");
     for tool in TOOLS {
@@ -106,6 +107,12 @@ fn main() {
         }
         "osd" => {
             if let Err(e) = inerium_tools::tools::osd::run_osd(&args[2..]) {
+                eprintln!("{e}");
+                process::exit(1);
+            }
+        }
+        "screenshot-meta" => {
+            if let Err(e) = inerium_tools::tools::clipboard::run_register_screenshot(&args[2..]) {
                 eprintln!("{e}");
                 process::exit(1);
             }
