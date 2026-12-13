@@ -781,6 +781,7 @@ fn show_view(
         "bluetooth" => views::bluetooth::build_bluetooth_view(nav_cb, close_cb),
         "network" => views::network::build_network_view(nav_cb, close_cb),
         "media" => views::media::build_media_view(nav_cb, close_cb),
+        "notifications" => views::notifications::build_notifications_view(nav_cb, close_cb),
         "power" => views::power::build_power_menu(close_cb),
         _ if views::launcher::LauncherMode::parse_mode(view_name).is_some() => {
             let mode = views::launcher::LauncherMode::parse_mode(view_name)
