@@ -2,7 +2,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::OnceLock;
 use std::thread;
@@ -107,6 +107,30 @@ impl BacklightBackend {
         let clamped = pct.clamp(5, 100);
         let tx = BACKLIGHT_TX.get_or_init(init_backlight_worker);
         let _ = tx.send((self.dev_name.clone(), clamped));
+    }
+
+    /// Synchronously sets screen brightness percentage (clamped to `5..=100`).
+    pub fn set_brightness_sync(&self, pct: u32) -> Result<(), String> {
+        let clamped = pct.clamp(5, 100);
+        let pct_arg = format!("{clamped}%");
+        let mut cmd = Command::new("timeout");
+        cmd.env("LC_ALL", "C").args(["2", "brightnessctl"]);
+        if let Some(ref dev) = self.dev_name {
+            cmd.args(["-d", dev]);
+        }
+        let status = cmd
+            .args(["-q", "s", &pct_arg])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map_err(|e| format!("Failed to execute brightnessctl: {e}"))?;
+
+        if status.success() {
+            Ok(())
+        } else {
+            Err(format!("brightnessctl exited with status: {status}"))
+        }
     }
 }
 
