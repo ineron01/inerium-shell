@@ -10,7 +10,6 @@
 
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
-use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use inerium_hw::BacklightBackend;
@@ -231,60 +230,26 @@ fn send_to_socket(cmd: &OsdCommand) -> bool {
     true
 }
 
-fn run_wpctl(args: &[&str]) -> Result<(), String> {
-    let status = Command::new("wpctl")
-        .env("LC_ALL", "C")
-        .stdin(Stdio::null())
-        .args(args)
-        .status()
-        .map_err(|e| format!("Failed to run wpctl: {e}"))?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(format!("wpctl exited with status {status}"))
-    }
-}
-
-fn run_brightnessctl(dev_name: Option<&str>, arg: &str) -> Result<(), String> {
-    let mut cmd = Command::new("brightnessctl");
-    cmd.env("LC_ALL", "C").stdin(Stdio::null());
-    if let Some(dev) = dev_name {
-        cmd.args(["-d", dev]);
-    }
-    let status = cmd
-        .args(["-q", "s", arg])
-        .status()
-        .map_err(|e| format!("Failed to run brightnessctl: {e}"))?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(format!("brightnessctl exited with status {status}"))
-    }
-}
-
 fn execute_fallback(cmd: &OsdCommand) -> Result<(), String> {
     match cmd {
         OsdCommand::VolumeUp(step) => {
-            let arg = format!("{step}%+");
-            run_wpctl(&["set-volume", "-l", "1.5", "@DEFAULT_AUDIO_SINK@", &arg])
+            inerium_hw::audio::adjust_volume_step_sync("@DEFAULT_AUDIO_SINK@", i32::from(*step), 1.5)
         }
-        OsdCommand::VolumeDown(step) => {
-            let arg = format!("{step}%-");
-            run_wpctl(&["set-volume", "-l", "1.5", "@DEFAULT_AUDIO_SINK@", &arg])
-        }
-        OsdCommand::VolumeMute => {
-            run_wpctl(&["set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"])
-        }
-        OsdCommand::MicMute => {
-            run_wpctl(&["set-mute", "@DEFAULT_AUDIO_SOURCE@", "toggle"])
-        }
+        OsdCommand::VolumeDown(step) => inerium_hw::audio::adjust_volume_step_sync(
+            "@DEFAULT_AUDIO_SINK@",
+            -i32::from(*step),
+            1.5,
+        ),
+        OsdCommand::VolumeMute => inerium_hw::audio::toggle_mute_sync("@DEFAULT_AUDIO_SINK@"),
+        OsdCommand::MicMute => inerium_hw::audio::toggle_mute_sync("@DEFAULT_AUDIO_SOURCE@"),
         OsdCommand::BrightnessUp(step) => {
             let backend = BacklightBackend::probe();
             if !backend.has_backlight() {
                 return Ok(());
             }
-            let arg = format!("+{step}%");
-            run_brightnessctl(backend.dev_name.as_deref(), &arg)
+            let cur = backend.get_brightness() as i32;
+            let target = clamp_brightness(cur + i32::from(*step));
+            backend.set_brightness_sync(target)
         }
         OsdCommand::BrightnessDown(step) => {
             let backend = BacklightBackend::probe();
@@ -293,8 +258,7 @@ fn execute_fallback(cmd: &OsdCommand) -> Result<(), String> {
             }
             let cur = backend.get_brightness() as i32;
             let target = clamp_brightness(cur - i32::from(*step));
-            let arg = format!("{target}%");
-            run_brightnessctl(backend.dev_name.as_deref(), &arg)
+            backend.set_brightness_sync(target)
         }
         OsdCommand::Custom { .. } => Ok(()),
     }

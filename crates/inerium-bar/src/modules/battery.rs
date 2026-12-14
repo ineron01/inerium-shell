@@ -1,5 +1,4 @@
 use std::cell::RefCell;
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc;
@@ -8,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use gtk4::prelude::*;
 use gtk4::{Box as GtkBox, Button, GestureClick, Label};
-use inerium_hw::battery::{BatteryBackend, discover_power_supplies};
+use inerium_hw::battery::{BatteryBackend, discover_ac_supplies, discover_power_supplies};
 use inerium_hw::sysfs::{read_sysfs_i64, read_sysfs_i64_opt, read_sysfs_str};
 use inerium_i18n::Lang;
 
@@ -341,21 +340,6 @@ fn read_battery_threshold(bat_dir: &Path, backend: &BatteryBackend) -> u8 {
     }
 }
 
-fn scan_ac_paths() -> Vec<PathBuf> {
-    let mut acs = Vec::new();
-    if let Ok(entries) = fs::read_dir("/sys/class/power_supply") {
-        let mut dirs: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
-        dirs.sort();
-        for path in dirs {
-            let ptype = read_sysfs_str(&path.join("type"));
-            if ptype == "Mains" || ptype == "USB" || ptype == "USB_C" || ptype == "USB_PD" {
-                acs.push(path);
-            }
-        }
-    }
-    acs
-}
-
 fn query_battery_from_paths(
     bats: &[PathBuf],
     acs: &[PathBuf],
@@ -491,7 +475,7 @@ enum WorkerMsg {
 fn run_battery_worker(rx: mpsc::Receiver<WorkerMsg>, ui_tx: async_channel::Sender<BatteryState>) {
     let mut ema = EmaFilter::new();
     let (mut bats, mut ac_online_hint) = discover_power_supplies();
-    let mut acs = scan_ac_paths();
+    let mut acs = discover_ac_supplies();
     let mut backend = BatteryBackend::probe();
     let mut last_scan = Instant::now();
 
@@ -510,7 +494,7 @@ fn run_battery_worker(rx: mpsc::Receiver<WorkerMsg>, ui_tx: async_channel::Sende
             let (new_bats, new_ac) = discover_power_supplies();
             bats = new_bats;
             ac_online_hint = new_ac;
-            acs = scan_ac_paths();
+            acs = discover_ac_supplies();
             backend = BatteryBackend::probe();
             last_scan = Instant::now();
         }
@@ -522,7 +506,7 @@ fn run_battery_worker(rx: mpsc::Receiver<WorkerMsg>, ui_tx: async_channel::Sende
                 let (new_bats, new_ac) = discover_power_supplies();
                 bats = new_bats;
                 ac_online_hint = new_ac;
-                acs = scan_ac_paths();
+                acs = discover_ac_supplies();
                 backend = BatteryBackend::probe();
                 last_scan = Instant::now();
                 query_battery_from_paths(&bats, &acs, ac_online_hint, &backend, &mut ema)

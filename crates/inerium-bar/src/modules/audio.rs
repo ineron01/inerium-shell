@@ -70,20 +70,6 @@ pub fn is_relevant_pactl_event(line: &str) -> bool {
         })
 }
 
-/// Parses `wpctl get-volume @DEFAULT_AUDIO_SINK@` output into `(volume_percent, muted)`.
-pub fn parse_wpctl_volume(raw: &str) -> Option<(u32, bool)> {
-    let line = raw.lines().find(|l| l.contains("Volume:"))?;
-    let (_, after) = line.split_once("Volume:")?;
-    let vol_str = after.split_whitespace().next()?;
-    let val: f64 = vol_str.parse().ok()?;
-    if !val.is_finite() || val < 0.0 {
-        return None;
-    }
-    let pct = (val * 100.0).round() as u32;
-    let muted = line.contains("[MUTED]");
-    Some((pct, muted))
-}
-
 fn strip_outer_quotes(s: &str) -> &str {
     let trimmed = s.trim();
     trimmed
@@ -210,22 +196,7 @@ pub fn format_audio_tooltip(state: &AudioState, lang: Lang) -> String {
 }
 
 fn query_audio_state() -> AudioState {
-    let vol_out = Command::new("timeout")
-        .args(["2", "wpctl", "get-volume", "@DEFAULT_AUDIO_SINK@"])
-        .env("LC_ALL", "C.UTF-8")
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output();
-
-    let Ok(vol_out) = vol_out else {
-        return AudioState::default();
-    };
-    if !vol_out.status.success() {
-        return AudioState::default();
-    }
-
-    let vol_str = String::from_utf8_lossy(&vol_out.stdout);
-    let Some((volume, muted)) = parse_wpctl_volume(&vol_str) else {
+    let Some((volume, muted)) = inerium_hw::audio::get_volume_state("@DEFAULT_AUDIO_SINK@") else {
         return AudioState::default();
     };
 
@@ -644,19 +615,6 @@ mod tests {
         assert!(!is_relevant_pactl_event("Event 'change' on card #1"));
         assert!(!is_relevant_pactl_event("Event 'new' on module #8"));
         assert!(!is_relevant_pactl_event(""));
-    }
-
-    #[test]
-    fn parse_wpctl_volume_handles_normal_overamplified_muted_and_invalid() {
-        assert_eq!(parse_wpctl_volume("Volume: 0.65\n"), Some((65, false)));
-        assert_eq!(
-            parse_wpctl_volume("Volume: 1.25 [MUTED]\n"),
-            Some((125, true))
-        );
-        assert_eq!(parse_wpctl_volume("Volume: 0.00 [MUTED]"), Some((0, true)));
-        assert_eq!(parse_wpctl_volume("Volume: -0.10"), None);
-        assert_eq!(parse_wpctl_volume("No default sink"), None);
-        assert_eq!(parse_wpctl_volume(""), None);
     }
 
     #[test]

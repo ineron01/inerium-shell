@@ -9,6 +9,9 @@ use std::time::{Duration, SystemTime};
 
 use gtk4::prelude::*;
 use gtk4::{Box as GtkBox, Button, GestureClick};
+use inerium_hw::network::{
+    parse_iw_info_is_ap, parse_iw_info_ssid, primary_wifi_interface, query_iw_info,
+};
 use inerium_i18n::Lang;
 
 use crate::ipc;
@@ -36,25 +39,6 @@ pub enum HotspotState {
 pub enum PendingKind {
     Starting,
     Stopping,
-}
-
-/// Checks whether `iw dev <iface> info` output indicates AP mode.
-pub fn parse_iw_info_is_ap(iw_text: &str) -> bool {
-    iw_text.lines().any(|l| l.trim() == "type AP")
-}
-
-/// Extracts the active SSID from `iw dev <iface> info` output.
-pub fn parse_iw_info_ssid(iw_text: &str) -> Option<String> {
-    for line in iw_text.lines() {
-        let trimmed = line.trim();
-        if let Some(rest) = trimmed.strip_prefix("ssid ") {
-            let ssid = rest.trim();
-            if !ssid.is_empty() {
-                return Some(ssid.to_string());
-            }
-        }
-    }
-    None
 }
 
 /// Parses `$XDG_RUNTIME_DIR/inerium-hotspot.state` contents with TTL (45 s) and PID liveness checks.
@@ -143,29 +127,6 @@ fn read_trimmed(path: &Path) -> Option<String> {
     fs::read_to_string(path).ok().map(|s| s.trim().to_string())
 }
 
-fn get_wifi_interface_in(net_dir: &Path) -> Option<String> {
-    let Ok(entries) = fs::read_dir(net_dir) else {
-        return None;
-    };
-    let mut items: Vec<(String, PathBuf)> = entries
-        .flatten()
-        .map(|e| (e.file_name().to_string_lossy().into_owned(), e.path()))
-        .collect();
-    items.sort_by(|a, b| a.0.cmp(&b.0));
-
-    for (name, path) in &items {
-        if path.join("wireless").exists() {
-            return Some(name.clone());
-        }
-    }
-    for (name, _) in &items {
-        if name.starts_with("wl") {
-            return Some(name.clone());
-        }
-    }
-    None
-}
-
 fn state_file_path() -> PathBuf {
     inerium_tools::sys::runtime_dir().join("inerium-hotspot.state")
 }
@@ -190,21 +151,8 @@ fn get_pending_state() -> Option<PendingKind> {
     parse_pending_state(&content, age_secs, &is_pid_alive)
 }
 
-fn query_iw_info(iface: &str) -> Option<String> {
-    let out = Command::new("timeout")
-        .env("LC_ALL", "C")
-        .args(["2", "iw", "dev", iface, "info"])
-        .stdin(Stdio::null())
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    Some(String::from_utf8_lossy(&out.stdout).into_owned())
-}
-
 fn detect_hotspot_state() -> HotspotState {
-    let Some(iface) = get_wifi_interface_in(Path::new("/sys/class/net")) else {
+    let Some(iface) = primary_wifi_interface() else {
         return HotspotState::Unavailable;
     };
 
@@ -461,30 +409,6 @@ fn run_hotspot_worker(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn parse_iw_info_detects_ap_and_ssid() {
-        let ap_output = "\
-Interface wlan0
-\tifindex 3
-\twdev 0x1
-\taddr 00:11:22:33:44:55
-\tssid Inerium-AP
-\ttype AP
-\twiphy 0
-";
-        assert!(parse_iw_info_is_ap(ap_output));
-        assert_eq!(parse_iw_info_ssid(ap_output), Some("Inerium-AP".to_string()));
-
-        let sta_output = "\
-Interface wlan0
-\ttype managed
-\tssid HomeNet
-";
-        assert!(!parse_iw_info_is_ap(sta_output));
-        assert_eq!(parse_iw_info_ssid(sta_output), Some("HomeNet".to_string()));
-        assert_eq!(parse_iw_info_ssid("Interface wlan0\n\tssid   \n"), None);
-    }
 
     #[test]
     fn parse_pending_state_valid_dead_stale_and_empty() {

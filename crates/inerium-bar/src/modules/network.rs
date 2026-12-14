@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use gtk4::prelude::*;
 use gtk4::{Box as GtkBox, Button, GestureClick};
+use inerium_hw::network::{parse_iw_info_is_ap, query_iw_info, run_nmcli, sorted_net_entries};
 use inerium_i18n::Lang;
 use inerium_tools::sys::posix::get_interface_ipv4;
 
@@ -36,53 +37,13 @@ fn read_trimmed(path: &Path) -> Option<String> {
     fs::read_to_string(path).ok().map(|s| s.trim().to_string())
 }
 
-fn sorted_net_entries(net_dir: &Path) -> Vec<(String, PathBuf)> {
-    let Ok(entries) = fs::read_dir(net_dir) else {
-        return Vec::new();
-    };
-    let mut items: Vec<_> = entries
-        .flatten()
-        .map(|e| (e.file_name().to_string_lossy().into_owned(), e.path()))
-        .collect();
-    items.sort_by(|a, b| a.0.cmp(&b.0));
-    items
-}
-
 fn is_iface_ap_mode(iface: &str) -> bool {
-    if let Ok(out) = Command::new("timeout")
-        .env("LC_ALL", "C")
-        .args(["1", "iw", "dev", iface, "info"])
-        .stdin(Stdio::null())
-        .output()
-        && out.status.success()
-    {
-        return String::from_utf8_lossy(&out.stdout)
-            .lines()
-            .any(|l| l.trim() == "type AP");
-    }
-    false
+    query_iw_info(iface).is_some_and(|text| parse_iw_info_is_ap(&text))
 }
 
 fn is_wifi_radio_enabled() -> bool {
-    let mut found_wlan_rfkill = false;
-    if let Ok(entries) = fs::read_dir("/sys/class/rfkill") {
-        let mut rfkill_paths: Vec<_> = entries.flatten().map(|e| e.path()).collect();
-        rfkill_paths.sort();
-        for path in rfkill_paths {
-            if let Some(kind) = read_trimmed(&path.join("type"))
-                && kind == "wlan"
-            {
-                found_wlan_rfkill = true;
-                let soft = read_trimmed(&path.join("soft")).unwrap_or_default();
-                let hard = read_trimmed(&path.join("hard")).unwrap_or_default();
-                if soft != "1" && hard != "1" {
-                    return true;
-                }
-            }
-        }
-    }
-    if found_wlan_rfkill {
-        return false;
+    if let Some(unblocked) = inerium_hw::rfkill::is_rfkill_unblocked("wlan") {
+        return unblocked;
     }
 
     for (name, path) in sorted_net_entries(Path::new("/sys/class/net")) {
@@ -561,11 +522,7 @@ fn toggle_network_native() {
         .map(|(name, _)| name);
 
     if let Some(iface) = eth_if {
-        let is_connected = Command::new("timeout")
-            .env("LC_ALL", "C")
-            .args(["3", "nmcli", "-t", "-f", "DEVICE,STATE", "dev"])
-            .stdin(Stdio::null())
-            .output()
+        let is_connected = run_nmcli(3, &["-t", "-f", "DEVICE,STATE", "dev"])
             .ok()
             .filter(|o| o.status.success())
             .is_some_and(|o| {
@@ -580,26 +537,14 @@ fn toggle_network_native() {
             Lang::Ru => "Сеть Ethernet",
         };
         if is_connected {
-            let _ = Command::new("timeout")
-                .env("LC_ALL", "C")
-                .args(["5", "nmcli", "dev", "disconnect", &iface])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
+            let _ = run_nmcli(5, &["dev", "disconnect", &iface]);
             let body = match lang {
                 Lang::En => format!("Cable connected, interface {iface} disconnected"),
                 Lang::Ru => format!("Кабель подключен, интерфейс {iface} отключен"),
             };
             notify_desktop(app, "network-offline", summary, &body);
         } else {
-            let _ = Command::new("timeout")
-                .env("LC_ALL", "C")
-                .args(["5", "nmcli", "dev", "connect", &iface])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
+            let _ = run_nmcli(5, &["dev", "connect", &iface]);
             let body = match lang {
                 Lang::En => format!("Interface {iface} connected"),
                 Lang::Ru => format!("Интерфейс {iface} подключен"),
@@ -609,11 +554,7 @@ fn toggle_network_native() {
         return;
     }
 
-    let wifi_enabled = Command::new("timeout")
-        .env("LC_ALL", "C")
-        .args(["3", "nmcli", "radio", "wifi"])
-        .stdin(Stdio::null())
-        .output()
+    let wifi_enabled = run_nmcli(3, &["radio", "wifi"])
         .ok()
         .filter(|o| o.status.success())
         .is_some_and(|o| String::from_utf8_lossy(&o.stdout).trim() == "enabled");
@@ -623,26 +564,14 @@ fn toggle_network_native() {
         Lang::Ru => "Беспроводная сеть",
     };
     if wifi_enabled {
-        let _ = Command::new("timeout")
-            .env("LC_ALL", "C")
-            .args(["5", "nmcli", "radio", "wifi", "off"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+        let _ = run_nmcli(5, &["radio", "wifi", "off"]);
         let body = match lang {
             Lang::En => "Wi-Fi radio disabled",
             Lang::Ru => "Wi-Fi модуль выключен",
         };
         notify_desktop(app, "network-wireless-offline", summary, body);
     } else {
-        let _ = Command::new("timeout")
-            .env("LC_ALL", "C")
-            .args(["5", "nmcli", "radio", "wifi", "on"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+        let _ = run_nmcli(5, &["radio", "wifi", "on"]);
         let body = match lang {
             Lang::En => "Wi-Fi radio enabled, scanning...",
             Lang::Ru => "Wi-Fi модуль включен, поиск сетей...",
