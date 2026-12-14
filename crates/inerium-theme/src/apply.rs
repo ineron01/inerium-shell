@@ -203,7 +203,160 @@ pub fn resolve_icon_theme_in(is_dark: bool, search_dirs: &[PathBuf]) -> &'static
     }
 }
 
-pub fn update_kdeglobals(path: &Path, scheme_name: &str, theme_name: &str, icon_theme: &str, kde_colors: &str) {
+fn format_font_size(size: f32) -> String {
+    if (size - size.round()).abs() < 0.01 {
+        format!("{}", size.round() as i32)
+    } else {
+        format!("{size:.1}")
+    }
+}
+
+pub fn update_qtct_conf_content(
+    content: &str,
+    color_path: &str,
+    icon_theme: &str,
+    fonts: Option<(&str, &str, f32)>,
+) -> String {
+    let mut lines = Vec::new();
+    let mut in_appearance = false;
+    let mut has_color_path = false;
+    let mut has_icon_theme = false;
+    let mut in_fonts = false;
+    let mut has_fonts_section = false;
+    let mut has_general_font = false;
+    let mut has_fixed_font = false;
+
+    let target_color_path = format!("color_scheme_path={}", sanitize_ini_value(color_path));
+    let target_icon_theme = format!("icon_theme={}", sanitize_ini_value(icon_theme));
+    let target_fonts = fonts.map(|(ui_font, mono_font, size)| {
+        let size_str = format_font_size(size);
+        (
+            format!(
+                "general=\"{},{},-1,5,400,0,0,0,0,0,0,0,0,0,0,1,,0,0\"",
+                sanitize_ini_value(ui_font),
+                size_str
+            ),
+            format!(
+                "fixed=\"{},{},-1,5,400,0,0,0,0,0,0,0,0,0,0,1,,0,0\"",
+                sanitize_ini_value(mono_font),
+                size_str
+            ),
+        )
+    });
+
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if trimmed == "[Appearance]" {
+            in_appearance = true;
+            in_fonts = false;
+            lines.push(line.to_string());
+            continue;
+        }
+        if trimmed == "[Fonts]" {
+            if in_appearance {
+                if !has_color_path {
+                    lines.push(target_color_path.clone());
+                    has_color_path = true;
+                }
+                if !has_icon_theme {
+                    lines.push(target_icon_theme.clone());
+                    has_icon_theme = true;
+                }
+                in_appearance = false;
+            }
+            in_fonts = true;
+            has_fonts_section = true;
+            lines.push(line.to_string());
+            continue;
+        }
+        if trimmed.starts_with('[') {
+            if in_appearance {
+                if !has_color_path {
+                    lines.push(target_color_path.clone());
+                    has_color_path = true;
+                }
+                if !has_icon_theme {
+                    lines.push(target_icon_theme.clone());
+                    has_icon_theme = true;
+                }
+                in_appearance = false;
+            }
+            if in_fonts {
+                if let Some((ref general_line, ref fixed_line)) = target_fonts {
+                    if !has_general_font {
+                        lines.push(general_line.clone());
+                        has_general_font = true;
+                    }
+                    if !has_fixed_font {
+                        lines.push(fixed_line.clone());
+                        has_fixed_font = true;
+                    }
+                }
+                in_fonts = false;
+            }
+        }
+
+        if in_appearance {
+            if trimmed.starts_with("color_scheme_path=") {
+                lines.push(target_color_path.clone());
+                has_color_path = true;
+                continue;
+            }
+            if trimmed.starts_with("icon_theme=") {
+                lines.push(target_icon_theme.clone());
+                has_icon_theme = true;
+                continue;
+            }
+        }
+        if in_fonts && let Some((ref general_line, ref fixed_line)) = target_fonts {
+            if trimmed.starts_with("general=") {
+                lines.push(general_line.clone());
+                has_general_font = true;
+                continue;
+            }
+            if trimmed.starts_with("fixed=") {
+                lines.push(fixed_line.clone());
+                has_fixed_font = true;
+                continue;
+            }
+        }
+        lines.push(line.to_string());
+    }
+
+    if in_appearance {
+        if !has_color_path {
+            lines.push(target_color_path);
+        }
+        if !has_icon_theme {
+            lines.push(target_icon_theme);
+        }
+    }
+    if in_fonts && let Some((ref general_line, ref fixed_line)) = target_fonts {
+        if !has_general_font {
+            lines.push(general_line.clone());
+        }
+        if !has_fixed_font {
+            lines.push(fixed_line.clone());
+        }
+    }
+    if !has_fonts_section && let Some((general_line, fixed_line)) = target_fonts {
+        lines.push(String::new());
+        lines.push("[Fonts]".to_string());
+        lines.push(general_line);
+        lines.push(fixed_line);
+    }
+
+    lines.join("\n") + "\n"
+}
+
+pub fn update_kdeglobals(
+    path: &Path,
+    scheme_name: &str,
+    theme_name: &str,
+    icon_theme: &str,
+    kde_colors: &str,
+    ui_font: Option<(&str, f32)>,
+) {
     let scheme_name = sanitize_ini_value(scheme_name);
     let theme_name = sanitize_ini_value(theme_name);
     let icon_theme = sanitize_ini_value(icon_theme);
@@ -242,10 +395,18 @@ pub fn update_kdeglobals(path: &Path, scheme_name: &str, theme_name: &str, icon_
     });
 
     let general_idx = sections.iter().position(|(name, _)| name == "[General]");
+    let font_line = ui_font.map(|(f, sz)| {
+        format!(
+            "font={},{},-1,5,50,0,0,0,0,0",
+            sanitize_ini_value(f),
+            format_font_size(sz)
+        )
+    });
     if let Some(idx) = general_idx {
         let lines = &mut sections[idx].1;
         let mut cs_found = false;
         let mut name_found = false;
+        let mut font_found = false;
         for line in lines.iter_mut() {
             if line.starts_with("ColorScheme=") {
                 *line = format!("ColorScheme={}", scheme_name);
@@ -253,6 +414,11 @@ pub fn update_kdeglobals(path: &Path, scheme_name: &str, theme_name: &str, icon_
             } else if line.starts_with("Name=") {
                 *line = format!("Name={}", theme_name);
                 name_found = true;
+            } else if let Some(ref fl) = font_line
+                && line.starts_with("font=")
+            {
+                *line = fl.clone();
+                font_found = true;
             }
         }
         if !cs_found {
@@ -261,18 +427,21 @@ pub fn update_kdeglobals(path: &Path, scheme_name: &str, theme_name: &str, icon_
         if !name_found {
             lines.push(format!("Name={}", theme_name));
         }
+        if let Some(fl) = font_line
+            && !font_found
+        {
+            lines.push(fl);
+        }
     } else {
-        sections.insert(
-            0,
-            (
-                "[General]".to_string(),
-                vec![
-                    format!("ColorScheme={}", scheme_name),
-                    format!("Name={}", theme_name),
-                    "TerminalApplication=kitty".to_string(),
-                ],
-            ),
-        );
+        let mut general_lines = vec![
+            format!("ColorScheme={}", scheme_name),
+            format!("Name={}", theme_name),
+            "TerminalApplication=kitty".to_string(),
+        ];
+        if let Some(fl) = font_line {
+            general_lines.push(fl);
+        }
+        sections.insert(0, ("[General]".to_string(), general_lines));
     }
 
     let icons_idx = sections.iter().position(|(name, _)| name == "[Icons]");
@@ -448,7 +617,7 @@ fn get_runtime_dir() -> PathBuf {
 
 pub fn apply_theme_with_overrides(theme: &ThemeConfig) {
     let appearance = crate::appearance::load_appearance_config();
-    let effective = crate::appearance::apply_accent_override(theme, &appearance);
+    let effective = crate::appearance::apply_appearance_overrides(theme, &appearance);
     apply_theme_raw(effective.as_ref());
 }
 
@@ -593,7 +762,18 @@ pub fn apply_theme_raw(theme: &ThemeConfig) {
 
     let kde_qt_icon_theme = resolve_icon_theme_in(is_dark, &icon_theme_search_dirs());
     let kdeglobals_path = cfg_root.join("kdeglobals");
-    update_kdeglobals(&kdeglobals_path, &kde_scheme_name, &theme.theme.name, kde_qt_icon_theme, &kde_colors_content);
+    let typo_fonts = theme
+        .typography
+        .as_ref()
+        .map(|t| (t.get_ui_font(), t.get_mono_font(), t.font_size.unwrap_or(11.0)));
+    update_kdeglobals(
+        &kdeglobals_path,
+        &kde_scheme_name,
+        &theme.theme.name,
+        kde_qt_icon_theme,
+        &kde_colors_content,
+        typo_fonts.map(|(ui, _, sz)| (ui, sz)),
+    );
 
     let dolphinrc_path = cfg_root.join("dolphinrc");
     if let Ok(content) = fs::read_to_string(&dolphinrc_path) {
@@ -620,54 +800,13 @@ pub fn apply_theme_raw(theme: &ThemeConfig) {
 
         let conf_path = cfg_root.join(format!("{}/{}.conf", dir_name, dir_name));
         if let Ok(content) = fs::read_to_string(&conf_path) {
-            let mut lines = Vec::new();
-            let mut in_appearance = false;
-            let mut has_color_path = false;
-            let mut has_icon_theme = false;
-            let target_color_path = format!("color_scheme_path={}", color_conf.display());
-            let target_icon_theme = format!("icon_theme={}", icon_theme);
-
-            for line in content.lines() {
-                let trimmed = line.trim();
-                if trimmed == "[Appearance]" {
-                    in_appearance = true;
-                    lines.push(line.to_string());
-                    continue;
-                }
-                if in_appearance && trimmed.starts_with('[') {
-                    if !has_color_path {
-                        lines.push(target_color_path.clone());
-                        has_color_path = true;
-                    }
-                    if !has_icon_theme {
-                        lines.push(target_icon_theme.clone());
-                        has_icon_theme = true;
-                    }
-                    in_appearance = false;
-                }
-                if in_appearance {
-                    if trimmed.starts_with("color_scheme_path=") {
-                        lines.push(target_color_path.clone());
-                        has_color_path = true;
-                        continue;
-                    }
-                    if trimmed.starts_with("icon_theme=") {
-                        lines.push(target_icon_theme.clone());
-                        has_icon_theme = true;
-                        continue;
-                    }
-                }
-                lines.push(line.to_string());
-            }
-            if in_appearance {
-                if !has_color_path {
-                    lines.push(target_color_path.clone());
-                }
-                if !has_icon_theme {
-                    lines.push(target_icon_theme.clone());
-                }
-            }
-            let _ = atomic_write(&conf_path, &(lines.join("\n") + "\n"));
+            let updated = update_qtct_conf_content(
+                &content,
+                &color_conf.display().to_string(),
+                icon_theme,
+                typo_fonts,
+            );
+            let _ = atomic_write(&conf_path, &updated);
         }
     }
 
@@ -785,10 +924,10 @@ ColorAmount=0
 BackgroundNormal=34,31,31
 "#;
 
-        update_kdeglobals(&kdeglobals_path, "Inerium-Test", "TestTheme", "Colloid-Dark", kde_colors);
+        update_kdeglobals(&kdeglobals_path, "Inerium-Test", "TestTheme", "Colloid-Dark", kde_colors, None);
         let first_run = fs::read_to_string(&kdeglobals_path).unwrap();
 
-        update_kdeglobals(&kdeglobals_path, "Inerium-Test", "TestTheme", "Colloid-Dark", kde_colors);
+        update_kdeglobals(&kdeglobals_path, "Inerium-Test", "TestTheme", "Colloid-Dark", kde_colors, None);
         let second_run = fs::read_to_string(&kdeglobals_path).unwrap();
 
         let _ = fs::remove_dir_all(&temp_dir);
@@ -870,5 +1009,64 @@ BackgroundNormal=34,31,31
         assert_eq!(resolve_icon_theme_in(false, &dirs), "Colloid-Light");
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_update_qtct_conf_content_updates_existing_and_adds_missing_fonts() {
+        let existing_fonts = "\
+[Appearance]
+color_scheme_path=/old/path.conf
+icon_theme=OldIcons
+
+[Fonts]
+fixed=\"OldMono,10,-1,5,400,0,0,0,0,0,0,0,0,0,0,1,,0,0\"
+general=\"OldSans,10,-1,5,400,0,0,0,0,0,0,0,0,0,0,1,,0,0\"
+";
+        let updated = update_qtct_conf_content(
+            existing_fonts,
+            "/new/path.conf",
+            "Colloid-Dark",
+            Some(("Inter", "JetBrainsMono Nerd Font", 11.5)),
+        );
+        assert!(updated.contains("color_scheme_path=/new/path.conf"));
+        assert!(updated.contains("icon_theme=Colloid-Dark"));
+        assert!(updated.contains("general=\"Inter,11.5,-1,5,400,0,0,0,0,0,0,0,0,0,0,1,,0,0\""));
+        assert!(updated.contains("fixed=\"JetBrainsMono Nerd Font,11.5,-1,5,400,0,0,0,0,0,0,0,0,0,0,1,,0,0\""));
+
+        let without_fonts = "[Appearance]\nstyle=kvantum\n";
+        let added = update_qtct_conf_content(
+            without_fonts,
+            "/new/path.conf",
+            "Papirus-Dark",
+            Some(("Cantarell", "Fira Code", 11.0)),
+        );
+        assert!(added.contains("[Fonts]\n"));
+        assert!(added.contains("general=\"Cantarell,11,-1,5,400,0,0,0,0,0,0,0,0,0,0,1,,0,0\""));
+        assert!(added.contains("fixed=\"Fira Code,11,-1,5,400,0,0,0,0,0,0,0,0,0,0,1,,0,0\""));
+    }
+
+    #[test]
+    fn test_update_kdeglobals_updates_font_in_general() {
+        let temp_dir = std::env::temp_dir().join(format!(
+            "inerium-theme-kde-font-{}",
+            std::process::id()
+        ));
+        let _ = fs::create_dir_all(&temp_dir);
+        let kdeglobals_path = temp_dir.join("kdeglobals");
+        fs::write(&kdeglobals_path, "[General]\nName=Old\nfont=OldFont,10,-1,5,50,0,0,0,0,0\n").unwrap();
+
+        update_kdeglobals(
+            &kdeglobals_path,
+            "Inerium-Test",
+            "TestTheme",
+            "Colloid-Dark",
+            "[Colors:View]\nBackgroundNormal=34,31,31\n",
+            Some(("Inter", 11.0)),
+        );
+        let out = fs::read_to_string(&kdeglobals_path).unwrap();
+        assert!(out.contains("font=Inter,11,-1,5,50,0,0,0,0,0"));
+        assert!(!out.contains("OldFont"));
+
+        let _ = fs::remove_dir_all(&temp_dir);
     }
 }

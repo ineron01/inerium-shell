@@ -43,6 +43,16 @@ pub struct AppearanceConfig {
     pub inactive_opacity: f32,
     #[serde(default)]
     pub accent_overrides: BTreeMap<String, String>,
+    #[serde(default)]
+    pub font_ui: Option<String>,
+    #[serde(default)]
+    pub font_mono: Option<String>,
+    #[serde(default)]
+    pub font_size: Option<f32>,
+    #[serde(default)]
+    pub cursor_theme: Option<String>,
+    #[serde(default)]
+    pub cursor_size: Option<u32>,
 }
 
 impl Default for AppearanceConfig {
@@ -58,8 +68,43 @@ impl Default for AppearanceConfig {
             active_opacity: DEFAULT_ACTIVE_OPACITY,
             inactive_opacity: DEFAULT_INACTIVE_OPACITY,
             accent_overrides: BTreeMap::new(),
+            font_ui: None,
+            font_mono: None,
+            font_size: None,
+            cursor_theme: None,
+            cursor_size: None,
         }
     }
+}
+
+/// Validates and normalizes a font family name, rejecting empty or unsafe characters.
+pub fn normalize_font_name(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.contains("*/")
+        || trimmed.chars().any(|c| {
+            c.is_control() || matches!(c, '"' | '\'' | ';' | '\\' | ',' | '=')
+        })
+    {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
+/// Validates and normalizes a cursor theme name, rejecting empty, path-traversal, or unsafe characters.
+pub fn normalize_cursor_theme(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.contains("..")
+        || trimmed.chars().any(|c| {
+            c.is_control()
+                || c.is_whitespace()
+                || matches!(c, '/' | '\\' | '"' | '\'' | ';' | '=')
+        })
+    {
+        return None;
+    }
+    Some(trimmed.to_string())
 }
 
 /// Validates and normalizes `#RGB` or `#RRGGBB` (with or without `#`) into lowercase `#rrggbb`.
@@ -122,6 +167,17 @@ impl AppearanceConfig {
                 DEFAULT_INACTIVE_OPACITY,
             ),
             accent_overrides,
+            font_ui: self.font_ui.as_deref().and_then(normalize_font_name),
+            font_mono: self.font_mono.as_deref().and_then(normalize_font_name),
+            font_size: self
+                .font_size
+                .filter(|v| v.is_finite())
+                .map(|v| (v.clamp(8.0, 18.0) * 2.0).round() / 2.0),
+            cursor_theme: self
+                .cursor_theme
+                .as_deref()
+                .and_then(normalize_cursor_theme),
+            cursor_size: self.cursor_size.map(|s| s.clamp(16, 64)),
         }
     }
 
@@ -261,6 +317,33 @@ pub fn apply_accent_override<'a>(
     overridden.palette.border_active = hex.clone();
     overridden.palette.border_active_secondary = Some(hex);
     Cow::Owned(overridden)
+}
+
+/// Applies accent and typography overrides from `cfg` onto `theme`, borrowing when nothing applies.
+pub fn apply_appearance_overrides<'a>(
+    theme: &'a ThemeConfig,
+    cfg: &AppearanceConfig,
+) -> Cow<'a, ThemeConfig> {
+    let mut cow = apply_accent_override(theme, cfg);
+    let norm = cfg.normalized();
+    if norm.font_ui.is_none() && norm.font_mono.is_none() && norm.font_size.is_none() {
+        return cow;
+    }
+
+    let owned = cow.to_mut();
+    let typo = owned
+        .typography
+        .get_or_insert_with(crate::model::Typography::default);
+    if let Some(ui) = norm.font_ui {
+        typo.font_ui = Some(ui);
+    }
+    if let Some(mono) = norm.font_mono {
+        typo.font_mono = Some(mono);
+    }
+    if let Some(size) = norm.font_size {
+        typo.font_size = Some(size);
+    }
+    cow
 }
 
 /// Generates Hyprland Lua configuration (`hl.config(...)`) for geometry and blur settings.
@@ -414,6 +497,7 @@ mod tests {
             active_opacity: f32::NAN,
             inactive_opacity: f32::INFINITY,
             accent_overrides: raw_overrides,
+            ..Default::default()
         }
         .normalized();
 
@@ -489,6 +573,7 @@ accent_light = "#0088ff"
             active_opacity: 0.92,
             inactive_opacity: 0.80,
             accent_overrides: overrides,
+            ..Default::default()
         };
 
         save_appearance_config_to(&path, &cfg).unwrap();
@@ -569,6 +654,7 @@ accent_light = "#0088ff"
             active_opacity: 0.95,
             inactive_opacity: 0.85,
             accent_overrides: BTreeMap::new(),
+            ..Default::default()
         };
 
         let lua = emit_appearance_lua(&cfg);
@@ -660,5 +746,85 @@ accent_light = "#0088ff"
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn normalize_font_and_cursor_reject_unsafe_inputs() {
+        assert_eq!(normalize_font_name("  Inter  ").as_deref(), Some("Inter"));
+        assert_eq!(
+            normalize_font_name("JetBrainsMono Nerd Font").as_deref(),
+            Some("JetBrainsMono Nerd Font")
+        );
+        assert!(normalize_font_name("   ").is_none());
+        assert!(normalize_font_name("Inter;rm -rf").is_none());
+        assert!(normalize_font_name("Inter\"Bold").is_none());
+        assert!(normalize_font_name("Inter/*comment*/").is_none());
+        assert!(normalize_font_name("Inter=10").is_none());
+
+        assert_eq!(
+            normalize_cursor_theme("  Bibata-Modern-Ice  ").as_deref(),
+            Some("Bibata-Modern-Ice")
+        );
+        assert!(normalize_cursor_theme("").is_none());
+        assert!(normalize_cursor_theme("bad theme").is_none());
+        assert!(normalize_cursor_theme("../evil").is_none());
+        assert!(normalize_cursor_theme("a/b").is_none());
+        assert!(normalize_cursor_theme("a=b").is_none());
+    }
+
+    #[test]
+    fn appearance_config_font_cursor_normalization_and_toml_roundtrip() {
+        let cfg = AppearanceConfig {
+            font_ui: Some("  Inter  ".to_string()),
+            font_mono: Some("bad;font".to_string()),
+            font_size: Some(11.3),
+            cursor_theme: Some("Bibata-Modern-Classic".to_string()),
+            cursor_size: Some(80),
+            ..Default::default()
+        };
+        let norm = cfg.normalized();
+        assert_eq!(norm.font_ui.as_deref(), Some("Inter"));
+        assert!(norm.font_mono.is_none());
+        assert_eq!(norm.font_size, Some(11.5));
+        assert_eq!(norm.cursor_theme.as_deref(), Some("Bibata-Modern-Classic"));
+        assert_eq!(norm.cursor_size, Some(64));
+
+        let toml_str = toml::to_string_pretty(&norm).unwrap();
+        let parsed: AppearanceConfig = toml::from_str(&toml_str).unwrap();
+        assert_eq!(parsed, norm);
+
+        // Backward compatibility with legacy appearance.toml without font/cursor keys
+        let legacy: AppearanceConfig = toml::from_str("gaps_in = 6\n").unwrap();
+        assert_eq!(legacy.gaps_in, 6);
+        assert!(legacy.font_ui.is_none());
+        assert!(legacy.cursor_theme.is_none());
+    }
+
+    #[test]
+    fn apply_appearance_overrides_borrows_without_overrides_and_preserves_base_fields() {
+        let mut theme = crate::loader::get_fallback_theme(true);
+        theme.typography = Some(crate::model::Typography {
+            font_ui: Some("Cantarell".to_string()),
+            font_mono: Some("Fira Code".to_string()),
+            font_size: Some(10.0),
+        });
+
+        let empty_cfg = AppearanceConfig::default();
+        assert!(matches!(
+            apply_appearance_overrides(&theme, &empty_cfg),
+            Cow::Borrowed(_)
+        ));
+
+        let partial_cfg = AppearanceConfig {
+            font_ui: Some("Inter".to_string()),
+            font_size: Some(12.2),
+            ..Default::default()
+        };
+        let overridden = apply_appearance_overrides(&theme, &partial_cfg);
+        assert!(matches!(overridden, Cow::Owned(_)));
+        let typo = overridden.typography.as_ref().unwrap();
+        assert_eq!(typo.font_ui.as_deref(), Some("Inter"));
+        assert_eq!(typo.font_mono.as_deref(), Some("Fira Code"));
+        assert_eq!(typo.font_size, Some(12.0));
     }
 }

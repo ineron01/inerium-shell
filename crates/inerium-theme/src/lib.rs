@@ -10,9 +10,10 @@ pub mod tokens;
 pub mod vte;
 
 pub use appearance::{
-    appearance_css_path, apply_accent_override, build_hyprctl_eval_code, emit_appearance_css,
-    emit_appearance_lua, generated_dir, hypr_colors_lua_path, load_appearance_config,
-    normalize_accent_hex, read_appearance_css, read_theme_vars_css, save_appearance_config,
+    appearance_css_path, apply_accent_override, apply_appearance_overrides,
+    build_hyprctl_eval_code, emit_appearance_css, emit_appearance_lua, generated_dir,
+    hypr_colors_lua_path, load_appearance_config, normalize_accent_hex, normalize_cursor_theme,
+    normalize_font_name, read_appearance_css, read_theme_vars_css, save_appearance_config,
     theme_vars_css_path, write_appearance_css, write_appearance_lua, AppearanceConfig,
 };
 pub use apply::{apply_theme, apply_theme_raw, apply_theme_with_overrides};
