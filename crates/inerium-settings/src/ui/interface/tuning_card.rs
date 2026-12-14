@@ -129,10 +129,48 @@ fn load_current_theme_secondary() -> (String, String) {
     (theme_id, secondary)
 }
 
-fn save_appearance_files(cfg: &AppearanceConfig) -> Result<(), String> {
-    inerium_theme::save_appearance_config(cfg)?;
-    inerium_theme::write_appearance_lua(cfg)?;
-    inerium_theme::write_appearance_css(cfg)
+fn merge_tuning_into_config(
+    base: &AppearanceConfig,
+    tuning: &AppearanceConfig,
+    border_secondary_update: Option<(&str, Option<&str>)>,
+) -> AppearanceConfig {
+    let mut merged = base.clone();
+    merged.gaps_in = tuning.gaps_in;
+    merged.gaps_out = tuning.gaps_out;
+    merged.border_size = tuning.border_size;
+    merged.rounding = tuning.rounding;
+    merged.blur_enabled = tuning.blur_enabled;
+    merged.blur_size = tuning.blur_size;
+    merged.blur_passes = tuning.blur_passes;
+    merged.active_opacity = tuning.active_opacity;
+    merged.inactive_opacity = tuning.inactive_opacity;
+    merged.border_gradient = tuning.border_gradient;
+    merged.border_gradient_angle = tuning.border_gradient_angle;
+    if let Some((tid, val)) = border_secondary_update {
+        match val {
+            Some(hex) => {
+                merged
+                    .border_secondary_overrides
+                    .insert(tid.to_string(), hex.to_string());
+            }
+            None => {
+                merged.border_secondary_overrides.remove(tid);
+            }
+        }
+    }
+    merged
+}
+
+fn save_appearance_files(
+    tuning: &AppearanceConfig,
+    border_secondary_update: Option<(&str, Option<&str>)>,
+) -> Result<AppearanceConfig, String> {
+    let disk = inerium_theme::load_appearance_config();
+    let merged = merge_tuning_into_config(&disk, tuning, border_secondary_update);
+    inerium_theme::save_appearance_config(&merged)?;
+    inerium_theme::write_appearance_lua(&merged)?;
+    inerium_theme::write_appearance_css(&merged)?;
+    Ok(merged)
 }
 
 fn schedule_save_config(
@@ -149,7 +187,7 @@ fn schedule_save_config(
     let source_id = glib::timeout_add_local_once(Duration::from_millis(250), move || {
         *slot_clear.borrow_mut() = None;
         glib::MainContext::default().spawn_local(async move {
-            let res = gio::spawn_blocking(move || save_appearance_files(&cfg)).await;
+            let res = gio::spawn_blocking(move || save_appearance_files(&cfg, None).map(|_| ())).await;
             match res {
                 Ok(Ok(())) => {}
                 Ok(Err(e)) => status_cb.error(&format!(
@@ -490,7 +528,7 @@ pub fn build_tuning_card(status_cb: &StatusCallback, lang: Lang) -> Box {
             let hold = gio::Application::default().map(|a| a.hold());
             glib::MainContext::default().spawn_local(async move {
                 let _hold = hold;
-                let _ = gio::spawn_blocking(move || save_appearance_files(&cfg)).await;
+                let _ = gio::spawn_blocking(move || save_appearance_files(&cfg, None)).await;
             });
         }
     });
@@ -752,9 +790,10 @@ pub fn build_tuning_card(status_cb: &StatusCallback, lang: Lang) -> Box {
 
             let cfg_snapshot = {
                 let mut st = state_c.borrow_mut();
-                match new_hex {
+                match new_hex.as_ref() {
                     Some(hex) => {
-                        st.border_secondary_overrides.insert(tid.clone(), hex);
+                        st.border_secondary_overrides
+                            .insert(tid.clone(), hex.clone());
                     }
                     None => {
                         st.border_secondary_overrides.remove(&tid);
@@ -777,10 +816,12 @@ pub fn build_tuning_card(status_cb: &StatusCallback, lang: Lang) -> Box {
             glib::MainContext::default().spawn_local(async move {
                 let cfg_bg = cfg_snapshot.clone();
                 let tid_bg = tid.clone();
+                let new_hex_bg = new_hex;
                 let res = gio::spawn_blocking(move || {
-                    save_appearance_files(&cfg_bg)?;
+                    let merged =
+                        save_appearance_files(&cfg_bg, Some((&tid_bg, new_hex_bg.as_deref())))?;
                     inerium_theme::set_theme_by_id(&tid_bg)?;
-                    inerium_theme::write_appearance_lua(&cfg_bg)
+                    inerium_theme::write_appearance_lua(&merged)
                 })
                 .await;
 
@@ -870,10 +911,15 @@ pub fn build_tuning_card(status_cb: &StatusCallback, lang: Lang) -> Box {
                 let cfg_bg = cfg_snapshot.clone();
                 let tid_bg = tid.clone();
                 let res = gio::spawn_blocking(move || {
-                    save_appearance_files(&cfg_bg)?;
+                    let border_update = if tid_bg.is_empty() {
+                        None
+                    } else {
+                        Some((tid_bg.as_str(), None))
+                    };
+                    let merged = save_appearance_files(&cfg_bg, border_update)?;
                     if had_secondary_override && !tid_bg.is_empty() {
                         inerium_theme::set_theme_by_id(&tid_bg)?;
-                        inerium_theme::write_appearance_lua(&cfg_bg)?;
+                        inerium_theme::write_appearance_lua(&merged)?;
                     }
                     Ok::<(), String>(())
                 })
@@ -928,5 +974,94 @@ mod tests {
 
         let rgba_func = color_str_to_gdk_rgba("rgba(18, 34, 51, 0.8)");
         assert_eq!(gdk_rgba_to_hex(&rgba_func), "#122233");
+    }
+
+    #[test]
+    fn merge_tuning_into_config_preserves_other_cards_overrides() {
+        let mut base = AppearanceConfig {
+            font_ui: Some("Inter".to_string()),
+            font_mono: Some("JetBrainsMono Nerd Font".to_string()),
+            font_size: Some(11.5),
+            cursor_theme: Some("Bibata-Modern-Ice".to_string()),
+            cursor_size: Some(24),
+            ..Default::default()
+        };
+        base.accent_overrides
+            .insert("kanagawa-dragon".to_string(), "#7fb4ca".to_string());
+        base.border_secondary_overrides
+            .insert("nord".to_string(), "#88c0d0".to_string());
+
+        let tuning = AppearanceConfig {
+            gaps_in: 8,
+            gaps_out: 12,
+            border_size: 2,
+            rounding: 14,
+            blur_enabled: false,
+            blur_size: 10,
+            blur_passes: 4,
+            active_opacity: 0.92,
+            inactive_opacity: 0.80,
+            border_gradient: false,
+            border_gradient_angle: 135,
+            ..Default::default()
+        };
+
+        let merged_geom = merge_tuning_into_config(&base, &tuning, None);
+        assert_eq!(merged_geom.gaps_in, 8);
+        assert_eq!(merged_geom.border_gradient_angle, 135);
+        assert!(!merged_geom.border_gradient);
+        assert_eq!(merged_geom.font_ui.as_deref(), Some("Inter"));
+        assert_eq!(
+            merged_geom.font_mono.as_deref(),
+            Some("JetBrainsMono Nerd Font")
+        );
+        assert_eq!(merged_geom.font_size, Some(11.5));
+        assert_eq!(
+            merged_geom.cursor_theme.as_deref(),
+            Some("Bibata-Modern-Ice")
+        );
+        assert_eq!(merged_geom.cursor_size, Some(24));
+        assert_eq!(
+            merged_geom.accent_overrides.get("kanagawa-dragon").map(String::as_str),
+            Some("#7fb4ca")
+        );
+        assert_eq!(
+            merged_geom.border_secondary_overrides.get("nord").map(String::as_str),
+            Some("#88c0d0")
+        );
+
+        let merged_set = merge_tuning_into_config(
+            &merged_geom,
+            &tuning,
+            Some(("kanagawa-dragon", Some("#ff00aa"))),
+        );
+        assert_eq!(
+            merged_set
+                .border_secondary_overrides
+                .get("kanagawa-dragon")
+                .map(String::as_str),
+            Some("#ff00aa")
+        );
+        assert_eq!(
+            merged_set
+                .border_secondary_overrides
+                .get("nord")
+                .map(String::as_str),
+            Some("#88c0d0")
+        );
+
+        let merged_reset =
+            merge_tuning_into_config(&merged_set, &tuning, Some(("kanagawa-dragon", None)));
+        assert!(!merged_reset
+            .border_secondary_overrides
+            .contains_key("kanagawa-dragon"));
+        assert_eq!(
+            merged_reset
+                .border_secondary_overrides
+                .get("nord")
+                .map(String::as_str),
+            Some("#88c0d0")
+        );
+        assert_eq!(merged_reset.font_ui.as_deref(), Some("Inter"));
     }
 }
