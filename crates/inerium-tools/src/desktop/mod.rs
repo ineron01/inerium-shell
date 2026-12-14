@@ -11,7 +11,10 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
 
-pub use quick_share::{QuickShareClient, detect_quick_share_client, launch_quick_share};
+pub use quick_share::{
+    QuickShareClient, detect_quick_share_client, is_quick_share_kio_enabled, launch_quick_share,
+    set_quick_share_kio_enabled,
+};
 pub use wallpaper::{
     MonitorTarget, apply_wallpaper, custom_bg_cache_dir, ensure_default_wallpapers,
     get_active_wallpapers, get_connected_monitors, get_current_wallpapers, get_hyprpaper_conf_path,

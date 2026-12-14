@@ -8,12 +8,15 @@
     )
 )]
 
-use std::path::PathBuf;
+use std::fs;
+use std::io::{ErrorKind, Write};
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use inerium_i18n::tr;
 
 pub const PACKET_FLATPAK_ID: &str = "io.github.nozwock.Packet";
+pub const QUICK_SHARE_KIO_FILENAME: &str = "inerium-quick-share.desktop";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QuickShareClient {
@@ -143,6 +146,92 @@ pub fn run_quick_share(args: &[String]) -> Result<(), String> {
     }
 }
 
+pub fn quick_share_kio_path() -> PathBuf {
+    inerium_hw::sysfs::data_dir()
+        .join("kio/servicemenus")
+        .join(QUICK_SHARE_KIO_FILENAME)
+}
+
+pub fn render_quick_share_kio_desktop() -> &'static str {
+    "\
+[Desktop Entry]
+Type=Service
+MimeType=application/octet-stream;all/allfiles;
+Actions=SendQuickShare;
+Icon=document-send
+
+[Desktop Action SendQuickShare]
+Name=Send via Quick Share
+Name[ru]=Отправить через Quick Share
+Icon=document-send
+Exec=inerium-ctl quick-share %F
+"
+}
+
+pub fn is_quick_share_kio_enabled_at(path: &Path) -> bool {
+    path.is_file()
+}
+
+pub fn is_quick_share_kio_enabled() -> bool {
+    is_quick_share_kio_enabled_at(&quick_share_kio_path())
+}
+
+pub fn set_quick_share_kio_enabled_at(path: &Path, enabled: bool) -> Result<(), String> {
+    if path.is_symlink() {
+        return Err(format!(
+            "Refusing to modify symlinked KIO desktop file: {}",
+            path.display()
+        ));
+    }
+
+    if enabled {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("Failed creating {}: {e}", parent.display()))?;
+        }
+        let tmp_name = format!(
+            ".{}.tmp.{}",
+            path.file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("inerium"),
+            std::process::id()
+        );
+        let tmp_path = path.with_file_name(tmp_name);
+        let mut file = fs::File::create(&tmp_path)
+            .map_err(|e| format!("Failed creating {}: {e}", tmp_path.display()))?;
+        if let Err(e) = file.write_all(render_quick_share_kio_desktop().as_bytes()) {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(format!("Failed writing {}: {e}", tmp_path.display()));
+        }
+        if let Err(e) = file.sync_all() {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(format!("Failed syncing {}: {e}", tmp_path.display()));
+        }
+        if let Err(e) = fs::rename(&tmp_path, path) {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(format!("Failed renaming to {}: {e}", path.display()));
+        }
+    } else if let Err(e) = fs::remove_file(path)
+        && e.kind() != ErrorKind::NotFound
+    {
+        return Err(format!("Failed removing {}: {e}", path.display()));
+    }
+
+    Ok(())
+}
+
+pub fn set_quick_share_kio_enabled(enabled: bool) -> Result<(), String> {
+    set_quick_share_kio_enabled_at(&quick_share_kio_path(), enabled)?;
+    if super::command_in_path("kbuildsycoca6") {
+        let _ = Command::new("kbuildsycoca6")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -220,5 +309,36 @@ mod tests {
             QuickShareClient::RQuickShare.build_command(&files),
             ("rquickshare".to_string(), files)
         );
+    }
+
+    #[test]
+    fn quick_share_kio_enable_disable_and_symlink_guard() {
+        let tmp = std::env::temp_dir().join(format!("inerium-qs-kio-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+
+        let desktop_path = tmp.join("kio/servicemenus").join(QUICK_SHARE_KIO_FILENAME);
+        assert!(!is_quick_share_kio_enabled_at(&desktop_path));
+
+        set_quick_share_kio_enabled_at(&desktop_path, true).unwrap();
+        assert!(is_quick_share_kio_enabled_at(&desktop_path));
+        let content = fs::read_to_string(&desktop_path).unwrap();
+        assert!(content.contains("Exec=inerium-ctl quick-share %F"));
+        assert!(content.contains("Name[ru]=Отправить через Quick Share"));
+
+        set_quick_share_kio_enabled_at(&desktop_path, false).unwrap();
+        assert!(!is_quick_share_kio_enabled_at(&desktop_path));
+        // Idempotent disable when missing
+        set_quick_share_kio_enabled_at(&desktop_path, false).unwrap();
+
+        // Symlink guard
+        let target = tmp.join("target.desktop");
+        fs::write(&target, "keep\n").unwrap();
+        std::os::unix::fs::symlink(&target, &desktop_path).unwrap();
+        assert!(set_quick_share_kio_enabled_at(&desktop_path, true).is_err());
+        assert!(set_quick_share_kio_enabled_at(&desktop_path, false).is_err());
+        assert_eq!(fs::read_to_string(&target).unwrap(), "keep\n");
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 }
