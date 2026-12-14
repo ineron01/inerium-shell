@@ -18,8 +18,7 @@ use std::time::Duration;
 
 use gtk4::prelude::*;
 use gtk4::{
-    Align, Box, Button, ColorDialog, ColorDialogButton, Label, Orientation, Scale, Switch, gio,
-    glib,
+    Align, Box, Button, Label, Orientation, Scale, Switch, gio, glib,
 };
 use inerium_theme::{
     AppearanceConfig, DEFAULT_BORDER_GRADIENT, DEFAULT_BORDER_GRADIENT_ANGLE,
@@ -27,6 +26,7 @@ use inerium_theme::{
 
 use crate::i18n::{Lang, tr};
 use crate::ui::StatusCallback;
+use crate::ui::color_picker::{IneriumColorPicker, WeakColorPicker, format_hex};
 
 static HYPRCTL_TX: OnceLock<mpsc::Sender<AppearanceConfig>> = OnceLock::new();
 
@@ -104,21 +104,9 @@ fn round_opacity(val: f64, min: f64, max: f64) -> f32 {
     ((val.clamp(min, max) * 100.0).round() / 100.0) as f32
 }
 
-fn color_str_to_gdk_rgba(s: &str) -> gtk4::gdk::RGBA {
+fn color_str_to_rgb(s: &str) -> (u8, u8, u8) {
     let rgba = inerium_theme::Rgba::parse(s);
-    gtk4::gdk::RGBA::new(
-        f32::from(rgba.0) / 255.0,
-        f32::from(rgba.1) / 255.0,
-        f32::from(rgba.2) / 255.0,
-        1.0,
-    )
-}
-
-fn gdk_rgba_to_hex(rgba: &gtk4::gdk::RGBA) -> String {
-    let r = (rgba.red().clamp(0.0, 1.0) * 255.0).round() as u8;
-    let g = (rgba.green().clamp(0.0, 1.0) * 255.0).round() as u8;
-    let b = (rgba.blue().clamp(0.0, 1.0) * 255.0).round() as u8;
-    format!("#{r:02x}{g:02x}{b:02x}")
+    (rgba.0, rgba.1, rgba.2)
 }
 
 fn load_current_theme_secondary() -> (String, String) {
@@ -229,7 +217,7 @@ struct TuningRefs {
     border_angle_scale: glib::WeakRef<Scale>,
     border_angle_val: glib::WeakRef<Label>,
     border_secondary_row: glib::WeakRef<Box>,
-    border_secondary_btn: glib::WeakRef<ColorDialogButton>,
+    border_secondary_picker: WeakColorPicker,
     border_secondary_reset: glib::WeakRef<Button>,
 }
 
@@ -241,10 +229,10 @@ fn sync_border_secondary_ui(
 ) {
     let override_hex = cfg.border_secondary_overrides.get(theme_id);
     let active_color = override_hex.map(String::as_str).unwrap_or(fallback_secondary);
-    let rgba = color_str_to_gdk_rgba(active_color);
+    let rgb = color_str_to_rgb(active_color);
 
-    if let Some(btn) = refs.border_secondary_btn.upgrade() {
-        btn.set_rgba(&rgba);
+    if let Some(picker) = refs.border_secondary_picker.upgrade() {
+        picker.set_rgb(rgb);
     }
     if let Some(reset_btn) = refs.border_secondary_reset.upgrade() {
         reset_btn.set_sensitive(override_hex.is_some());
@@ -463,10 +451,7 @@ pub fn build_tuning_card(status_cb: &StatusCallback, lang: Lang) -> Box {
     border_secondary_lbl.set_xalign(0.0);
     border_secondary_lbl.set_hexpand(true);
 
-    let color_dialog = ColorDialog::new();
-    color_dialog.set_with_alpha(false);
-    let border_secondary_btn = ColorDialogButton::new(Some(color_dialog));
-    border_secondary_btn.set_valign(Align::Center);
+    let border_secondary_picker = IneriumColorPicker::new((0x72, 0x71, 0x69));
 
     let border_secondary_reset = Button::with_label(tr(lang, "Reset", "Сбросить"));
     border_secondary_reset.add_css_class("flat-btn");
@@ -474,7 +459,7 @@ pub fn build_tuning_card(status_cb: &StatusCallback, lang: Lang) -> Box {
     border_secondary_reset.set_sensitive(false);
 
     border_secondary_row.append(&border_secondary_lbl);
-    border_secondary_row.append(&border_secondary_btn);
+    border_secondary_row.append(border_secondary_picker.widget());
     border_secondary_row.append(&border_secondary_reset);
 
     card.append(&gaps_in_row);
@@ -514,7 +499,7 @@ pub fn build_tuning_card(status_cb: &StatusCallback, lang: Lang) -> Box {
         border_angle_scale: border_angle_scale.downgrade(),
         border_angle_val: border_angle_val.downgrade(),
         border_secondary_row: border_secondary_row.downgrade(),
-        border_secondary_btn: border_secondary_btn.downgrade(),
+        border_secondary_picker: border_secondary_picker.downgrade(),
         border_secondary_reset: border_secondary_reset.downgrade(),
     };
 
@@ -851,8 +836,8 @@ pub fn build_tuning_card(status_cb: &StatusCallback, lang: Lang) -> Box {
     // Secondary border color picker
     {
         let apply_c = apply_secondary_color.clone();
-        border_secondary_btn.connect_rgba_notify(move |btn| {
-            let hex = gdk_rgba_to_hex(&btn.rgba());
+        border_secondary_picker.connect_committed(move |rgb| {
+            let hex = format_hex(rgb);
             apply_c(Some(hex));
         });
     }
@@ -968,12 +953,12 @@ mod tests {
     }
 
     #[test]
-    fn color_roundtrip_between_hex_and_gdk_rgba() {
-        let rgba = color_str_to_gdk_rgba("#7fb4ca");
-        assert_eq!(gdk_rgba_to_hex(&rgba), "#7fb4ca");
+    fn color_roundtrip_between_hex_and_rgb() {
+        let rgb = color_str_to_rgb("#7fb4ca");
+        assert_eq!(format_hex(rgb), "#7fb4ca");
 
-        let rgba_func = color_str_to_gdk_rgba("rgba(18, 34, 51, 0.8)");
-        assert_eq!(gdk_rgba_to_hex(&rgba_func), "#122233");
+        let rgb_func = color_str_to_rgb("rgba(18, 34, 51, 0.8)");
+        assert_eq!(format_hex(rgb_func), "#122233");
     }
 
     #[test]

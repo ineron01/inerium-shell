@@ -9,12 +9,27 @@
 )]
 
 use std::cell::RefCell;
+use std::process::{Command, Stdio};
 use std::rc::{Rc, Weak};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
+use gtk4::gdk as gdk4;
 use gtk4::prelude::*;
 use gtk4::{
-    Align, Box as GtkBox, Button, DrawingArea, Entry, GestureDrag, Orientation, Popover, gio, glib,
+    Align, Box as GtkBox, Button, DragSource, DrawingArea, DropTarget, Entry, GestureDrag,
+    Orientation, Popover, gio, glib,
 };
+
+static EYEDROPPER_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+struct EyedropperGuard;
+
+impl Drop for EyedropperGuard {
+    fn drop(&mut self) {
+        EYEDROPPER_ACTIVE.store(false, Ordering::Release);
+    }
+}
 
 const SV_WIDTH: i32 = 216;
 const SV_HEIGHT: i32 = 144;
@@ -97,6 +112,38 @@ pub fn parse_hex_rgb(raw: &str) -> Option<(u8, u8, u8)> {
     let g = u8::from_str_radix(norm.get(3..5)?, 16).ok()?;
     let b = u8::from_str_radix(norm.get(5..7)?, 16).ok()?;
     Some((r, g, b))
+}
+
+/// Parses the last non-empty trimmed line of `hyprpicker -n` stdout into an RGB tuple.
+pub fn parse_hyprpicker_output(stdout: &str) -> Option<(u8, u8, u8)> {
+    let last_line = stdout
+        .lines()
+        .map(str::trim)
+        .rfind(|line| !line.is_empty())?;
+    parse_hex_rgb(last_line)
+}
+
+fn build_drag_swatch_texture(rgb: (u8, u8, u8)) -> gdk4::MemoryTexture {
+    const SIZE: usize = 24;
+    let mut pixels = vec![0_u8; SIZE * SIZE * 4];
+    for (idx, px) in pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let x = idx % SIZE;
+        let y = idx / SIZE;
+        let is_border = x == 0 || y == 0 || x == SIZE - 1 || y == SIZE - 1;
+        *px = if is_border {
+            [255, 255, 255, 200]
+        } else {
+            [rgb.0, rgb.1, rgb.2, 255]
+        };
+    }
+    let bytes = glib::Bytes::from_owned(pixels);
+    gdk4::MemoryTexture::new(
+        SIZE as i32,
+        SIZE as i32,
+        gdk4::MemoryFormat::R8g8b8a8,
+        &bytes,
+        SIZE * 4,
+    )
 }
 
 /// Extracts a deduplicated list of key RGB presets from a theme palette.
@@ -270,7 +317,7 @@ impl PickerInner {
         }
     }
 
-    fn apply_rgb_from_preset(&self, rgb: (u8, u8, u8)) {
+    fn apply_external_rgb(&self, rgb: (u8, u8, u8)) {
         let (h, s, v) = rgb_to_hsv(rgb.0, rgb.1, rgb.2);
         {
             let mut st = self.state.borrow_mut();
@@ -310,7 +357,7 @@ impl PickerInner {
             let weak_c = inner_weak.clone();
             preset_btn.connect_clicked(move |_| {
                 if let Some(inner) = weak_c.upgrade() {
-                    inner.apply_rgb_from_preset(rgb);
+                    inner.apply_external_rgb(rgb);
                 }
             });
             inner.presets_box.append(&preset_btn);
@@ -397,8 +444,18 @@ impl IneriumColorPicker {
             .hexpand(true)
             .build();
         hex_entry.add_css_class("setup-entry");
+        hex_entry.add_css_class("color-hex-entry");
+
+        let eyedropper_btn = Button::with_label("󰈊");
+        eyedropper_btn.add_css_class("color-eyedropper-btn");
+        eyedropper_btn.set_tooltip_text(Some(inerium_i18n::tr(
+            "Pick color from screen",
+            "Выбрать цвет с экрана",
+        )));
+
         hex_row.append(&preview_swatch);
         hex_row.append(&hex_entry);
+        hex_row.append(&eyedropper_btn);
         pop_box.append(&hex_row);
 
         let presets_box = GtkBox::new(Orientation::Horizontal, 5);
@@ -709,6 +766,121 @@ impl IneriumColorPicker {
             });
         }
 
+        // Eyedropper (hyprpicker -n)
+        {
+            let weak_c = inner_weak.clone();
+            eyedropper_btn.connect_clicked(move |_| {
+                if EYEDROPPER_ACTIVE
+                    .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                    .is_err()
+                {
+                    return;
+                }
+                let guard = EyedropperGuard;
+
+                let Some(inner) = weak_c.upgrade() else {
+                    return;
+                };
+                inner.popover.popdown();
+
+                let weak_task = weak_c.clone();
+                glib::timeout_add_local_once(Duration::from_millis(120), move || {
+                    glib::MainContext::default().spawn_local(async move {
+                        let res = gio::spawn_blocking(move || {
+                            let _guard = guard;
+                            Command::new("hyprpicker")
+                                .arg("-n")
+                                .stdin(Stdio::null())
+                                .output()
+                        })
+                        .await;
+
+                        if let Ok(Ok(output)) = res
+                            && output.status.success()
+                        {
+                            let stdout = String::from_utf8_lossy(&output.stdout);
+                            if let Some(rgb) = parse_hyprpicker_output(&stdout)
+                                && let Some(inner) = weak_task.upgrade()
+                            {
+                                inner.apply_external_rgb(rgb);
+                            }
+                        }
+                    });
+                });
+            });
+        }
+
+        // Drag-and-Drop HEX color between color picker buttons
+        {
+            let drag_source = DragSource::builder().actions(gdk4::DragAction::COPY).build();
+            let btn_weak_p = button.downgrade();
+            let weak_p = inner_weak.clone();
+            drag_source.connect_prepare(move |_, _, _| {
+                let btn = btn_weak_p.upgrade()?;
+                if !btn.is_sensitive() {
+                    return None;
+                }
+                let inner = weak_p.upgrade()?;
+                let rgb = inner.state.borrow().rgb;
+                Some(gdk4::ContentProvider::for_value(&format_hex(rgb).to_value()))
+            });
+
+            let weak_b = inner_weak.clone();
+            drag_source.connect_drag_begin(move |source, _| {
+                let Some(inner) = weak_b.upgrade() else {
+                    return;
+                };
+                let rgb = inner.state.borrow().rgb;
+                let tex = build_drag_swatch_texture(rgb);
+                source.set_icon(Some(&tex), 12, 12);
+            });
+            button.add_controller(drag_source);
+
+            let drop_target = DropTarget::new(glib::Type::STRING, gdk4::DragAction::COPY);
+            let btn_weak_e = button.downgrade();
+            drop_target.connect_enter(move |_, _, _| {
+                if let Some(btn) = btn_weak_e.upgrade()
+                    && btn.is_sensitive()
+                {
+                    btn.add_css_class("drop-hover");
+                    gdk4::DragAction::COPY
+                } else {
+                    gdk4::DragAction::empty()
+                }
+            });
+
+            let btn_weak_l = button.downgrade();
+            drop_target.connect_leave(move |_| {
+                if let Some(btn) = btn_weak_l.upgrade() {
+                    btn.remove_css_class("drop-hover");
+                }
+            });
+
+            let btn_weak_d = button.downgrade();
+            let weak_d = inner_weak.clone();
+            drop_target.connect_drop(move |_, value, _, _| {
+                let Some(btn) = btn_weak_d.upgrade() else {
+                    return false;
+                };
+                btn.remove_css_class("drop-hover");
+                if !btn.is_sensitive() {
+                    return false;
+                }
+                let Ok(raw) = value.get::<String>() else {
+                    return false;
+                };
+                let Some(rgb) = parse_hex_rgb(&raw) else {
+                    return false;
+                };
+                let Some(inner) = weak_d.upgrade() else {
+                    return false;
+                };
+                inner.apply_external_rgb(rgb);
+                true
+            });
+            button.add_controller(drop_target);
+        }
+
         // Keepalive Rc<PickerInner> tied to button lifetime + mandatory popover unparent on destroy
         {
             let keepalive = Rc::clone(&inner);
@@ -804,7 +976,6 @@ impl IneriumColorPicker {
             .push(Rc::new(f));
     }
 
-    #[allow(dead_code)]
     pub fn connect_committed(&self, f: impl Fn((u8, u8, u8)) + 'static) {
         self.inner
             .callbacks
@@ -880,5 +1051,17 @@ mod tests {
         for (i, &c) in presets.iter().enumerate() {
             assert!(!presets[i + 1..].contains(&c));
         }
+    }
+
+    #[test]
+    fn parse_hyprpicker_output_handles_valid_multiline_and_garbage() {
+        assert_eq!(parse_hyprpicker_output("#aabbcc\n"), Some((0xaa, 0xbb, 0xcc)));
+        assert_eq!(
+            parse_hyprpicker_output("warning: something\n  #123456  \n\n"),
+            Some((0x12, 0x34, 0x56))
+        );
+        assert_eq!(parse_hyprpicker_output(""), None);
+        assert_eq!(parse_hyprpicker_output("   \n  \n"), None);
+        assert_eq!(parse_hyprpicker_output("not-a-hex\n"), None);
     }
 }

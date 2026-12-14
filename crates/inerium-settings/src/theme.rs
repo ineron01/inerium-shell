@@ -784,6 +784,29 @@ scale slider {
 .color-picker-btn:disabled {
     opacity: 0.45;
 }
+.color-picker-btn.drop-hover {
+    border-color: @cc_primary;
+    background-color: @cc_primary_bg;
+}
+
+.color-eyedropper-btn {
+    min-width: 30px;
+    min-height: 30px;
+    padding: 0 6px;
+    border-radius: 8px;
+    border: 1px solid @cc_line;
+    background-image: none;
+    background-color: @cc_bg;
+    box-shadow: none;
+    color: @cc_fg_subtle;
+    font-size: 14px;
+}
+.color-eyedropper-btn:hover {
+    background-image: none;
+    background-color: @cc_surface_hover;
+    border-color: @cc_primary_border;
+    color: @cc_fg_bright;
+}
 
 popover.color-popover > contents {
     background-color: @cc_surface;
