@@ -43,6 +43,12 @@ const HEADER_FIELDS: &[FieldSpec] = &[
         setter: |c, v| c.show_updates = v,
     },
     FieldSpec {
+        en: "Quick Share button",
+        ru: "Кнопка Quick Share",
+        getter: |c| c.show_quick_share,
+        setter: |c, v| c.show_quick_share = v,
+    },
+    FieldSpec {
         en: "Settings & theme button",
         ru: "Кнопка настроек и темы",
         getter: |c| c.show_settings,

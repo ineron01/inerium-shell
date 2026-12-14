@@ -164,6 +164,7 @@ pub struct ControlCenterState {
     pub uptime_line: String,
     pub updates: hw::SystemUpdates,
     pub has_updates_tool: bool,
+    pub quick_share_available: bool,
     pub upgrade_helper_name: &'static str,
     pub is_updating_check: bool,
 
@@ -243,6 +244,7 @@ pub enum ControlCenterMsg {
     },
     LockScreen,
     PowerMenu,
+    OpenQuickShare,
     OpenSettings,
 
     // Quick Tiles
@@ -336,6 +338,7 @@ where
     let battery_line = hw::get_battery_line();
     let uptime_line = hw::get_uptime_line();
     let has_updates_tool = inerium_tools::tools::updates::has_arch_update_tools();
+    let quick_share_available = inerium_tools::desktop::detect_quick_share_client().is_some();
     let upgrade_helper_name = inerium_tools::tools::updates::detect_upgrade_helper()
         .map(|h| h.label())
         .unwrap_or("pacman");
@@ -442,6 +445,7 @@ where
         uptime_line,
         updates,
         has_updates_tool,
+        quick_share_available,
         upgrade_helper_name,
         is_updating_check: false,
 

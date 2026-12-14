@@ -35,6 +35,7 @@ pub struct HeaderWidgets {
     pub uptime_lbl: Label,
     pub upd_btn: Button,
     pub upd_lbl: Label,
+    pub quick_share_btn: Button,
     pub settings_btn: Button,
     pub idle_btn: Button,
     pub lock_btn: Button,
@@ -132,6 +133,19 @@ pub fn build_header(
     let right_box = gtk4::Box::new(Orientation::Horizontal, 6);
     right_box.set_valign(Align::Center);
 
+    let quick_share_btn = Button::with_label("󰕓");
+    quick_share_btn.add_css_class("cc-icon-btn");
+    quick_share_btn.set_valign(Align::Center);
+    quick_share_btn.set_tooltip_text(Some(tr("Quick Share", "Quick Share")));
+    quick_share_btn.set_visible(false);
+    {
+        let tx_qs = tx.clone();
+        quick_share_btn.connect_clicked(move |_| {
+            let _ = tx_qs.try_send(ControlCenterMsg::OpenQuickShare);
+        });
+    }
+    right_box.append(&quick_share_btn);
+
     let settings_btn = Button::with_label("󰒓");
     settings_btn.add_css_class("cc-icon-btn");
     settings_btn.set_valign(Align::Center);
@@ -196,6 +210,7 @@ pub fn build_header(
         uptime_lbl,
         upd_btn,
         upd_lbl,
+        quick_share_btn,
         settings_btn,
         idle_btn,
         lock_btn,
@@ -258,6 +273,10 @@ pub fn sync_header(widgets: &HeaderWidgets, state: &ControlCenterState) {
     } else {
         format!("󰚰  {}", state.updates.total)
     });
+
+    widgets
+        .quick_share_btn
+        .set_visible(state.cfg.show_quick_share && state.quick_share_available);
 
     widgets.settings_btn.set_visible(state.cfg.show_settings);
     widgets.settings_btn.set_tooltip_text(Some(&format!(
@@ -381,6 +400,13 @@ pub fn handle_header_msg(
             state.is_dark_theme = *is_dark;
             state.theme_name = name.clone();
             state.theme_author = author.clone();
+            true
+        }
+        ControlCenterMsg::OpenQuickShare => {
+            (state.close_cb)();
+            thread::spawn(|| {
+                let _ = inerium_tools::desktop::launch_quick_share(&[]);
+            });
             true
         }
         ControlCenterMsg::OpenSettings => {
