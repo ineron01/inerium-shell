@@ -176,8 +176,9 @@ pub fn emit_gtk_vars(theme: &ThemeConfig) -> String {
     let p = &theme.palette;
     let typo_css = if let Some(t) = &theme.typography {
         format!(
-            "\n.popup-container, .cc, window.popup-window {{\n    font-family: {};\n}}\n",
-            t.to_css_font_family()
+            "\nwindow.setup-window, window.bar-window, window.notify-window, window.popup-window, window.osd-window, window.askpass-window, window.inerium-polkit-window, .popup-container, .cc {{\n    font-family: {};\n}}\nwindow .check-output, window .kbd-pill, window .media-time, window .cc-pct, window .osd-value, window .nl-temp-badge, window .color-hex-entry {{\n    font-family: {};\n}}\n",
+            t.to_css_font_family(),
+            t.to_css_mono_family()
         )
     } else {
         String::new()
@@ -601,6 +602,11 @@ pub fn emit_greeter_css(theme: &ThemeConfig) -> String {
         .as_ref()
         .map(|t| t.to_css_font_family())
         .unwrap_or_else(|| "\"Inter\", \"JetBrainsMono Nerd Font\", sans-serif, monospace".to_string());
+    let mono_font_family = theme
+        .typography
+        .as_ref()
+        .map(|t| t.to_css_mono_family())
+        .unwrap_or_else(|| "\"JetBrainsMono Nerd Font\", monospace".to_string());
 
     let canvas_opaque = Rgba(canvas.0, canvas.1, canvas.2, 255);
     let card_effective = composite_over(Rgba(card.0, card.1, card.2, 235), canvas_opaque);
@@ -653,7 +659,7 @@ window {{
     background-image: radial-gradient(ellipse at center, {} 0%, {} 100%);
 }}
 
-.clock {{ font-size: 76px; font-weight: 800; color: {}; }}
+.clock {{ font-family: {}; font-size: 76px; font-weight: 800; color: {}; }}
 .date  {{ font-size: 15px; font-weight: 700; color: {}; }}
 
 .card {{
@@ -757,6 +763,7 @@ entry.password image:hover,
         card_text,
         css_color(&p.bg_canvas),
         radial_center, radial_edge,
+        mono_font_family,
         css_color(&p.text_heading),
         css_color(&p.accent_amber),
         bg_card_rgba,
@@ -1091,6 +1098,10 @@ mod tests {
                 !css.contains("* { font-family: \"JetBrainsMono Nerd Font\", monospace;"),
                 "{theme_file}: must not hardcode JetBrainsMono as the sole font"
             );
+            assert!(
+                css.contains(".clock { font-family: \"JetBrainsMono Nerd Font\", monospace;"),
+                "{theme_file}: .clock must use mono font"
+            );
 
             let primary = Rgba::parse(theme.palette.get_primary());
             let primary_css = primary.to_css_rgba();
@@ -1107,6 +1118,66 @@ mod tests {
             assert!(
                 wcag_contrast_ratio(go_fg, primary) >= 4.5,
                 "{theme_file}: .go label contrast too low"
+            );
+        }
+    }
+
+    #[test]
+    fn to_css_mono_family_sanitizes_and_fallbacks() {
+        let default_typo = crate::model::Typography::default();
+        assert_eq!(default_typo.get_ui_font(), "Inter");
+        assert_eq!(
+            default_typo.to_css_mono_family(),
+            "\"JetBrainsMono Nerd Font\", monospace"
+        );
+
+        let custom_typo = crate::model::Typography {
+            font_ui: Some("Inter".to_string()),
+            font_mono: Some("FiraCode\r\n\"; */".to_string()),
+            font_size: Some(11.0),
+        };
+        assert_eq!(
+            custom_typo.to_css_mono_family(),
+            "\"FiraCode \", \"JetBrainsMono Nerd Font\", monospace"
+        );
+    }
+
+    #[test]
+    fn emit_gtk_vars_includes_all_windows_and_mono_classes() {
+        let mut theme =
+            crate::loader::load_theme_by_id("kanagawa-dragon").expect("load kanagawa-dragon");
+        theme.typography = Some(crate::model::Typography {
+            font_ui: Some("Inter".to_string()),
+            font_mono: Some("JetBrainsMono Nerd Font".to_string()),
+            font_size: Some(11.0),
+        });
+
+        let css = emit_gtk_vars(&theme);
+        for selector in [
+            "window.setup-window",
+            "window.bar-window",
+            "window.notify-window",
+            "window.popup-window",
+            "window.osd-window",
+            "window.askpass-window",
+            "window.inerium-polkit-window",
+            ".popup-container",
+            ".cc",
+        ] {
+            assert!(css.contains(selector), "missing UI font selector: {selector}");
+        }
+        for mono_class in [
+            "window .check-output",
+            "window .kbd-pill",
+            "window .media-time",
+            "window .cc-pct",
+            "window .osd-value",
+            "window .nl-temp-badge",
+            "window .color-hex-entry",
+        ] {
+            assert!(
+                css.contains(mono_class),
+                "missing mono font selector: {mono_class}"
             );
         }
     }

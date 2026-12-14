@@ -22,9 +22,17 @@ pub struct Typography {
     pub font_size: Option<f32>,
 }
 
+fn sanitize_css_font(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .filter(|&c| c != '\r' && c != '\n' && c != '"' && c != ';')
+        .collect();
+    cleaned.replace("*/", "")
+}
+
 impl Typography {
     pub fn get_ui_font(&self) -> &str {
-        self.font_ui.as_deref().unwrap_or("JetBrainsMono Nerd Font")
+        self.font_ui.as_deref().unwrap_or("Inter")
     }
 
     pub fn get_mono_font(&self) -> &str {
@@ -36,16 +44,20 @@ impl Typography {
     }
 
     pub fn to_css_font_family(&self) -> String {
-        let ui: String = self
-            .get_ui_font()
-            .chars()
-            .filter(|&c| c != '\r' && c != '\n' && c != '"' && c != ';')
-            .collect();
-        let ui = ui.replace("*/", "");
+        let ui = sanitize_css_font(self.get_ui_font());
         if ui.contains("Nerd Font") {
             format!("\"{}\", monospace", ui)
         } else {
             format!("\"{}\", \"JetBrainsMono Nerd Font\", sans-serif, monospace", ui)
+        }
+    }
+
+    pub fn to_css_mono_family(&self) -> String {
+        let mono = sanitize_css_font(self.get_mono_font());
+        if mono.contains("Nerd Font") {
+            format!("\"{}\", monospace", mono)
+        } else {
+            format!("\"{}\", \"JetBrainsMono Nerd Font\", monospace", mono)
         }
     }
 }

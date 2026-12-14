@@ -55,7 +55,14 @@ pub fn get_setup_css() -> String {
             FALLBACK_LIGHT_VARS.to_string()
         }
     });
-    format!("{vars}\n{THEME_ALIASES}\n{SETUP_CSS_RULES}")
+    let mut css = format!("{vars}\n{THEME_ALIASES}\n{SETUP_CSS_RULES}");
+    if let Some(app_css) = inerium_theme::read_appearance_css()
+        && !app_css.trim().is_empty()
+    {
+        css.push('\n');
+        css.push_str(&app_css);
+    }
+    css
 }
 
 fn is_relevant_monitor_event(event: gio::FileMonitorEvent) -> bool {
@@ -177,10 +184,13 @@ fn notify_theme_changed() {
 }
 
 pub const SETUP_CSS_RULES: &str = r#"
+window {
+    font-family: "Inter", "JetBrainsMono Nerd Font", sans-serif, monospace;
+}
+
 window.setup-window {
     background-color: @cc_bg;
     color: @cc_fg;
-    font-family: "JetBrainsMono Nerd Font", monospace;
 }
 
 .setup-shell {
@@ -458,25 +468,57 @@ popover.background > contents {
     color: @cc_fg;
 }
 
-switch.setup-switch {
+switch {
     background-image: none;
-    background-color: @cc_surface_active;
-    border: 1px solid @cc_line;
+    background-color: @cc_surface_hover;
+    border: 1px solid @cc_line_light;
     border-radius: 99px;
+    padding: 0;
     min-width: 44px;
     min-height: 24px;
 }
-switch.setup-switch:checked {
-    background-image: none;
-    background-color: @cc_primary_bg;
-    border-color: @cc_primary_border;
+switch:hover {
+    background-color: @cc_surface_active;
 }
-switch.setup-switch slider {
+switch:checked {
     background-image: none;
-    background-color: @cc_fg_bright;
+    background-color: @cc_primary;
+    border-color: @cc_primary;
+}
+switch slider {
+    background-image: none;
+    background-color: @cc_fg_muted;
+    border: none;
+    box-shadow: none;
     border-radius: 99px;
+    margin: 2px;
     min-width: 18px;
     min-height: 18px;
+}
+switch:checked slider {
+    background-color: @cc_fg_on_accent;
+}
+
+scrollbar {
+    background-color: transparent;
+    border: none;
+}
+scrollbar trough {
+    background-color: transparent;
+    border: none;
+}
+scrollbar.vertical slider {
+    min-width: 6px;
+    border-radius: 99px;
+    background-color: @cc_surface_active;
+}
+scrollbar.horizontal slider {
+    min-height: 6px;
+    border-radius: 99px;
+    background-color: @cc_surface_active;
+}
+scrollbar slider:hover {
+    background-color: @cc_primary;
 }
 
 /* Wallpaper Cards */

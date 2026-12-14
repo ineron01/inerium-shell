@@ -30,6 +30,10 @@ use inerium_theme::{ThemeMode, DRAGON_VARS, LOTUS_VARS};
 use zeroize::Zeroizing;
 
 const ASKPASS_CSS_RULES: &str = r#"
+window {
+    font-family: "Inter", "JetBrainsMono Nerd Font", sans-serif, monospace;
+}
+
 window.askpass-window,
 window.askpass-window.background,
 window.askpass-window decoration {

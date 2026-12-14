@@ -19,13 +19,13 @@ use selector::SessionSelector;
 use sessions::{read_sessions_filtered, Session};
 
 const CSS: &str = r#"
-* { font-family: "JetBrainsMono Nerd Font", monospace; color: #c5c9c5; }
+* { font-family: "Inter", "JetBrainsMono Nerd Font", sans-serif, monospace; color: #c5c9c5; }
 window {
     background-color: #1a1918;
     background-image: radial-gradient(ellipse at center, #262423 0%, #161515 100%);
 }
 
-.clock { font-size: 76px; font-weight: 800; color: #e6e2cc; }
+.clock { font-family: "JetBrainsMono Nerd Font", monospace; font-size: 76px; font-weight: 800; color: #e6e2cc; }
 .date  { font-size: 15px; font-weight: 700; color: #c4b28a; }
 
 .card {

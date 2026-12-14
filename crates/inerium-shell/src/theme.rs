@@ -17,6 +17,9 @@ pub fn get_theme_css(mode: ThemeMode) -> String {
 }
 
 pub const POPUP_CSS_RULES: &str = r#"
+window {
+    font-family: "Inter", "JetBrainsMono Nerd Font", sans-serif, monospace;
+}
 window.popup-window,
 window.popup-window.background,
 window.popup-window decoration {
@@ -268,6 +271,7 @@ window.popup-window decoration {
     color: @cc_red;
 }
 .cc-pct {
+    font-family: "JetBrainsMono Nerd Font", monospace;
     font-size: 11px;
     color: @cc_fg_subtle;
     min-width: 38px;
@@ -894,7 +898,7 @@ scrollbar.horizontal slider:hover {
 switch {
     background-color: @cc_surface_hover;
     border: 1px solid @cc_line_light;
-    border-radius: 12px;
+    border-radius: 99px;
     min-width: 44px;
     min-height: 24px;
     padding: 0;
@@ -909,7 +913,7 @@ switch:checked {
 }
 switch slider {
     background-color: @cc_fg_muted;
-    border-radius: 9px;
+    border-radius: 99px;
     min-width: 18px;
     min-height: 18px;
     margin: 2px;
@@ -917,7 +921,7 @@ switch slider {
     border: none;
 }
 switch:checked slider {
-    background-color: @cc_fg_bright;
+    background-color: @cc_fg_on_accent;
 }
 
 /* Built-in Layer-Shell OSD */
@@ -935,7 +939,6 @@ window.osd-window decoration {
     border: 1px solid @cc_line;
     border-radius: 16px;
     padding: 10px 16px;
-    font-family: "Inter", "JetBrainsMono Nerd Font", sans-serif, monospace;
 }
 
 .osd-container.osd-bar {
@@ -956,6 +959,7 @@ window.osd-window decoration {
 }
 
 .osd-value {
+    font-family: "JetBrainsMono Nerd Font", monospace;
     color: @cc_fg_subtle;
     min-width: 40px;
     font-size: 12px;

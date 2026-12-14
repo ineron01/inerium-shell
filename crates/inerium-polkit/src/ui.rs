@@ -17,6 +17,10 @@ const APP_ID: &str = "org.inerium.polkit";
 const RELOAD_DEBOUNCE_MS: u64 = 120;
 
 pub const POLKIT_CSS_RULES: &str = r#"
+window {
+    font-family: "Inter", "JetBrainsMono Nerd Font", sans-serif, monospace;
+}
+
 window.inerium-polkit-window {
     background-color: transparent;
 }
@@ -27,7 +31,6 @@ window.inerium-polkit-window {
     border-radius: 16px;
     padding: 22px 24px;
     box-shadow: 0 16px 48px @cc_shadow;
-    font-family: "JetBrainsMono Nerd Font", monospace;
     color: @cc_fg;
 }
 
@@ -77,7 +80,6 @@ window.inerium-polkit-window {
     color: @cc_fg_bright;
     padding: 8px 12px;
     font-size: 13px;
-    font-family: "JetBrainsMono Nerd Font", monospace;
     min-height: 38px;
 }
 
@@ -217,18 +219,26 @@ fn fallback_vars(is_dark: bool) -> &'static str {
     if is_dark { DRAGON_VARS } else { LOTUS_VARS }
 }
 
-fn build_polkit_css(vars_css: Option<&str>, is_dark: bool) -> String {
+fn build_polkit_css(vars_css: Option<&str>, appearance_css: Option<&str>, is_dark: bool) -> String {
     let vars = match vars_css {
         Some(s) if !s.trim().is_empty() => s,
         _ => fallback_vars(is_dark),
     };
-    format!("{vars}\n{POLKIT_CSS_RULES}")
+    let mut css = format!("{vars}\n{POLKIT_CSS_RULES}");
+    if let Some(app_css) = appearance_css
+        && !app_css.trim().is_empty()
+    {
+        css.push('\n');
+        css.push_str(app_css);
+    }
+    css
 }
 
 fn load_theme_snapshot_blocking() -> (bool, String, Option<String>) {
     let is_dark = inerium_theme::is_dark_theme();
     let vars_raw = inerium_theme::read_theme_vars_css();
-    let base_css = build_polkit_css(vars_raw.as_deref(), is_dark);
+    let app_raw = inerium_theme::read_appearance_css();
+    let base_css = build_polkit_css(vars_raw.as_deref(), app_raw.as_deref(), is_dark);
 
     let user_path = polkit_style_path();
     let user_css = std::fs::read_to_string(&user_path)
@@ -269,7 +279,9 @@ fn reload_theme_async(providers: ThemeProviders) {
 
 fn is_watched_theme_file(file: &gio::File) -> bool {
     file.basename().is_some_and(|name| {
-        name == Path::new("theme-vars.css") || name == Path::new("current.json")
+        name == Path::new("theme-vars.css")
+            || name == Path::new("appearance.css")
+            || name == Path::new("current.json")
     })
 }
 
@@ -287,8 +299,9 @@ fn is_relevant_monitor_event(event: gio::FileMonitorEvent) -> bool {
 }
 
 fn is_generated_theme_file(file: &gio::File) -> bool {
-    file.basename()
-        .is_some_and(|name| name == Path::new("theme-vars.css"))
+    file.basename().is_some_and(|name| {
+        name == Path::new("theme-vars.css") || name == Path::new("appearance.css")
+    })
 }
 
 fn schedule_theme_reload(
@@ -712,7 +725,7 @@ pub fn run_app(
         let providers = ThemeProviders::new();
         // Apply in-memory fallback immediately so widgets never render unstyled,
         // then load disk theme-vars.css / style.css off the GTK main thread.
-        apply_theme_to_gtk(&providers, true, &build_polkit_css(None, true), None);
+        apply_theme_to_gtk(&providers, true, &build_polkit_css(None, None, true), None);
 
         if let Some(display) = gdk4::Display::default() {
             gtk4::style_context_add_provider_for_display(
@@ -847,13 +860,13 @@ mod tests {
 
     #[test]
     fn build_polkit_css_uses_dark_and_light_fallbacks_with_semantic_tokens() {
-        let dark_css = build_polkit_css(None, true);
+        let dark_css = build_polkit_css(None, None, true);
         assert!(dark_css.contains(DRAGON_VARS));
         assert!(dark_css.contains("@cc_bg"));
         assert!(dark_css.contains("@cc_primary"));
         assert!(dark_css.contains("@cc_red"));
 
-        let light_css = build_polkit_css(Some("   \n  "), false);
+        let light_css = build_polkit_css(Some("   \n  "), None, false);
         assert!(light_css.contains(LOTUS_VARS));
         assert!(light_css.contains("@cc_fg_on_accent"));
     }
@@ -861,7 +874,7 @@ mod tests {
     #[test]
     fn build_polkit_css_prefers_custom_vars_when_non_empty() {
         let custom = "@define-color cc_bg #112233;";
-        let css = build_polkit_css(Some(custom), true);
+        let css = build_polkit_css(Some(custom), None, true);
         assert!(css.starts_with(custom));
         assert!(!css.contains(DRAGON_VARS));
         assert!(css.contains(".inerium-card"));

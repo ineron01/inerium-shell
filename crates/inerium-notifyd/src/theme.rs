@@ -23,6 +23,10 @@ pub use inerium_theme::{DRAGON_VARS, LOTUS_VARS, ThemeMode, detect_theme};
 const RELOAD_DEBOUNCE_MS: u64 = 120;
 
 pub const NOTIFY_CSS_RULES: &str = r#"
+window {
+    font-family: "Inter", "JetBrainsMono Nerd Font", sans-serif, monospace;
+}
+
 window.notify-window,
 window.notify-window.background,
 window.notify-window decoration {
@@ -31,7 +35,6 @@ window.notify-window decoration {
     border: none;
     box-shadow: none;
     color: @cc_fg;
-    font-family: "Inter", "JetBrainsMono Nerd Font", sans-serif, monospace;
 }
 
 .notify-stack {

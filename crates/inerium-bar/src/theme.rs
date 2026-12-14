@@ -302,6 +302,10 @@ fn is_bar_toml_file(file: &gio::File) -> bool {
 }
 
 pub const BAR_CSS_RULES: &str = r#"
+window {
+    font-family: "Inter", "JetBrainsMono Nerd Font", sans-serif, monospace;
+}
+
 window.bar-window,
 window.bar-window.background,
 window.bar-window decoration {
@@ -310,7 +314,6 @@ window.bar-window decoration {
     border: none;
     box-shadow: none;
     color: @cc_fg;
-    font-family: "Inter", "JetBrainsMono Nerd Font", sans-serif, monospace;
     font-size: 12.5px;
     font-weight: 600;
 }
