@@ -10,7 +10,7 @@
 
 [English](README.md) | [Русский](README.ru.md)
 
-Universal CachyOS / Arch Linux desktop environment built around **Hyprland (Lua API)**, **Inerium Bar**, **Rofi**, **Mako**, **Dolphin KIO**, and a native **Rust / GTK4** utility suite (Control Center, popups, built-in OSD, and Settings) themed in the **Inerium Dragon** palette.
+Universal CachyOS / Arch Linux desktop environment built around **Hyprland (Lua API)**, **Inerium Bar**, **Inerium Notify**, **Dolphin KIO**, and a native **Rust / GTK4** utility suite (Control Center, popups, native launcher `inerium-ctl launcher`, built-in OSD, and Settings) themed in the **Inerium Dragon** palette.
 
 <p align="center">
   <img src="assets/preview/desktop.webp" alt="Inerium Desktop" width="100%" />
@@ -44,14 +44,16 @@ inerium-shell/
 │   ├── inerium-greeter/     # Lightweight GTK4 login screen and session picker for greetd
 │   ├── inerium-hw/          # Dynamic sysfs hardware discovery & battery/thermal telemetry
 │   ├── inerium-i18n/        # Bilingual localization catalog (Russian / English)
+│   ├── inerium-notifyd/     # Native GTK4 Layer-Shell notification daemon
 │   ├── inerium-polkit/      # Native GTK4 Polkit authentication agent
 │   ├── inerium-settings/    # Unified GTK4 settings center, theme/background studio & onboarding
 │   ├── inerium-shell/       # Pure gtk4-rs Layer-Shell control center, popups & built-in OSD
 │   ├── inerium-theme/       # Centralized theming engine, palette generator & token compiler
 │   └── inerium-tools/       # Native CLI/IPC tools (`inerium-ctl`), telemetry providers & cooling regulator
 ├── docs/                    # Illustrated guides, keybindings, and module runbooks
-├── first-login.d/           # Onboarding sign-in steps (GitHub CLI, Google Drive rclone, No-VPN routing)
-├── local/                   # User executables (~/.local/bin/) and Dolphin KIO servicemenus
+├── local/                   # Helper scripts (`hypr-screenshot`, `inerium-browser`), Dolphin KIO servicemenus, desktop entry, and color schemes (packaged to `/usr/bin/` and `/usr/share/`)
+├── packaging/               # Arch Linux `PKGBUILD` recipes
+├── scripts/                 # Release tarball builder and CI helper scripts
 ├── system/                  # System-wide udev rules, greetd configs, and systemd units
 ├── themes/                  # Bundled color palettes (Kanagawa Dragon, Inerium Light, Tokyo Night, etc.)
 └── bootstrap.sh             # One-command TTY bootstrap installer
@@ -97,10 +99,10 @@ Optional split packages:
 
 > **3-Zone Configuration Ownership & Management:**
 > - **Zone A (System, `/usr/share/inerium-shell/` & `/usr/lib/systemd/user/`):** Package-owned immutable assets, defaults, and user units updated cleanly by `pacman`.
-> - **Zone B (User-owned, `~/.config/`):** Hyprland, Inerium Bar (`bar.toml`/`bar.css`), Control Center (`control_center.toml`), Kitty, Rofi, Mako, and themes are seeded once via `inerium init` and never overwritten on package upgrades.
-> - **Zone C (Generated):** `theme-tokens.*` and local hardware overlays compiled automatically from your active theme and hardware.
+> - **Zone B (User-owned, `~/.config/`):** Hyprland, Inerium Bar (`bar.toml`/`bar.css`), Control Center (`control_center.toml`), Notifications (`notifications.toml`), Kitty, and themes are seeded once via `inerium init` (or `inerium sync`) and never overwritten on package upgrades.
+> - **Zone C (Generated):** `~/.config/inerium/generated/` (`theme-vars.css`, `appearance.css`, `appearance.lua`, `colors.lua`) compiled automatically from your active theme and hardware.
 
-### 3. Migration from legacy `install.sh`
+### 3. Migration from legacy installation
 
 1. Configure `[inerium]` (via `bootstrap.sh` or manually) and install the packages:
    ```bash
@@ -145,11 +147,11 @@ Optional split packages:
 
 `inerium-settings` is the unified GTK4 configuration hub (also launched automatically on first login via `inerium-settings --autostart`) organized into 7 tabs:
 1. **Displays:** Monitor resolution, refresh rate, scaling, positioning, and `monitors.lua` quick access.
-2. **Appearance:** Theme gallery, **Theme Studio** (live token editor), **IneriumColorPicker**, **Background Studio** (wallpapers & procedural generator), and **Night Light** (`hyprsunset`).
-3. **Panel:** **Inerium Bar** layout, module ordering, custom buttons (`bar.toml`/`bar.css`), and **Control Center** (`control_center.toml`) visibility/sliders.
+2. **Appearance:** Theme gallery, **Theme Studio** (live token editor), **IneriumColorPicker**, **Background Studio** (wallpapers & procedural generator), **Cursors & Fonts**, and **Night Light** (`hyprsunset`).
+3. **Panel:** **Inerium Bar** layout, module ordering, custom buttons (`bar.toml`/`bar.css`), **Notifications** (`notifications.toml`), and **Control Center** (`control_center.toml`) visibility/sliders.
 4. **Input & Keybinds:** Keyboard layout, touchpad/mouse tuning, and interactive keybindings reference.
 5. **Power & Hardware:** Power profiles, battery charge limits, and thermal/fan curve controls (on supported hardware).
-6. **Modules:** Optional add-on status and embedded VTE4 sign-in steps (GitHub CLI, Google Drive `rclone`, No-VPN routing).
+6. **Modules:** Native **Optional Modules**, **noVPN**, **Cloud Storage** (`rclone` + `inerium-rclone@.service`), and **Quick Share** cards.
 7. **System:** Health checks, `inerium` CLI diagnostics, and system defaults.
 
 Re-run anytime from the application launcher or by running `inerium-settings`.
@@ -186,7 +188,7 @@ license = "MIT"
 description = "A short description of your theme palette"
 
 [typography]
-font_ui = "Inter"                       # UI font family (GTK, Popups, Inerium Bar, Rofi, Mako)
+font_ui = "Inter"                       # UI font family (GTK, Popups, Inerium Bar, Inerium Shell, Inerium Notify)
 font_mono = "JetBrainsMono Nerd Font"   # Monospace font (Kitty, editors, terminals)
 font_size = 11.0                        # Base UI font size (points)
 

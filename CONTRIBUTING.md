@@ -16,10 +16,11 @@ sudo pacman -Syu --needed \
 ## 2. Repository Architecture
 
 - `crates/`: Unified Rust workspace containing system daemons, IPC bridges, and GTK4 layer-shell surfaces.
-- `config/`: Desktop user configurations (`~/.config/` targets: Hyprland, Waybar, Rofi, Kitty, Fish, GTK, SwayOSD).
-- `local/bin/`: User CLI tools (`~/.local/bin/` targets without `.sh` / `.py` suffixes).
-- `system/`: System-level units, udev rules, sudoers templates, and modular add-ons (`camera`, `msi-cooling`, `novpn`).
-- `scripts/install/`: Modular installer phases executed by `install.sh`.
+- `config/`: Desktop user configurations (`~/.config/` targets: Hyprland, systemd user units, UWSM, Kitty, Fish, GTK 3/4, Qt5/Qt6, KDE, btop, rclone).
+- `local/`: Helper scripts (`local/bin/hypr-screenshot`, `local/bin/inerium-browser`), Dolphin KIO servicemenus, desktop entry, and color schemes (binaries and scripts are packaged in `/usr/bin/`).
+- `system/`: System-level units, udev rules, sudoers templates, and modular add-ons (`msi-cooling`, `novpn`).
+- `packaging/` & `scripts/`: Arch `PKGBUILD` recipes and release tarball builder (`scripts/build-release-tarball.sh`).
+- `bootstrap.sh`: One-command TTY bootstrap installer.
 
 ## 3. Local Verification Protocol
 
@@ -31,22 +32,13 @@ cargo check --workspace --all-targets
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 
-# 2. Shell and Python syntax validation
-bash -n *.sh scripts/install/*.sh
-luac -p config/hypr/*.lua config/hypr/config/*.lua
+# 2. Shell and Lua syntax validation
+bash -n bootstrap.sh scripts/*.sh local/bin/* system/novpn/bin/* system/novpn/dispatcher.d/*
+shellcheck -S warning -e SC2034 bootstrap.sh scripts/*.sh local/bin/* system/novpn/bin/* system/novpn/dispatcher.d/*
+luac -p config/hypr/*.lua config/hypr/config/*.lua config/hypr/inerium/*.lua
 
-for f in local/bin/*; do
-    [[ -f "$f" ]] || continue
-    if head -n 1 "$f" | grep -qE "bash|sh"; then
-        bash -n "$f"
-    elif head -n 1 "$f" | grep -q "python"; then
-        python3 -m py_compile "$f"
-    fi
-done
-
-# 3. Dry-run installer validation
-./install.sh --dry-run
-./install.sh --from-source --dry-run
+# 3. Dry-run bootstrap validation
+./bootstrap.sh --dry-run --yes
 ```
 
 ## 4. Commit Conventions
@@ -59,7 +51,7 @@ We follow the [Conventional Commits](https://www.conventionalcommits.org/) speci
 - `chore(scope): ...` for dependencies, workflows, or metadata updates.
 - `docs(scope): ...` for documentation updates.
 
-Scopes should reflect the modified component (e.g., `shell`, `tools`, `polkit`, `install`, `hypr`, `waybar`).
+Scopes should reflect the modified component (e.g., `shell`, `bar`, `notifyd`, `tools`, `polkit`, `hypr`).
 
 ## 5. Security & Privacy Guardrails
 

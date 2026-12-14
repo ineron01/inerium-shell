@@ -10,7 +10,7 @@
 
 [English](README.md) | [Русский](README.ru.md)
 
-Универсальное окружение рабочего стола для CachyOS / Arch Linux, построенное вокруг **Hyprland (Lua API)**, **Inerium Bar**, **Rofi**, **Mako**, **Dolphin KIO** и нативного набора утилит на **Rust / GTK4** (Центр управления, попапы, встроенный OSD и Настройки) в фирменной цветовой палитре **Inerium Dragon**.
+Универсальное окружение рабочего стола для CachyOS / Arch Linux, построенное вокруг **Hyprland (Lua API)**, **Inerium Bar**, **Inerium Notify**, **Dolphin KIO** и нативного набора утилит на **Rust / GTK4** (Центр управления, попапы, нативный лаунчер `inerium-ctl launcher`, встроенный OSD и Настройки) в фирменной цветовой палитре **Inerium Dragon**.
 
 <p align="center">
   <img src="assets/preview/desktop.webp" alt="Рабочий стол Inerium" width="100%" />
@@ -44,14 +44,16 @@ inerium-shell/
 │   ├── inerium-greeter/     # Экран входа greetd на GTK4 с выбором сессий
 │   ├── inerium-hw/          # Модуль автоопределения железа и телеметрии sysfs
 │   ├── inerium-i18n/        # Каталог двуязычной локализации (RU / EN)
+│   ├── inerium-notifyd/     # Нативный демон уведомлений на GTK4 Layer-Shell
 │   ├── inerium-polkit/      # Нативный Polkit-агент аутентификации на GTK4
 │   ├── inerium-settings/    # Единый центр настроек на GTK4, студия тем/обоев и первый вход
 │   ├── inerium-shell/       # Центр управления, попапы и встроенный OSD на чистом gtk4-rs
 │   ├── inerium-theme/       # Движок тем оформления, генератор палитр и компилятор токенов
 │   └── inerium-tools/       # Нативные CLI/IPC-утилиты (`inerium-ctl`), провайдеры телеметрии и контроль кулеров
 ├── docs/                    # Иллюстрированные руководства, горячие клавиши и инструкции
-├── first-login.d/           # Шаги первичной авторизации (GitHub CLI, Google Drive, No-VPN маршрутизация)
-├── local/                   # Пользовательские скрипты (~/.local/bin/) и меню Dolphin KIO
+├── local/                   # Вспомогательные скрипты (`hypr-screenshot`, `inerium-browser`), меню Dolphin KIO, desktop-файл и цветовые схемы (ставятся в `/usr/bin/` и `/usr/share/`)
+├── packaging/               # Рецепты `PKGBUILD` для Arch Linux
+├── scripts/                 # Скрипт сборки релизного архива и вспомогательные скрипты CI
 ├── system/                  # Системные udev-правила, greetd и юниты systemd
 ├── themes/                  # Поставляемые цветовые палитры (Kanagawa Dragon, Inerium Light, Tokyo Night и др.)
 └── bootstrap.sh             # Однострочный TTY-бутстраппер
@@ -97,10 +99,10 @@ inerium init
 
 > **3-зонная модель владения конфигами и управление:**
 > - **Зона A (Система, `/usr/share/inerium-shell/` и `/usr/lib/systemd/user/`):** неизменяемые ресурсы, шаблоны и юниты, управляемые `pacman`.
-> - **Зона B (Пользователь, `~/.config/`):** конфиги Hyprland, Inerium Bar (`bar.toml`/`bar.css`), Центра управления (`control_center.toml`), Kitty, Rofi, Mako и темы раскладываются один раз через `inerium init` и не перезаписываются при обновлениях пакета.
-> - **Зона C (Генерируемая):** файлы `theme-tokens.*` и локальные аппаратные оверлеи, автоматически компилируемые под текущую тему и железо.
+> - **Зона B (Пользователь, `~/.config/`):** конфиги Hyprland, Inerium Bar (`bar.toml`/`bar.css`), Центра управления (`control_center.toml`), уведомлений (`notifications.toml`), Kitty и темы раскладываются один раз через `inerium init` (или `inerium sync`) и не перезаписываются при обновлениях пакета.
+> - **Зона C (Генерируемая):** `~/.config/inerium/generated/` (`theme-vars.css`, `appearance.css`, `appearance.lua`, `colors.lua`), автоматически компилируемые под текущую тему и железо.
 
-### 3. Миграция со старой установки (`install.sh`)
+### 3. Миграция со старой установки
 
 1. Подключите `[inerium]` (через `bootstrap.sh` или вручную) и установите пакеты:
    ```bash
@@ -145,11 +147,11 @@ inerium init
 
 `inerium-settings` — единое приложение настроек на GTK4 (также запускается автоматически при первом входе через `inerium-settings --autostart`), разделённое на 7 вкладок:
 1. **Экраны (Displays):** разрешение, частота обновления, масштабирование, расположение мониторов и быстрый доступ к `monitors.lua`.
-2. **Оформление (Appearance):** галерея тем, **Theme Studio** (редактор токенов), **IneriumColorPicker**, **Background Studio** (обои и процедурный генератор) и **Ночной свет** (`hyprsunset`).
-3. **Панель (Panel):** настройка **Inerium Bar**, порядок модулей, кастомные кнопки (`bar.toml`/`bar.css`) и параметры **Центра управления** (`control_center.toml`).
+2. **Оформление (Appearance):** галерея тем, **Theme Studio** (редактор токенов), **IneriumColorPicker**, **Background Studio** (обои и процедурный генератор), **Курсоры и шрифты** и **Ночной свет** (`hyprsunset`).
+3. **Панель (Panel):** настройка **Inerium Bar**, порядок модулей, кастомные кнопки (`bar.toml`/`bar.css`), **Уведомления** (`notifications.toml`) и параметры **Центра управления** (`control_center.toml`).
 4. **Ввод и клавиши (Input & Keybinds):** раскладка клавиатуры, параметры тачпада/мыши и интерактивный справочник горячих клавиш.
 5. **Питание и железо (Power & Hardware):** профили питания, порог заряда батареи и управление термопрофилями/кулерами (на поддерживаемом оборудовании).
-6. **Модули (Modules):** статус опциональных аддонов и встроенная VTE4-авторизация (GitHub CLI, Google Drive `rclone`, No-VPN маршрутизация).
+6. **Модули (Modules):** нативные карточки **Опциональных модулей**, **noVPN**, **Облачного хранилища** (`rclone` + `inerium-rclone@.service`) и **Быстрой отправки (Quick Share)**.
 7. **Система (System):** диагностика состояния, проверки `inerium` CLI и системные параметры.
 
 Повторный запуск доступен в любое время из лаунчера или командой `inerium-settings`.
@@ -186,7 +188,7 @@ license = "MIT"
 description = "Краткое описание вашей палитры"
 
 [typography]
-font_ui = "Inter"                       # Шрифт интерфейса (GTK, попапы, Inerium Bar, Rofi, Mako)
+font_ui = "Inter"                       # Шрифт интерфейса (GTK, попапы, Inerium Bar, Inerium Shell, Inerium Notify)
 font_mono = "JetBrainsMono Nerd Font"   # Моноширинный шрифт (терминал Kitty, редакторы)
 font_size = 11.0                        # Базовый размер шрифта (в пунктах)
 
