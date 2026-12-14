@@ -8,7 +8,6 @@
     )
 )]
 
-use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Sender};
 use std::sync::OnceLock;
 use std::thread;
@@ -231,18 +230,7 @@ fn execute_op(op: CoalescedOp, ui_tx: &async_channel::Sender<OsdPayload>) {
 
     match op {
         CoalescedOp::VolumeDelta(delta) => {
-            if delta != 0 {
-                let abs = delta.unsigned_abs();
-                let sign = if delta > 0 { "+" } else { "-" };
-                let arg = format!("{abs}%{sign}");
-                let _ = Command::new("timeout")
-                    .args(["2", "wpctl", "set-volume", "-l", "1.5", "@DEFAULT_AUDIO_SINK@", &arg])
-                    .env("LC_ALL", "C")
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .status();
-            }
+            let _ = inerium_hw::audio::adjust_volume_step_sync("@DEFAULT_AUDIO_SINK@", delta, 1.5);
             if let Some((vol, muted)) = hw::get_sink_volume_state() {
                 let _ = ui_tx.send_blocking(volume_payload(vol, muted, monitor_name, monitor_height));
             }
@@ -265,18 +253,7 @@ fn execute_op(op: CoalescedOp, ui_tx: &async_channel::Sender<OsdPayload>) {
             }
             let cur = hw::get_laptop_brightness() as i32;
             let target = clamp_brightness(cur + delta);
-            let mut cmd = Command::new("timeout");
-            cmd.args(["2", "brightnessctl"]);
-            if let Some(ref dev) = hw::ctx().backlight.dev_name {
-                cmd.args(["-d", dev]);
-            }
-            let _ = cmd
-                .args(["-q", "s", &format!("{target}%")])
-                .env("LC_ALL", "C")
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
+            let _ = hw::ctx().backlight.set_brightness_sync(target);
 
             let _ = ui_tx.send_blocking(brightness_payload(target, monitor_name, monitor_height));
         }

@@ -35,12 +35,7 @@ fn spawn_volume_worker(target: &'static str) -> Sender<u32> {
             while let Ok(newer) = rx.try_recv() {
                 pct = newer;
             }
-            let v = pct.clamp(0, 150) as f64 / 100.0;
-            let _ = Command::new("timeout")
-                .args(["2", "wpctl", "set-volume", target, &format!("{:.2}", v)])
-                .env("LC_ALL", "C.UTF-8")
-                .stdin(Stdio::null())
-                .output();
+            let _ = inerium_hw::audio::set_volume_sync(target, pct, 150);
         }
     });
     tx
@@ -215,28 +210,8 @@ pub struct AudioDevice {
 pub type AudioSink = AudioDevice;
 pub type AudioSource = AudioDevice;
 
-fn parse_wpctl_volume_output(output: &std::process::Output) -> Option<(u32, bool)> {
-    if !output.status.success() {
-        return None;
-    }
-    let s = String::from_utf8_lossy(&output.stdout);
-    let muted = s.contains("MUTED");
-    if let Some(part) = s.split_whitespace().nth(1)
-        && let Ok(val) = part.parse::<f64>()
-    {
-        return Some(((val * 100.0).round() as u32, muted));
-    }
-    None
-}
-
 pub fn get_sink_volume_state() -> Option<(u32, bool)> {
-    let output = Command::new("timeout")
-        .args(["2", "wpctl", "get-volume", "@DEFAULT_AUDIO_SINK@"])
-        .env("LC_ALL", "C.UTF-8")
-        .stdin(Stdio::null())
-        .output()
-        .ok()?;
-    parse_wpctl_volume_output(&output)
+    inerium_hw::audio::get_volume_state("@DEFAULT_AUDIO_SINK@")
 }
 
 #[allow(dead_code)]
@@ -255,11 +230,7 @@ pub fn set_volume(pct: u32) {
 }
 
 pub fn toggle_volume_mute_sync() {
-    let _ = Command::new("timeout")
-        .args(["2", "wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"])
-        .env("LC_ALL", "C.UTF-8")
-        .stdin(Stdio::null())
-        .output();
+    let _ = inerium_hw::audio::toggle_mute_sync("@DEFAULT_AUDIO_SINK@");
 }
 
 pub fn toggle_volume_mute() {
@@ -268,13 +239,7 @@ pub fn toggle_volume_mute() {
 }
 
 pub fn get_source_volume_state() -> Option<(u32, bool)> {
-    let output = Command::new("timeout")
-        .args(["2", "wpctl", "get-volume", "@DEFAULT_AUDIO_SOURCE@"])
-        .env("LC_ALL", "C.UTF-8")
-        .stdin(Stdio::null())
-        .output()
-        .ok()?;
-    parse_wpctl_volume_output(&output)
+    inerium_hw::audio::get_volume_state("@DEFAULT_AUDIO_SOURCE@")
 }
 
 #[allow(dead_code)]
@@ -292,11 +257,7 @@ pub fn set_mic_volume(pct: u32) {
 }
 
 pub fn toggle_mic_mute_sync() {
-    let _ = Command::new("timeout")
-        .args(["2", "wpctl", "set-mute", "@DEFAULT_AUDIO_SOURCE@", "toggle"])
-        .env("LC_ALL", "C.UTF-8")
-        .stdin(Stdio::null())
-        .output();
+    let _ = inerium_hw::audio::toggle_mute_sync("@DEFAULT_AUDIO_SOURCE@");
 }
 
 pub fn toggle_mic_mute() {
@@ -396,11 +357,7 @@ pub fn list_audio_sinks() -> Vec<AudioSink> {
 }
 
 pub fn set_default_sink_sync(id: u32) {
-    let _ = Command::new("timeout")
-        .args(["2", "wpctl", "set-default", &id.to_string()])
-        .env("LC_ALL", "C.UTF-8")
-        .stdin(Stdio::null())
-        .output();
+    let _ = inerium_hw::audio::set_default_sync(id);
 }
 
 #[allow(dead_code)]
@@ -415,11 +372,7 @@ pub fn list_audio_sources() -> Vec<AudioSource> {
 }
 
 pub fn set_default_source_sync(id: u32) {
-    let _ = Command::new("timeout")
-        .args(["2", "wpctl", "set-default", &id.to_string()])
-        .env("LC_ALL", "C.UTF-8")
-        .stdin(Stdio::null())
-        .output();
+    let _ = inerium_hw::audio::set_default_sync(id);
 }
 
 #[allow(dead_code)]
