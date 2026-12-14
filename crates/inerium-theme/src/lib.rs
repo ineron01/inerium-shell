@@ -15,6 +15,7 @@ pub use appearance::{
     hypr_colors_lua_path, load_appearance_config, normalize_accent_hex, normalize_cursor_theme,
     normalize_font_name, read_appearance_css, read_theme_vars_css, save_appearance_config,
     theme_vars_css_path, write_appearance_css, write_appearance_lua, AppearanceConfig,
+    DEFAULT_BORDER_GRADIENT, DEFAULT_BORDER_GRADIENT_ANGLE,
 };
 pub use apply::{apply_theme, apply_theme_raw, apply_theme_with_overrides};
 pub use detect::{detect_theme, is_dark_theme, ThemeMode};

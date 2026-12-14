@@ -734,14 +734,15 @@ accent_light = "#0088ff"
         assert!(lua.contains("enabled = false,"));
         assert!(lua.contains("size = 7,"));
         assert!(lua.contains("passes = 4,"));
-        assert!(!lua.contains("col"));
+        assert!(lua.contains("active_border = {"));
+        assert!(!lua.contains("inactive_border"));
         assert!(!lua.contains("shadow"));
         assert!(!lua.contains("fullscreen_opacity"));
         assert!(!lua.contains("dim_special"));
 
         let eval = build_hyprctl_eval_code(&cfg);
         assert!(!eval.contains('\n'));
-        assert!(eval.starts_with("hl.config({"));
+        assert!(eval.contains("hl.config({"));
         assert!(eval.contains("gaps_in = 5"));
         assert!(eval.contains("gaps_out = 10"));
         assert!(eval.contains("border_size = 2"));
