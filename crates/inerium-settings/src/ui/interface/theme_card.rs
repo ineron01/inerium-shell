@@ -1,13 +1,117 @@
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing
+    )
+)]
+
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gtk4::prelude::*;
-use gtk4::{Box, Button, Label, Orientation, glib};
+use gtk4::{Box, Button, DrawingArea, Label, Orientation, glib};
 
 use crate::i18n::{Lang, tr};
 use crate::ui::StatusCallback;
 
 type ThemeButtons = Rc<RefCell<Vec<(String, glib::WeakRef<Button>)>>>;
+
+struct ThemeCardEntry {
+    id: String,
+    name: String,
+    variant: String,
+    is_active: bool,
+    swatches: [(u8, u8, u8); 5],
+}
+
+fn parse_rgb(raw: &str) -> (u8, u8, u8) {
+    let rgba = inerium_theme::Rgba::parse(raw);
+    (rgba.0, rgba.1, rgba.2)
+}
+
+/// Extracts 5 representative RGB swatches for a theme card:
+/// `[bg_canvas, bg_surface, primary, accent_1, accent_2]`.
+pub fn extract_theme_swatches(palette: &inerium_theme::Palette) -> [(u8, u8, u8); 5] {
+    let c0 = parse_rgb(&palette.bg_canvas);
+    let c1 = parse_rgb(&palette.bg_surface);
+    let c2 = parse_rgb(palette.get_primary());
+
+    let candidates = [
+        parse_rgb(&palette.accent_blue),
+        parse_rgb(&palette.accent_green),
+        parse_rgb(&palette.accent_purple),
+        parse_rgb(&palette.accent_amber),
+        parse_rgb(&palette.accent_red),
+        parse_rgb(&palette.accent_aqua),
+    ];
+
+    let mut acc_a: Option<(u8, u8, u8)> = None;
+    let mut acc_b: Option<(u8, u8, u8)> = None;
+    for cand in candidates {
+        if cand == c2 {
+            continue;
+        }
+        if acc_a.is_none() {
+            acc_a = Some(cand);
+        } else if acc_a != Some(cand) {
+            acc_b = Some(cand);
+            break;
+        }
+    }
+
+    let c3 = acc_a.unwrap_or_else(|| parse_rgb(&palette.accent_amber));
+    let c4 = acc_b.unwrap_or_else(|| parse_rgb(&palette.accent_red));
+    [c0, c1, c2, c3, c4]
+}
+
+fn draw_swatch_strip(cr: &gtk4::cairo::Context, width: i32, height: i32, swatches: &[(u8, u8, u8); 5]) {
+    let w = f64::from(width);
+    let h = f64::from(height);
+    if w <= 1.0 || h <= 1.0 {
+        return;
+    }
+
+    let pad = 0.5;
+    let rw = w - 2.0 * pad;
+    let rh = h - 2.0 * pad;
+    let r = 6.0_f64.min(rw * 0.5).min(rh * 0.5);
+    let deg = std::f64::consts::PI / 180.0;
+
+    let build_rounded_path = || {
+        cr.new_sub_path();
+        cr.arc(pad + rw - r, pad + r, r, -90.0 * deg, 0.0);
+        cr.arc(pad + rw - r, pad + rh - r, r, 0.0, 90.0 * deg);
+        cr.arc(pad + r, pad + rh - r, r, 90.0 * deg, 180.0 * deg);
+        cr.arc(pad + r, pad + r, r, 180.0 * deg, 270.0 * deg);
+        cr.close_path();
+    };
+
+    let _ = cr.save();
+    build_rounded_path();
+    cr.clip();
+
+    let seg_w = rw / 5.0;
+    for (idx, &(sr, sg, sb)) in swatches.iter().enumerate() {
+        let x0 = pad + (idx as f64) * seg_w;
+        let x1 = if idx == 4 { pad + rw } else { pad + ((idx + 1) as f64) * seg_w };
+        cr.set_source_rgb(
+            f64::from(sr) / 255.0,
+            f64::from(sg) / 255.0,
+            f64::from(sb) / 255.0,
+        );
+        cr.rectangle(x0, pad, (x1 - x0) + 0.5, rh);
+        let _ = cr.fill();
+    }
+    let _ = cr.restore();
+
+    build_rounded_path();
+    cr.set_source_rgba(0.5, 0.5, 0.5, 0.30);
+    cr.set_line_width(1.0);
+    let _ = cr.stroke();
+}
 
 pub fn build_theme_card(status_cb: &StatusCallback, lang: Lang) -> Box {
     let theme_card = Box::new(Orientation::Vertical, 8);
@@ -54,8 +158,8 @@ pub fn build_theme_card(status_cb: &StatusCallback, lang: Lang) -> Box {
 
     let themes_flow = gtk4::FlowBox::new();
     themes_flow.set_valign(gtk4::Align::Start);
-    themes_flow.set_max_children_per_line(5);
-    themes_flow.set_min_children_per_line(1);
+    themes_flow.set_max_children_per_line(4);
+    themes_flow.set_min_children_per_line(2);
     themes_flow.set_homogeneous(true);
     themes_flow.set_selection_mode(gtk4::SelectionMode::None);
     themes_flow.set_row_spacing(8);
@@ -416,11 +520,43 @@ pub fn build_theme_card(status_cb: &StatusCallback, lang: Lang) -> Box {
     theme_card.append(&themes_flow);
 
     let studio_toggle_btn = gtk4::ToggleButton::builder()
-        .label(tr(lang, "󰏘 Palette Studio ▾", "󰏘 Редактор палитры ▾"))
         .active(false)
-        .halign(gtk4::Align::Start)
+        .hexpand(true)
         .build();
-    studio_toggle_btn.add_css_class("flat-btn");
+    studio_toggle_btn.add_css_class("studio-entry-btn");
+
+    let studio_btn_row = Box::new(Orientation::Horizontal, 10);
+    studio_btn_row.set_valign(gtk4::Align::Center);
+
+    let studio_ico = Label::new(Some("󰏘"));
+    studio_ico.add_css_class("studio-entry-ico");
+    studio_ico.set_valign(gtk4::Align::Center);
+    studio_ico.set_halign(gtk4::Align::Center);
+
+    let studio_text_col = Box::new(Orientation::Vertical, 2);
+    studio_text_col.set_hexpand(true);
+    let studio_title = Label::new(Some(tr(lang, "Palette Studio", "Редактор палитры")));
+    studio_title.add_css_class("card-title");
+    studio_title.set_xalign(0.0);
+    let studio_sub = Label::new(Some(tr(
+        lang,
+        "Customize theme colors, accents, and save presets",
+        "Настройка цветов, акцентов и сохранение своих тем",
+    )));
+    studio_sub.add_css_class("card-muted");
+    studio_sub.set_xalign(0.0);
+    studio_sub.set_wrap(true);
+    studio_text_col.append(&studio_title);
+    studio_text_col.append(&studio_sub);
+
+    let studio_arrow = Label::new(Some("▾"));
+    studio_arrow.add_css_class("studio-entry-arrow");
+    studio_arrow.set_valign(gtk4::Align::Center);
+
+    studio_btn_row.append(&studio_ico);
+    studio_btn_row.append(&studio_text_col);
+    studio_btn_row.append(&studio_arrow);
+    studio_toggle_btn.set_child(Some(&studio_btn_row));
     theme_card.append(&studio_toggle_btn);
 
     let refresh_themes_list: Rc<dyn Fn()> = {
@@ -463,16 +599,15 @@ pub fn build_theme_card(status_cb: &StatusCallback, lang: Lang) -> Box {
 
     {
         let rev_weak = studio_revealer.downgrade();
+        let arrow_weak = studio_arrow.downgrade();
         studio_toggle_btn.connect_toggled(move |btn| {
             let expanded = btn.is_active();
             if let Some(rev) = rev_weak.upgrade() {
                 rev.set_reveal_child(expanded);
             }
-            btn.set_label(if expanded {
-                tr(lang, "󰏘 Palette Studio ▴", "󰏘 Редактор палитры ▴")
-            } else {
-                tr(lang, "󰏘 Palette Studio ▾", "󰏘 Редактор палитры ▾")
-            });
+            if let Some(arrow) = arrow_weak.upgrade() {
+                arrow.set_text(if expanded { "▴" } else { "▾" });
+            }
         });
     }
 
@@ -532,7 +667,14 @@ fn populate_setup_themes(
                 let is_active = id == current_id;
                 let name = cfg.theme.name.clone();
                 let variant = cfg.theme.variant.clone();
-                themes.push((id, name, variant, is_active));
+                let swatches = extract_theme_swatches(&cfg.palette);
+                themes.push(ThemeCardEntry {
+                    id,
+                    name,
+                    variant,
+                    is_active,
+                    swatches,
+                });
             }
             themes
         })
@@ -553,7 +695,15 @@ fn populate_setup_themes(
         }
         buttons.borrow_mut().clear();
 
-        for (id, name, variant, is_active) in themes {
+        for entry in themes {
+            let ThemeCardEntry {
+                id,
+                name,
+                variant,
+                is_active,
+                swatches,
+            } = entry;
+
             if is_active {
                 selected_id.replace(id.clone());
                 selected_name.replace(name.clone());
@@ -561,7 +711,7 @@ fn populate_setup_themes(
 
             let btn = Button::new();
             btn.add_css_class("wall-card");
-            btn.set_size_request(116, -1);
+            btn.set_size_request(132, -1);
             if is_active {
                 btn.add_css_class("active");
             }
@@ -572,21 +722,36 @@ fn populate_setup_themes(
             inner.set_margin_start(8);
             inner.set_margin_end(8);
 
-            let top_row = Box::new(Orientation::Horizontal, 4);
+            let swatch_strip = DrawingArea::builder()
+                .content_height(18)
+                .hexpand(true)
+                .build();
+            swatch_strip.add_css_class("theme-swatch-strip");
+            swatch_strip.set_draw_func(move |_, cr, w, h| {
+                draw_swatch_strip(cr, w, h, &swatches);
+            });
+            inner.append(&swatch_strip);
+
+            let info_row = Box::new(Orientation::Horizontal, 6);
+            info_row.set_valign(gtk4::Align::Center);
             let ico_str = if variant == "light" { "󰔏" } else { "󰔎" };
             let ico = Label::new(Some(ico_str));
             ico.add_css_class("card-title");
-            top_row.append(&ico);
-            inner.append(&top_row);
 
             let title = Label::new(Some(&name));
             title.add_css_class("card-title");
             title.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-            inner.append(&title);
+            title.set_xalign(0.0);
+            title.set_hexpand(true);
 
-            let badge = Label::new(Some(&format!("[{variant}]")));
+            let badge_text = if variant == "light" { "Light" } else { "Dark" };
+            let badge = Label::new(Some(badge_text));
             badge.add_css_class("card-muted");
-            inner.append(&badge);
+
+            info_row.append(&ico);
+            info_row.append(&title);
+            info_row.append(&badge);
+            inner.append(&info_row);
 
             btn.set_child(Some(&inner));
 
@@ -675,4 +840,24 @@ fn populate_setup_themes(
             flow.append(&btn);
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extract_theme_swatches_returns_distinct_accents_for_dark_and_light() {
+        for theme_id in ["kanagawa-dragon", "inerium-light"] {
+            let cfg = inerium_theme::load_theme_by_id(theme_id)
+                .unwrap_or_else(|_| inerium_theme::get_fallback_theme(theme_id != "inerium-light"));
+            let swatches = extract_theme_swatches(&cfg.palette);
+            assert_eq!(swatches[0], parse_rgb(&cfg.palette.bg_canvas));
+            assert_eq!(swatches[1], parse_rgb(&cfg.palette.bg_surface));
+            assert_eq!(swatches[2], parse_rgb(cfg.palette.get_primary()));
+            assert_ne!(swatches[2], swatches[3], "{theme_id}: slot 2 == slot 3");
+            assert_ne!(swatches[2], swatches[4], "{theme_id}: slot 2 == slot 4");
+            assert_ne!(swatches[3], swatches[4], "{theme_id}: slot 3 == slot 4");
+        }
+    }
 }

@@ -808,6 +808,44 @@ scale slider {
     color: @cc_fg_bright;
 }
 
+.theme-swatch-strip {
+    margin-bottom: 4px;
+}
+
+.studio-entry-btn {
+    padding: 10px 12px;
+    border-radius: 10px;
+    border: 1px solid @cc_primary_border;
+    background-image: none;
+    background-color: @cc_primary_bg;
+    box-shadow: none;
+    color: @cc_fg_bright;
+    transition: background-color 140ms ease, border-color 140ms ease;
+}
+.studio-entry-btn:hover {
+    border-color: @cc_primary;
+    background-color: @cc_surface_hover;
+}
+.studio-entry-btn:checked {
+    border-color: @cc_primary;
+    background-color: @cc_primary_bg;
+}
+
+.studio-entry-ico {
+    min-width: 30px;
+    min-height: 30px;
+    border-radius: 8px;
+    background-color: @cc_primary;
+    color: @cc_fg_on_accent;
+    font-size: 15px;
+}
+
+.studio-entry-arrow {
+    color: @cc_primary;
+    font-size: 13px;
+    font-weight: 700;
+}
+
 popover.color-popover > contents {
     background-color: @cc_surface;
     border: 1px solid @cc_line;
