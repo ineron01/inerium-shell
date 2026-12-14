@@ -292,12 +292,23 @@ fn run_hwmon_worker(rx: mpsc::Receiver<WorkerMsg>, ui_tx: async_channel::Sender<
     }
 }
 
+/// Formats the hwmon temperature label for horizontal or vertical bar layouts.
+pub fn format_hwmon_temp_label(temp_c: Option<i32>, vertical: bool) -> String {
+    let icon = temp_icon(temp_c);
+    let sep = if vertical { '\n' } else { ' ' };
+    match temp_c {
+        Some(v) => format!("{icon}{sep}{v}°"),
+        None => format!("{ICON_TEMP_COOL}{sep}--"),
+    }
+}
+
 struct HwmonSlot {
     button: glib::WeakRef<Button>,
     temp_lbl: glib::WeakRef<Label>,
     details_box: glib::WeakRef<GtkBox>,
     cpu_val: glib::WeakRef<Label>,
     ram_val: glib::WeakRef<Label>,
+    vertical: bool,
 }
 
 impl HwmonSlot {
@@ -308,6 +319,7 @@ impl HwmonSlot {
             details_box: self.details_box.upgrade()?,
             cpu_val: self.cpu_val.upgrade()?,
             ram_val: self.ram_val.upgrade()?,
+            vertical: self.vertical,
         })
     }
 }
@@ -318,6 +330,7 @@ struct LiveHwmonSlot {
     details_box: GtkBox,
     cpu_val: Label,
     ram_val: Label,
+    vertical: bool,
 }
 
 struct HwmonInner {
@@ -397,11 +410,18 @@ impl HwmonController {
             ])
             .build();
 
-        let root_box = GtkBox::new(Orientation::Horizontal, 6);
+        let vertical = ctx.resolved.position.is_vertical();
+        let (box_orientation, box_spacing) = if vertical {
+            (Orientation::Vertical, 2)
+        } else {
+            (Orientation::Horizontal, 6)
+        };
+
+        let root_box = GtkBox::new(box_orientation, box_spacing);
         let temp_lbl = Label::new(None);
         root_box.append(&temp_lbl);
 
-        let details_box = GtkBox::new(Orientation::Horizontal, 6);
+        let details_box = GtkBox::new(box_orientation, box_spacing);
         let cpu_prefix = Label::new(Some("CPU"));
         cpu_prefix.add_css_class("hwmon-muted");
         let cpu_val = Label::new(None);
@@ -409,6 +429,14 @@ impl HwmonController {
         let ram_prefix = Label::new(Some("RAM"));
         ram_prefix.add_css_class("hwmon-muted");
         let ram_val = Label::new(None);
+
+        if vertical {
+            temp_lbl.set_justify(gtk4::Justification::Center);
+            cpu_prefix.set_justify(gtk4::Justification::Center);
+            cpu_val.set_justify(gtk4::Justification::Center);
+            ram_prefix.set_justify(gtk4::Justification::Center);
+            ram_val.set_justify(gtk4::Justification::Center);
+        }
 
         details_box.append(&cpu_prefix);
         details_box.append(&cpu_val);
@@ -432,6 +460,7 @@ impl HwmonController {
                 details_box: details_box.downgrade(),
                 cpu_val: cpu_val.downgrade(),
                 ram_val: ram_val.downgrade(),
+                vertical,
             });
             (st.state.clone(), st.detailed)
         };
@@ -442,6 +471,7 @@ impl HwmonController {
             details_box,
             cpu_val,
             ram_val,
+            vertical,
         };
         update_hwmon_slot(&live, &state, detailed, Lang::get());
 
@@ -526,11 +556,7 @@ fn toggle_detailed_all(inner: &Rc<RefCell<HwmonInner>>) {
 }
 
 fn update_hwmon_slot(slot: &LiveHwmonSlot, state: &HwmonState, detailed: bool, lang: Lang) {
-    let icon = temp_icon(state.temp_c);
-    let temp_text = match state.temp_c {
-        Some(v) => format!("{icon} {v}°"),
-        None => format!("{ICON_TEMP_COOL} --"),
-    };
+    let temp_text = format_hwmon_temp_label(state.temp_c, slot.vertical);
     slot.temp_lbl.set_text(&temp_text);
 
     slot.cpu_val.set_text(&format!("{}%", state.cpu_pct));
@@ -663,5 +689,14 @@ MemAvailable:    8388608 kB
         assert!(ru.contains("Загрузка CPU: 14%"));
         assert!(ru.contains("ОЗУ: 6.7 / 16.0 ГиБ (42%)"));
         assert!(ru.contains("ЛКМ: Свернуть · ПКМ: btop"));
+    }
+
+    #[test]
+    fn format_hwmon_temp_label_horizontal_and_vertical() {
+        let warm = temp_icon(Some(52));
+        assert_eq!(format_hwmon_temp_label(Some(52), false), format!("{warm} 52°"));
+        assert_eq!(format_hwmon_temp_label(Some(52), true), format!("{warm}\n52°"));
+        assert_eq!(format_hwmon_temp_label(None, false), format!("{ICON_TEMP_COOL} --"));
+        assert_eq!(format_hwmon_temp_label(None, true), format!("{ICON_TEMP_COOL}\n--"));
     }
 }
