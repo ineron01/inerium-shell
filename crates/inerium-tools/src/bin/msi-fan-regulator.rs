@@ -151,7 +151,20 @@ const EMERGENCY_GPU: i32 = 90;  // RTX 4050 mobile thermal limit
 const RELEASE_CPU: i32 = 85;    // Cooler Boost release threshold
 const RELEASE_GPU: i32 = 75;
 
+const LID_EMERGENCY_CPU: i32 = 85;
+const LID_EMERGENCY_GPU: i32 = 80;
+const LID_RELEASE_CPU: i32 = 75;
+const LID_RELEASE_GPU: i32 = 70;
+const LID_MIN_CPU_TEMP: i32 = 40;
+
+const RUNAWAY_CPU: i32 = 102;
+const RUNAWAY_GPU: i32 = 95;
+const RUNAWAY_TICKS: u32 = 5;
+const WATCHDOG_MIN_PWM: u8 = 50;
+const WATCHDOG_STALL_TICKS: u32 = 5;
+
 static RUNNING: AtomicBool = AtomicBool::new(true);
+static RESYNC_REQUESTED: AtomicBool = AtomicBool::new(false);
 
 extern "C" fn handle_signal(_: i32) {
     RUNNING.store(false, Ordering::SeqCst);
@@ -162,14 +175,32 @@ extern "C" fn handle_sighup(_: i32) {
     // do not inadvertently terminate fan cooling regulation.
 }
 
+extern "C" fn handle_sigusr1(_: i32) {
+    RESYNC_REQUESTED.store(true, Ordering::SeqCst);
+}
+
 fn setup_signals() {
     inerium_tools::sys::posix_signal(inerium_tools::sys::SIGINT, handle_signal);
     inerium_tools::sys::posix_signal(inerium_tools::sys::SIGTERM, handle_signal);
     inerium_tools::sys::posix_signal(inerium_tools::sys::SIGQUIT, handle_signal);
     inerium_tools::sys::posix_signal(inerium_tools::sys::SIGHUP, handle_sighup);
+    inerium_tools::sys::posix_signal(inerium_tools::sys::SIGUSR1, handle_sigusr1);
 }
 
-/// Find k10temp hwmon temp1_input path dynamically
+/// Build a 7-step EC fan curve safety ladder so EC hardware always ramps up at higher steps
+fn build_ec_table(val: u8) -> [u8; 7] {
+    [
+        val,
+        val.max(40),
+        val.max(55),
+        val.max(70),
+        val.max(85),
+        val.max(95),
+        100,
+    ]
+}
+
+/// Find k10temp hwmon temp path dynamically (prefer Tctl/Tdie label, fallback to temp1_input)
 fn find_k10temp_path() -> Option<PathBuf> {
     if let Ok(entries) = fs::read_dir("/sys/class/hwmon") {
         for entry in entries.flatten() {
@@ -177,6 +208,18 @@ fn find_k10temp_path() -> Option<PathBuf> {
             if let Ok(name) = fs::read_to_string(p.join("name"))
                 && name.trim() == "k10temp"
             {
+                for idx in 1..=16 {
+                    let label_path = p.join(format!("temp{idx}_label"));
+                    if let Ok(label) = fs::read_to_string(&label_path) {
+                        let l = label.trim();
+                        if l.eq_ignore_ascii_case("Tctl") || l.eq_ignore_ascii_case("Tdie") {
+                            let input_path = p.join(format!("temp{idx}_input"));
+                            if input_path.exists() {
+                                return Some(input_path);
+                            }
+                        }
+                    }
+                }
                 let temp_file = p.join("temp1_input");
                 if temp_file.exists() {
                     return Some(temp_file);
@@ -185,6 +228,152 @@ fn find_k10temp_path() -> Option<PathBuf> {
         }
     }
     None
+}
+
+/// Find discrete NVIDIA GPU PCI power/runtime_status path dynamically
+fn find_nvidia_pci_status_path() -> PathBuf {
+    if let Ok(entries) = fs::read_dir("/sys/bus/pci/devices") {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            let Ok(vendor) = fs::read_to_string(p.join("vendor")) else {
+                continue;
+            };
+            if vendor.trim() != "0x10de" {
+                continue;
+            }
+            let Ok(class) = fs::read_to_string(p.join("class")) else {
+                continue;
+            };
+            let c = class.trim();
+            if c.starts_with("0x0300") || c.starts_with("0x0302") {
+                let status = p.join("power/runtime_status");
+                if status.exists() {
+                    return status;
+                }
+            }
+        }
+    }
+    PathBuf::from(GPU_PCI_STATUS)
+}
+
+/// Find ACPI lid state file dynamically
+fn find_lid_state_path() -> Option<PathBuf> {
+    if let Ok(entries) = fs::read_dir("/proc/acpi/button/lid") {
+        for entry in entries.flatten() {
+            let state = entry.path().join("state");
+            if state.exists() {
+                return Some(state);
+            }
+        }
+    }
+    None
+}
+
+/// Find CPU (fan1_input) and GPU (fan2_input) RPM paths from msi_wmi_platform (fallback: msi_ec / msi-ec)
+fn find_fan_rpm_paths() -> (Option<PathBuf>, Option<PathBuf>) {
+    let mut fallback: (Option<PathBuf>, Option<PathBuf>) = (None, None);
+    if let Ok(entries) = fs::read_dir("/sys/class/hwmon") {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            let Ok(name) = fs::read_to_string(p.join("name")) else {
+                continue;
+            };
+            let n = name.trim();
+            let fan1 = p.join("fan1_input");
+            let fan2 = p.join("fan2_input");
+            let f1 = fan1.exists().then_some(fan1);
+            let f2 = fan2.exists().then_some(fan2);
+            if f1.is_none() && f2.is_none() {
+                continue;
+            }
+            if n == "msi_wmi_platform" {
+                return (f1, f2);
+            }
+            if (n == "msi_ec" || n == "msi-ec") && fallback.0.is_none() && fallback.1.is_none() {
+                fallback = (f1, f2);
+            }
+        }
+    }
+    fallback
+}
+
+fn parse_lid_closed(content: &str) -> bool {
+    content
+        .split(':')
+        .nth(1)
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("closed"))
+}
+
+fn emergency_thresholds(lid_closed: bool) -> (i32, i32, i32, i32) {
+    if lid_closed {
+        (LID_EMERGENCY_CPU, LID_EMERGENCY_GPU, LID_RELEASE_CPU, LID_RELEASE_GPU)
+    } else {
+        (EMERGENCY_CPU, EMERGENCY_GPU, RELEASE_CPU, RELEASE_GPU)
+    }
+}
+
+fn apply_lid_cpu_floor(target_cpu: u8, cpu_t: i32, lid_closed: bool) -> u8 {
+    if lid_closed && cpu_t >= LID_MIN_CPU_TEMP {
+        target_cpu.max(MIN_SPIN_PWM)
+    } else {
+        target_cpu
+    }
+}
+
+fn update_fan_watchdog(
+    stall_ticks: &mut u32,
+    stalled: &mut bool,
+    pwm_pct: u8,
+    fan_rpm: Option<u32>,
+) -> bool {
+    let Some(rpm) = fan_rpm else {
+        *stall_ticks = 0;
+        return false;
+    };
+    if rpm > 0 {
+        *stall_ticks = 0;
+        *stalled = false;
+        return false;
+    }
+    if pwm_pct < WATCHDOG_MIN_PWM {
+        *stall_ticks = 0;
+        return false;
+    }
+    *stall_ticks += 1;
+    if *stall_ticks >= WATCHDOG_STALL_TICKS {
+        *stalled = true;
+        return true;
+    }
+    false
+}
+
+#[allow(clippy::too_many_arguments)]
+fn can_release_emergency(
+    ec_fail_count: u32,
+    boost_by_us: bool,
+    cpu_t: i32,
+    gpu_t: Option<i32>,
+    rel_cpu: i32,
+    rel_gpu: i32,
+    cpu_fan_stalled: bool,
+    gpu_fan_stalled: bool,
+) -> bool {
+    ec_fail_count == 0
+        && boost_by_us
+        && !cpu_fan_stalled
+        && !gpu_fan_stalled
+        && cpu_t < rel_cpu
+        && gpu_t.is_none_or(|g| g < rel_gpu)
+}
+
+fn update_thermal_runaway(runaway_ticks: &mut u32, cpu_t: i32, gpu_t: Option<i32>) -> bool {
+    if cpu_t >= RUNAWAY_CPU || gpu_t.is_some_and(|g| g >= RUNAWAY_GPU) {
+        *runaway_ticks += 1;
+        *runaway_ticks >= RUNAWAY_TICKS
+    } else {
+        *runaway_ticks = 0;
+        false
+    }
 }
 
 /// Linear interpolation between curve points with hysteresis
@@ -273,6 +462,17 @@ struct HardwareController {
     k10temp_file: Option<File>,
     k10temp_path: Option<PathBuf>,
     pci_status_file: Option<File>,
+    pci_status_path: PathBuf,
+    lid_state_path: Option<PathBuf>,
+    lid_closed: bool,
+    lid_poll_tick: u32,
+    fan1_rpm_path: Option<PathBuf>,
+    fan2_rpm_path: Option<PathBuf>,
+    cpu_fan_stall_ticks: u32,
+    gpu_fan_stall_ticks: u32,
+    cpu_fan_stalled: bool,
+    gpu_fan_stalled: bool,
+    runaway_ticks: u32,
     boost_by_us: bool,
     cpu_pct: u8,
     gpu_pct: u8,
@@ -286,11 +486,23 @@ struct HardwareController {
 
 impl HardwareController {
     fn new(is_test: bool) -> io::Result<Self> {
+        let (fan1_rpm_path, fan2_rpm_path) = find_fan_rpm_paths();
         let mut ctrl = Self {
             ec_file: None,
             k10temp_file: None,
             k10temp_path: None,
             pci_status_file: None,
+            pci_status_path: find_nvidia_pci_status_path(),
+            lid_state_path: find_lid_state_path(),
+            lid_closed: false,
+            lid_poll_tick: 0,
+            fan1_rpm_path,
+            fan2_rpm_path,
+            cpu_fan_stall_ticks: 0,
+            gpu_fan_stall_ticks: 0,
+            cpu_fan_stalled: false,
+            gpu_fan_stalled: false,
+            runaway_ticks: 0,
             boost_by_us: false,
             cpu_pct: 0,
             gpu_pct: 0,
@@ -303,6 +515,7 @@ impl HardwareController {
         };
         ctrl.init_ec_with_retry(5, 100)?;
         ctrl.init_sensors();
+        ctrl.lid_closed = ctrl.read_lid_closed();
 
         // Restore boost_by_us if Cooler Boost was activated by daemon before a service restart (daemon mode only)
         let hw_boost = ctrl.is_cooler_boost_hw_active();
@@ -403,9 +616,23 @@ impl HardwareController {
             self.k10temp_file = Some(file);
             self.k10temp_path = Some(path);
         }
-        if let Ok(file) = File::open(GPU_PCI_STATUS) {
+        if let Ok(file) = File::open(&self.pci_status_path) {
             self.pci_status_file = Some(file);
         }
+    }
+
+    fn read_lid_closed(&self) -> bool {
+        let Some(ref path) = self.lid_state_path else {
+            return false;
+        };
+        fs::read_to_string(path)
+            .map(|s| parse_lid_closed(&s))
+            .unwrap_or(false)
+    }
+
+    fn read_fan_rpm(path: Option<&PathBuf>) -> Option<u32> {
+        let p = path?;
+        fs::read_to_string(p).ok()?.trim().parse::<u32>().ok()
     }
 
     /// Read an exact slice of bytes at a specified EC offset without dumping the entire 256 bytes
@@ -435,9 +662,9 @@ impl HardwareController {
         Ok(buf[0])
     }
 
-    /// Write all 7 steps of the fan curve table (steps 0..=6)
+    /// Write all 7 steps of the fan curve table (steps 0..=6) with safety ladder
     fn write_ec_table(&mut self, base_offset: u64, val: u8) -> io::Result<()> {
-        let buf = [val; 7]; // Fills steps 0..=6 so any step evaluated by EC gets target PWM
+        let buf = build_ec_table(val);
         if let Some(ref file) = self.ec_file {
             match file.write_all_at(&buf, base_offset) {
                 Ok(()) => return Ok(()),
@@ -531,7 +758,7 @@ impl HardwareController {
             }
             self.pci_status_file = None;
         }
-        if let Ok(file) = File::open(GPU_PCI_STATUS)
+        if let Ok(file) = File::open(&self.pci_status_path)
             && let Ok(n) = file.read_at(&mut buf, 0)
             && n > 0
         {
@@ -604,6 +831,12 @@ impl HardwareController {
         } else if !self.boost_by_us {
             eprintln!("[msi-fan-regulator] EMERGENCY ({}): Cooler Boost already ON (hardware/user)", reason);
         }
+        // Force 100% into both EC fan tables so both fans spin up via shared heatpipes
+        // even if firmware ignores 0x98 bit 7 for a suspended dGPU.
+        self.cpu_pct = 100;
+        self.gpu_pct = 100;
+        let _ = self.write_ec_table(REG_CPU_STEP0, 100);
+        let _ = self.write_ec_table(REG_GPU_STEP0, 100);
     }
 
     fn release_emergency(&mut self) {
@@ -630,11 +863,13 @@ impl HardwareController {
     }
 
     fn tick(&mut self) {
-        // Track elapsed boottime across suspend/resume or heavy OS stalls (>3s)
+        // Track elapsed boottime across suspend/resume or heavy OS stalls (>3s), plus SIGUSR1 wake hook
         let now = get_boottime();
         let resumed_from_sleep = self
             .last_tick
             .is_some_and(|t| now.saturating_sub(t) > Duration::from_secs(3));
+        let sigusr1_resync = RESYNC_REQUESTED.swap(false, Ordering::SeqCst);
+        let force_resync = resumed_from_sleep || sigusr1_resync;
         self.last_tick = Some(now);
 
         // 1. Ensure fan mode is strictly set to advanced (0x8D)
@@ -657,6 +892,20 @@ impl HardwareController {
             }
         }
 
+        // Poll ACPI lid state every 2 ticks (or immediately on resync)
+        self.lid_poll_tick = self.lid_poll_tick.wrapping_add(1);
+        if force_resync || self.lid_poll_tick.is_multiple_of(2) {
+            let next_closed = self.read_lid_closed();
+            if next_closed != self.lid_closed {
+                println!(
+                    "[msi-fan-regulator] Lid state changed: {} -> {}",
+                    if self.lid_closed { "closed" } else { "open" },
+                    if next_closed { "closed" } else { "open" }
+                );
+                self.lid_closed = next_closed;
+            }
+        }
+
         // 2. Read temperatures
         let cpu_reading = self.read_cpu_temp();
         let gpu_susp = self.is_gpu_suspended();
@@ -667,18 +916,23 @@ impl HardwareController {
             return;
         };
 
-        // Single sensor pass on resume: reset derivative history. If chips are cold (< IMMEDIATE_TEMP),
-        // reset PWM to 0 so physically stopped fans are protected by the 2-tick anti-hunting debounce.
-        // If chips are hot, cap speeds with .min() to eliminate slow 18s spool-down while providing instant cooling.
-        if resumed_from_sleep {
-            eprintln!("[msi-fan-regulator] Time jump detected (suspend/resume), re-syncing state");
+        // Single sensor pass on resume / SIGUSR1: reset derivative history and stale counters.
+        if force_resync {
+            if sigusr1_resync && !resumed_from_sleep {
+                eprintln!("[msi-fan-regulator] SIGUSR1 received, re-syncing state");
+            } else {
+                eprintln!("[msi-fan-regulator] Time jump detected (suspend/resume), re-syncing state");
+            }
             self.prev_cpu_temp = None;
             self.prev_cpu_source = None;
             self.cpu_warm_ticks = 0;
             self.gpu_warm_ticks = 0;
+            self.cpu_fan_stall_ticks = 0;
+            self.gpu_fan_stall_ticks = 0;
+            self.runaway_ticks = 0;
 
             if cpu_t < IMMEDIATE_TEMP {
-                self.cpu_pct = 0;
+                self.cpu_pct = apply_lid_cpu_floor(0, cpu_t, self.lid_closed);
             } else {
                 self.cpu_pct = self.cpu_pct.min(calculate_curve_pct(CPU_CURVE, Some(cpu_t), false));
             }
@@ -691,17 +945,38 @@ impl HardwareController {
             }
         }
 
-        // 3. Emergency overdrive protection
-        // Only release emergency if there are NO active I/O errors (ec_fail_count == 0)
-        // and only if emergency boost was engaged by this daemon (self.boost_by_us).
-        if cpu_t >= EMERGENCY_CPU || tg.is_some_and(|g| g >= EMERGENCY_GPU) {
+        // 3. Thermal runaway protection (sustained extreme overheat -> forced poweroff)
+        if update_thermal_runaway(&mut self.runaway_ticks, cpu_t, tg) {
             let g_str = tg.map_or("N/A".to_string(), |g| format!("{}°C", g));
-            self.emergency(&format!("CPU {}°C, GPU {}", cpu_t, g_str));
-        } else if self.ec_fail_count == 0
-            && self.boost_by_us
-            && cpu_t < RELEASE_CPU
-            && tg.is_none_or(|g| g < RELEASE_GPU)
-        {
+            eprintln!(
+                "[msi-fan-regulator] CRITICAL: Thermal runaway detected (CPU {}°C >= {}°C or GPU {} >= {}°C for {} ticks); forcing poweroff!",
+                cpu_t, RUNAWAY_CPU, g_str, RUNAWAY_GPU, RUNAWAY_TICKS
+            );
+            let _ = std::process::Command::new("/usr/bin/systemctl")
+                .args(["poweroff", "--force"])
+                .status();
+        }
+
+        // 4. Emergency overdrive protection (stricter thresholds when lid is closed)
+        let (emerg_cpu, emerg_gpu, rel_cpu, rel_gpu) = emergency_thresholds(self.lid_closed);
+        if cpu_t >= emerg_cpu || tg.is_some_and(|g| g >= emerg_gpu) {
+            let g_str = tg.map_or("N/A".to_string(), |g| format!("{}°C", g));
+            self.emergency(&format!(
+                "CPU {}°C, GPU {}, lid={}",
+                cpu_t,
+                g_str,
+                if self.lid_closed { "closed" } else { "open" }
+            ));
+        } else if can_release_emergency(
+            self.ec_fail_count,
+            self.boost_by_us,
+            cpu_t,
+            tg,
+            rel_cpu,
+            rel_gpu,
+            self.cpu_fan_stalled,
+            self.gpu_fan_stalled,
+        ) {
             self.release_emergency();
         }
 
@@ -749,6 +1024,8 @@ impl HardwareController {
             self.cpu_warm_ticks = 0;
             calculate_curve_pct(CPU_CURVE, Some(effective_cpu_t), true)
         };
+
+        let target_cpu = apply_lid_cpu_floor(target_cpu, cpu_t, self.lid_closed);
 
         // GPU start debounce:
         let target_gpu = if let Some(g_t) = tg {
@@ -804,13 +1081,41 @@ impl HardwareController {
         self.cpu_pct = smooth_pct(self.cpu_pct, target_cpu, cpu_driving_temp);
         self.gpu_pct = smooth_pct(self.gpu_pct, target_gpu, gpu_driving_temp);
 
+        // CPU & GPU RPM Watchdog via msi_wmi_platform (fan1_input & fan2_input)
+        let cpu_rpm = Self::read_fan_rpm(self.fan1_rpm_path.as_ref());
+        if update_fan_watchdog(
+            &mut self.cpu_fan_stall_ticks,
+            &mut self.cpu_fan_stalled,
+            self.cpu_pct,
+            cpu_rpm,
+        ) {
+            eprintln!("[msi-fan-regulator] CRITICAL: CPU fan stalled: 0 RPM at >=50% PWM");
+            self.emergency("CPU fan stalled: 0 RPM at >=50% PWM");
+        }
+
+        let gpu_rpm = Self::read_fan_rpm(self.fan2_rpm_path.as_ref());
+        if update_fan_watchdog(
+            &mut self.gpu_fan_stall_ticks,
+            &mut self.gpu_fan_stalled,
+            self.gpu_pct,
+            gpu_rpm,
+        ) {
+            eprintln!("[msi-fan-regulator] CRITICAL: GPU fan stalled: 0 RPM at >=50% PWM");
+            self.emergency("GPU fan stalled: 0 RPM at >=50% PWM");
+        }
+
+        if self.boost_by_us {
+            self.cpu_pct = 100;
+            self.gpu_pct = 100;
+        }
+
         // 7. Verify all 7 steps of EC fan tables (0x72..=0x78 CPU, 0x8A..=0x90 GPU)
         let mut cpu_table = [0u8; 7];
         if let Err(e) = self.read_ec_bytes_at(REG_CPU_STEP0, &mut cpu_table) {
             self.handle_io_error(&format!("Reading CPU fan table failed: {}", e));
             return;
         }
-        if cpu_table != [self.cpu_pct; 7]
+        if cpu_table != build_ec_table(self.cpu_pct)
             && let Err(e) = self.write_ec_table(REG_CPU_STEP0, self.cpu_pct)
         {
             self.handle_io_error(&format!("EC CPU table write failed: {}", e));
@@ -822,7 +1127,7 @@ impl HardwareController {
             self.handle_io_error(&format!("Reading GPU fan table failed: {}", e));
             return;
         }
-        if gpu_table != [self.gpu_pct; 7]
+        if gpu_table != build_ec_table(self.gpu_pct)
             && let Err(e) = self.write_ec_table(REG_GPU_STEP0, self.gpu_pct)
         {
             self.handle_io_error(&format!("EC GPU table write failed: {}", e));
@@ -850,12 +1155,20 @@ impl HardwareController {
             let now = get_boottime();
             if now.saturating_sub(last_log) >= Duration::from_secs(60) {
                 println!(
-                    "[msi-fan-regulator] cpu_pwm={}%, gpu_pwm={}%, cooler_boost={}",
-                    self.cpu_pct, self.gpu_pct, self.boost_by_us
+                    "[msi-fan-regulator] cpu_pwm={}%, gpu_pwm={}%, cooler_boost={}, lid={}",
+                    self.cpu_pct,
+                    self.gpu_pct,
+                    self.boost_by_us,
+                    if self.lid_closed { "closed" } else { "open" }
                 );
                 last_log = now;
             }
-            thread::sleep(Duration::from_secs(1));
+            for _ in 0..10 {
+                if !RUNNING.load(Ordering::SeqCst) || RESYNC_REQUESTED.load(Ordering::SeqCst) {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(100));
+            }
         }
 
         // Graceful exit: ensure advanced mode is active and set safe fan speeds
@@ -939,14 +1252,40 @@ impl HardwareController {
         let gpu_running = gpu_tbl[0] >= MIN_SPIN_PWM;
 
         let tc = cpu_reading.map(|(t, _)| t);
-        let cpu_target = calculate_curve_pct(CPU_CURVE, tc, cpu_running);
+        let cpu_target = tc.map_or(0, |t| {
+            apply_lid_cpu_floor(calculate_curve_pct(CPU_CURVE, Some(t), cpu_running), t, self.lid_closed)
+        });
         let gpu_target = calculate_gpu_target(tg, tc, Some(cpu_target), gpu_running);
         let cb_active = self.is_cooler_boost_hw_active();
+        let cpu_rpm = Self::read_fan_rpm(self.fan1_rpm_path.as_ref());
+        let gpu_rpm = Self::read_fan_rpm(self.fan2_rpm_path.as_ref());
+        let (emerg_cpu, emerg_gpu, _, _) = emergency_thresholds(self.lid_closed);
 
         println!("=== MSI Bravo 15 C7VE Fan Telemetry & Status ===");
         println!("EC Firmware    : {}", fw_str);
         println!("Fan Mode (0xD4): 0x{:02x} ({})", mode_byte, mode_str);
         println!("Cooler Boost   : {}", if cb_active { "ON (overdrive)" } else { "OFF" });
+        println!("Lid State      : {} ({})",
+            if self.lid_closed { "closed" } else { "open" },
+            self.lid_state_path
+                .as_ref()
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "not found".to_string())
+        );
+        println!("CPU Fan RPM    : {} ({})",
+            cpu_rpm.map_or("N/A".to_string(), |r| format!("{} RPM", r)),
+            self.fan1_rpm_path
+                .as_ref()
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "hwmon fan1_input not found".to_string())
+        );
+        println!("GPU Fan RPM    : {} ({})",
+            gpu_rpm.map_or("N/A".to_string(), |r| format!("{} RPM", r)),
+            self.fan2_rpm_path
+                .as_ref()
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "hwmon fan2_input not found".to_string())
+        );
         println!("CPU Temp       : {} ({}), EC 0x68: {}°C",
             tc.map_or("N/A".to_string(), |t| format!("{}°C", t)),
             match cpu_reading.map(|(_, s)| s) {
@@ -967,7 +1306,9 @@ impl HardwareController {
         println!("Computed Target: CPU: {}% (running: {}), GPU: {}% (running: {})",
             cpu_target, cpu_running, gpu_target, gpu_running
         );
-        println!("Safety Limits  : Emergency Cooler Boost at CPU >= {}°C, GPU >= {}°C", EMERGENCY_CPU, EMERGENCY_GPU);
+        println!("Safety Limits  : Emergency Cooler Boost at CPU >= {}°C, GPU >= {}°C (runaway >= {}°C/{}°C)",
+            emerg_cpu, emerg_gpu, RUNAWAY_CPU, RUNAWAY_GPU
+        );
     }
 }
 
@@ -1232,6 +1573,86 @@ mod tests {
         // Because driving temp (76°C) >= IMMEDIATE_TEMP (58°C), smooth_pct jumps directly to target_cpu (88%)
         cpu_pct = smooth_pct(cpu_pct, target_cpu, cpu_driving_temp);
         assert_eq!(cpu_pct, 88);
+    }
+
+    #[test]
+    fn test_build_ec_table_safety_ladder() {
+        assert_eq!(build_ec_table(0), [0, 40, 55, 70, 85, 95, 100]);
+        assert_eq!(build_ec_table(32), [32, 40, 55, 70, 85, 95, 100]);
+        assert_eq!(build_ec_table(60), [60, 60, 60, 70, 85, 95, 100]);
+        assert_eq!(build_ec_table(100), [100, 100, 100, 100, 100, 100, 100]);
+    }
+
+    #[test]
+    fn test_lid_closed_floor_and_thresholds() {
+        assert!(!parse_lid_closed("state:      open\n"));
+        assert!(parse_lid_closed("state:      closed\n"));
+
+        // Open lid allows 0% at 40°C and uses 95/90 emergency limits
+        assert_eq!(apply_lid_cpu_floor(0, 40, false), 0);
+        assert_eq!(emergency_thresholds(false), (95, 90, 85, 75));
+
+        // Closed lid enforces MIN_SPIN_PWM (32%) at >= 40°C and lowers emergency to 85/80 (release 75/70)
+        assert_eq!(apply_lid_cpu_floor(0, 39, true), 0);
+        assert_eq!(apply_lid_cpu_floor(0, 40, true), MIN_SPIN_PWM);
+        assert_eq!(apply_lid_cpu_floor(65, 65, true), 65);
+        assert_eq!(emergency_thresholds(true), (85, 80, 75, 70));
+    }
+
+    #[test]
+    fn test_rpm_watchdog_and_release_latch() {
+        let mut ticks = 0;
+        let mut stalled = false;
+
+        // Not triggered below 50% PWM
+        for _ in 0..6 {
+            assert!(!update_fan_watchdog(&mut ticks, &mut stalled, 49, Some(0)));
+        }
+        assert_eq!(ticks, 0);
+        assert!(!stalled);
+
+        // Triggers on 5th consecutive tick with 0 RPM at >= 50% PWM
+        for _ in 0..4 {
+            assert!(!update_fan_watchdog(&mut ticks, &mut stalled, 50, Some(0)));
+        }
+        assert!(update_fan_watchdog(&mut ticks, &mut stalled, 50, Some(0)));
+        assert_eq!(ticks, 5);
+        assert!(stalled);
+
+        // Even if temperature is 65°C (< RELEASE_CPU 85°C), release_emergency MUST stay blocked while stalled
+        assert!(!can_release_emergency(0, true, 65, None, 85, 75, stalled, false));
+        // Also blocked if GPU fan is stalled
+        assert!(!can_release_emergency(0, true, 65, None, 85, 75, false, true));
+
+        // Sensor disappearing (None) or low PWM does NOT clear stall latch
+        assert!(!update_fan_watchdog(&mut ticks, &mut stalled, 50, None));
+        assert!(stalled);
+
+        // Resets immediately only when fan spins (> 0 RPM)
+        assert!(!update_fan_watchdog(&mut ticks, &mut stalled, 50, Some(1800)));
+        assert_eq!(ticks, 0);
+        assert!(!stalled);
+        assert!(can_release_emergency(0, true, 65, None, 85, 75, stalled, false));
+    }
+
+    #[test]
+    fn test_thermal_runaway_counter() {
+        let mut ticks = 0;
+        for _ in 0..4 {
+            assert!(!update_thermal_runaway(&mut ticks, 102, None));
+        }
+        assert!(update_thermal_runaway(&mut ticks, 102, None));
+        assert_eq!(ticks, 5);
+
+        // Drops below threshold -> resets immediately
+        assert!(!update_thermal_runaway(&mut ticks, 101, Some(94)));
+        assert_eq!(ticks, 0);
+
+        // GPU runaway threshold (95°C)
+        for _ in 0..4 {
+            assert!(!update_thermal_runaway(&mut ticks, 80, Some(95)));
+        }
+        assert!(update_thermal_runaway(&mut ticks, 80, Some(95)));
     }
 }
 

@@ -27,6 +27,7 @@ fn init_power_profile_worker() -> Sender<(String, bool)> {
                 let shift_path = Path::new("/sys/devices/platform/msi-ec/shift_mode");
                 if shift_path.exists() {
                     let _ = fs::write(shift_path, format!("{}\n", shift));
+                    crate::cooling::PlatformControl::probe().apply_balanced_fan_curve();
                 }
             }
         }

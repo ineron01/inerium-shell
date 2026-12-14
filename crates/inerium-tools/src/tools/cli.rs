@@ -142,6 +142,7 @@ fn cmd_status() {
                 .is_file();
     let has_msi = Path::new("/usr/lib/systemd/system/msi-fan-regulator.service").is_file()
         || Path::new("/etc/systemd/system/msi-fan-regulator.service").is_file()
+        || Path::new("/usr/lib/modules-load.d/msi-fan-regulator.conf").is_file()
         || Path::new("/usr/lib/modules-load.d/msi-ec.conf").is_file()
         || Path::new("/etc/modules-load.d/msi-ec.conf").is_file();
 

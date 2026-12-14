@@ -219,6 +219,7 @@ fn is_module_installed(id: ModuleId, has_pacman: bool) -> bool {
         ModuleId::IneriumMsiCooling => {
             Path::new("/usr/lib/systemd/system/msi-fan-regulator.service").exists()
                 || Path::new("/etc/systemd/system/msi-fan-regulator.service").exists()
+                || Path::new("/usr/lib/modules-load.d/msi-fan-regulator.conf").exists()
                 || Path::new("/usr/lib/modules-load.d/msi-ec.conf").exists()
         }
         ModuleId::Rclone => command_in_path("rclone"),
