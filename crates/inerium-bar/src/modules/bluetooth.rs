@@ -6,13 +6,13 @@ use std::time::Duration;
 
 use futures_lite::StreamExt;
 use gtk4::prelude::*;
-use gtk4::{Box as GtkBox, Button, GestureClick};
+use gtk4::{Box as GtkBox, Button, GestureClick, Label};
 use inerium_i18n::Lang;
 use tokio::sync::mpsc as tokio_mpsc;
 use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
 
 use crate::ipc;
-use crate::modules::widget_monitor_center_x;
+use crate::modules::widget_popup_anchor;
 use crate::monitors::BarWindowContext;
 
 const BLUEZ_SERVICE: &str = "org.bluez";
@@ -249,8 +249,24 @@ pub fn short_device_name(name: &str) -> String {
     }
 }
 
-/// Formats the button label for `state`.
-pub fn format_bluetooth_label(state: &BtState) -> String {
+/// Formats the button label for `state` in horizontal or vertical mode.
+pub fn format_bluetooth_label_oriented(state: &BtState, vertical: bool) -> String {
+    if vertical {
+        return match state {
+            BtState::NoAdapter => String::new(),
+            BtState::PoweredOff => "󰂲".to_string(),
+            BtState::PoweredOnNoDev => "󰂯".to_string(),
+            BtState::Connected(devs) => {
+                if devs.is_empty() {
+                    "󰂯".to_string()
+                } else if devs.len() > 1 {
+                    format!("󰂱\n{}", devs.len())
+                } else {
+                    "󰂱".to_string()
+                }
+            }
+        };
+    }
     match state {
         BtState::NoAdapter => String::new(),
         BtState::PoweredOff => "󰂲".to_string(),
@@ -267,6 +283,12 @@ pub fn format_bluetooth_label(state: &BtState) -> String {
             }
         }
     }
+}
+
+/// Formats the button label for `state`.
+#[allow(dead_code)]
+pub fn format_bluetooth_label(state: &BtState) -> String {
+    format_bluetooth_label_oriented(state, false)
 }
 
 /// Returns the CSS state class for `state`.
@@ -562,7 +584,7 @@ async fn run_bluetooth_async(
 
 struct BluetoothInner {
     state: BtState,
-    buttons: Vec<glib::WeakRef<Button>>,
+    buttons: Vec<(glib::WeakRef<Button>, glib::WeakRef<Label>, bool)>,
     cmd_tx: Option<tokio_mpsc::UnboundedSender<BtCommand>>,
     _worker_handle: Option<std::thread::JoinHandle<()>>,
 }
@@ -624,7 +646,12 @@ impl BluetoothController {
 
     /// Attaches a Bluetooth indicator button to `container` for a monitor bar window.
     pub fn attach(&self, ctx: &BarWindowContext, container: &GtkBox, in_group: bool) {
+        let vertical = ctx.resolved.position.is_vertical();
         let state = self.inner.borrow().state.clone();
+        let lbl = Label::new(None);
+        if vertical {
+            lbl.set_justify(gtk4::Justification::Center);
+        }
 
         let btn = Button::builder()
             .focusable(false)
@@ -634,7 +661,8 @@ impl BluetoothController {
                 "bluetooth-btn",
             ])
             .build();
-        update_bluetooth_button(&btn, &state, Lang::get());
+        btn.set_child(Some(&lbl));
+        update_bluetooth_button(&btn, &lbl, &state, Lang::get(), vertical);
 
         let mod_cfg = ctx.config.modules.get("bluetooth").cloned();
 
@@ -643,18 +671,22 @@ impl BluetoothController {
         let win_weak = ctx.window.downgrade();
         let btn_weak = btn.downgrade();
         let connector = ctx.connector.clone();
-        let margin_x = ctx.resolved.margin_x;
-        let edge = ctx.resolved.position;
+        let resolved = ctx.resolved.clone();
         btn.connect_clicked(move |_| {
             if let Some(ref cmd) = lmb_cmd {
                 ipc::spawn_shell_action(cmd);
                 return;
             }
-            let center_x = win_weak
+            let anchor = win_weak
                 .upgrade()
                 .zip(btn_weak.upgrade())
-                .and_then(|(w, b)| widget_monitor_center_x(&w, &b, margin_x));
-            ipc::send_popup_command_async("bluetooth", center_x, Some(&connector), edge);
+                .and_then(|(w, b)| widget_popup_anchor(&w, &b, &resolved));
+            ipc::send_popup_command_anchored_async(
+                "bluetooth",
+                anchor,
+                Some(&connector),
+                resolved.position,
+            );
         });
 
         // RMB: custom action or native BlueZ toggle.
@@ -685,8 +717,10 @@ impl BluetoothController {
         container.append(&btn);
 
         let mut st = self.inner.borrow_mut();
-        st.buttons.retain(|w| w.upgrade().is_some());
-        st.buttons.push(btn.downgrade());
+        st.buttons
+            .retain(|(b, l, _)| b.upgrade().is_some() && l.upgrade().is_some());
+        st.buttons
+            .push((btn.downgrade(), lbl.downgrade(), vertical));
     }
 
     /// Triggers an asynchronous re-query of BlueZ managed objects.
@@ -710,13 +744,18 @@ impl BluetoothController {
     pub fn refresh_locale(&self) {
         let (state, buttons) = {
             let mut st = self.inner.borrow_mut();
-            st.buttons.retain(|w| w.upgrade().is_some());
-            let buttons: Vec<Button> = st.buttons.iter().filter_map(|w| w.upgrade()).collect();
+            st.buttons
+                .retain(|(b, l, _)| b.upgrade().is_some() && l.upgrade().is_some());
+            let buttons: Vec<(Button, Label, bool)> = st
+                .buttons
+                .iter()
+                .filter_map(|(b, l, v)| Some((b.upgrade()?, l.upgrade()?, *v)))
+                .collect();
             (st.state.clone(), buttons)
         };
         let lang = Lang::get();
-        for btn in buttons {
-            update_bluetooth_button(&btn, &state, lang);
+        for (btn, lbl, vertical) in buttons {
+            update_bluetooth_button(&btn, &lbl, &state, lang, vertical);
         }
     }
 }
@@ -725,19 +764,26 @@ fn apply_bluetooth_state(inner: &Rc<RefCell<BluetoothInner>>, state: BtState) {
     let buttons = {
         let mut st = inner.borrow_mut();
         st.state = state.clone();
-        st.buttons.retain(|w| w.upgrade().is_some());
+        st.buttons
+            .retain(|(b, l, _)| b.upgrade().is_some() && l.upgrade().is_some());
         st.buttons
             .iter()
-            .filter_map(|w| w.upgrade())
+            .filter_map(|(b, l, v)| Some((b.upgrade()?, l.upgrade()?, *v)))
             .collect::<Vec<_>>()
     };
     let lang = Lang::get();
-    for btn in buttons {
-        update_bluetooth_button(&btn, &state, lang);
+    for (btn, lbl, vertical) in buttons {
+        update_bluetooth_button(&btn, &lbl, &state, lang, vertical);
     }
 }
 
-fn update_bluetooth_button(btn: &Button, state: &BtState, lang: Lang) {
+fn update_bluetooth_button(
+    btn: &Button,
+    lbl: &Label,
+    state: &BtState,
+    lang: Lang,
+    vertical: bool,
+) {
     for cls in DYNAMIC_CLASSES {
         btn.remove_css_class(cls);
     }
@@ -745,13 +791,13 @@ fn update_bluetooth_button(btn: &Button, state: &BtState, lang: Lang) {
 
     if matches!(state, BtState::NoAdapter) {
         btn.set_visible(false);
-        btn.set_label("");
+        lbl.set_label("");
         btn.set_tooltip_text(None);
         return;
     }
 
     btn.set_visible(true);
-    btn.set_label(&format_bluetooth_label(state));
+    lbl.set_label(&format_bluetooth_label_oriented(state, vertical));
     btn.set_tooltip_text(Some(&format_bluetooth_tooltip(state, lang)));
 }
 
@@ -895,6 +941,24 @@ mod tests {
                 "Mouse".to_string(),
             ])),
             "󰂱 VeryLongHea… +1"
+        );
+        assert_eq!(
+            format_bluetooth_label_oriented(&BtState::Connected(vec![]), true),
+            "󰂯"
+        );
+        assert_eq!(
+            format_bluetooth_label_oriented(&BtState::Connected(vec!["WH-1000XM5".to_string()]), true),
+            "󰂱"
+        );
+        assert_eq!(
+            format_bluetooth_label_oriented(
+                &BtState::Connected(vec![
+                    "WH-1000XM5".to_string(),
+                    "Mouse".to_string(),
+                ]),
+                true
+            ),
+            "󰂱\n2"
         );
 
         assert_eq!(bluetooth_css_class(&BtState::NoAdapter), "none");

@@ -1,4 +1,5 @@
 pub mod control_center_card;
+pub mod cursor_fonts_card;
 pub mod custom_bg;
 pub mod input_overrides;
 pub mod night_light_card;
@@ -33,6 +34,9 @@ pub fn build_appearance_tab(
 
     let tuning_card = tuning_card::build_tuning_card(&status_cb, lang);
     content.append(&tuning_card);
+
+    let cursor_fonts_card = cursor_fonts_card::build_cursor_fonts_card(&win, &status_cb, lang);
+    content.append(&cursor_fonts_card);
 
     let wallpaper_handle = wallpaper_card::build_wallpaper_card(&win, &status_cb, lang);
     content.append(&wallpaper_handle.widget);

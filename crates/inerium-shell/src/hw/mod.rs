@@ -21,7 +21,7 @@ pub use inerium_hw::power;
 pub use inerium_hw::sysfs;
 
 // Re-export common structs
-pub use audio::{AudioSink, AudioSource};
+pub use audio::{AudioAppStream, AudioSink, AudioSource};
 pub use sysfs::home_dir;
 pub use system::SystemUpdates;
 
@@ -247,6 +247,18 @@ pub fn set_default_source_sync(id: u32) {
 #[allow(dead_code)]
 pub fn set_default_source(id: u32) {
     audio::set_default_source(id);
+}
+
+pub fn list_sink_inputs() -> Vec<AudioAppStream> {
+    audio::list_sink_inputs()
+}
+
+pub fn set_sink_input_volume(id: u32, pct: u32) {
+    audio::set_sink_input_volume(id, pct);
+}
+
+pub fn toggle_sink_input_mute_sync(id: u32) {
+    audio::toggle_sink_input_mute_sync(id);
 }
 
 // ============================================================================

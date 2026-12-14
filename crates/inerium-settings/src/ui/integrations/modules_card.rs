@@ -129,6 +129,10 @@ struct ModulesSnapshot {
     aur_helper: Option<UpgradeHelper>,
     modules: Vec<ModuleEntryState>,
     addons_deployed: bool,
+    quick_share_client: Option<inerium_tools::desktop::QuickShareClient>,
+    quick_share_kio_enabled: bool,
+    has_flatpak: bool,
+    installed_qs_sys_pkg: Option<&'static str>,
 }
 
 pub fn has_inerium_pacman_repo(pacman_conf: &str) -> bool {
@@ -219,6 +223,7 @@ fn is_module_installed(id: ModuleId, has_pacman: bool) -> bool {
         ModuleId::IneriumMsiCooling => {
             Path::new("/usr/lib/systemd/system/msi-fan-regulator.service").exists()
                 || Path::new("/etc/systemd/system/msi-fan-regulator.service").exists()
+                || Path::new("/usr/lib/modules-load.d/msi-fan-regulator.conf").exists()
                 || Path::new("/usr/lib/modules-load.d/msi-ec.conf").exists()
         }
         ModuleId::Rclone => command_in_path("rclone"),
@@ -296,12 +301,34 @@ fn probe_modules(paths: &SetupPaths) -> ModulesSnapshot {
         })
         .collect();
 
+    let quick_share_client = inerium_tools::desktop::detect_quick_share_client();
+    let quick_share_kio_enabled = inerium_tools::desktop::is_quick_share_kio_enabled();
+    let has_flatpak = command_in_path("flatpak");
+    let installed_qs_sys_pkg = if has_pacman {
+        ["packet", "rquickshare-x-bin", "rquickshare-next-git"]
+            .into_iter()
+            .find(|pkg| {
+                Command::new("pacman")
+                    .args(["-Q", pkg])
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .status()
+                    .is_ok_and(|s| s.success())
+            })
+    } else {
+        None
+    };
+
     ModulesSnapshot {
         has_inerium_repo,
         headers_pkg,
         aur_helper,
         modules,
         addons_deployed,
+        quick_share_client,
+        quick_share_kio_enabled,
+        has_flatpak,
+        installed_qs_sys_pkg,
     }
 }
 
@@ -584,6 +611,245 @@ fn build_module_subcard(
     card
 }
 
+fn build_quick_share_subcard(
+    snapshot: &ModulesSnapshot,
+    status_cb: &StatusCallback,
+    lang: Lang,
+    generation: &Rc<Cell<u64>>,
+) -> Box {
+    let sub = Box::new(Orientation::Vertical, 8);
+    sub.add_css_class("setup-subcard");
+
+    let header = Box::new(Orientation::Horizontal, 8);
+    let title = Label::new(Some("Quick Share (Packet / RQuickShare)"));
+    title.add_css_class("card-title");
+    title.set_xalign(0.0);
+    title.set_hexpand(true);
+    header.append(&title);
+
+    let status_text = match snapshot.quick_share_client {
+        Some(client) => client.display_name().to_string(),
+        None => tr(lang, "Not installed", "Не установлен").to_string(),
+    };
+    let badge = Label::new(Some(&status_text));
+    badge.add_css_class(if snapshot.quick_share_client.is_some() {
+        "card-badge"
+    } else {
+        "card-muted"
+    });
+    header.append(&badge);
+    sub.append(&header);
+
+    let desc = Label::new(Some(tr(
+        lang,
+        "Wireless file sharing with Android devices (Quick Share / Nearby Share).",
+        "Беспроводная передача файлов с Android-устройствами (Quick Share / Nearby Share).",
+    )));
+    desc.add_css_class("card-meta");
+    desc.set_xalign(0.0);
+    desc.set_wrap(true);
+    sub.append(&desc);
+
+    let kio_row = Box::new(Orientation::Horizontal, 10);
+    let kio_lbl = Label::new(Some(tr(
+        lang,
+        "Dolphin context menu (Send via Quick Share)",
+        "Пункт в меню Dolphin (Отправить через Quick Share)",
+    )));
+    kio_lbl.add_css_class("card-meta");
+    kio_lbl.set_xalign(0.0);
+    kio_lbl.set_hexpand(true);
+    kio_lbl.set_wrap(true);
+    kio_row.append(&kio_lbl);
+
+    let kio_sw = gtk4::Switch::new();
+    kio_sw.set_valign(Align::Center);
+    kio_sw.set_active(snapshot.quick_share_kio_enabled);
+    kio_sw.set_sensitive(
+        snapshot.quick_share_client.is_some() || snapshot.quick_share_kio_enabled,
+    );
+    kio_row.append(&kio_sw);
+    sub.append(&kio_row);
+
+    let syncing_kio = Rc::new(Cell::new(false));
+    let sub_weak = sub.downgrade();
+    let kio_sw_weak = kio_sw.downgrade();
+
+    {
+        let gen_c = Rc::clone(generation);
+        let expected_gen = gen_c.get();
+        let sub_w = sub_weak.clone();
+        let sw_w = kio_sw_weak.clone();
+        let sync_c = Rc::clone(&syncing_kio);
+        let status_c = status_cb.clone();
+
+        kio_sw.connect_state_set(move |_, desired| {
+            if sync_c.get() {
+                return glib::Propagation::Proceed;
+            }
+            let gen_c2 = Rc::clone(&gen_c);
+            let sub_w2 = sub_w.clone();
+            let sw_w2 = sw_w.clone();
+            let sync_c2 = Rc::clone(&sync_c);
+            let status_c2 = status_c.clone();
+
+            glib::MainContext::default().spawn_local(async move {
+                let res = gio::spawn_blocking(move || {
+                    inerium_tools::desktop::set_quick_share_kio_enabled(desired)
+                })
+                .await;
+                if sub_w2.upgrade().is_none() || gen_c2.get() != expected_gen {
+                    return;
+                }
+                match res {
+                    Ok(Ok(())) => status_c2.ok(if desired {
+                        tr(
+                            lang,
+                            "Dolphin Quick Share menu enabled",
+                            "Пункт Quick Share в Dolphin включён",
+                        )
+                    } else {
+                        tr(
+                            lang,
+                            "Dolphin Quick Share menu removed",
+                            "Пункт Quick Share в Dolphin удалён",
+                        )
+                    }),
+                    Ok(Err(e)) => {
+                        if let Some(sw) = sw_w2.upgrade() {
+                            sync_c2.set(true);
+                            sw.set_active(!desired);
+                            sync_c2.set(false);
+                        }
+                        status_c2.error(&e);
+                    }
+                    Err(e) => status_c2.error(&format!("Task failed: {e:?}")),
+                }
+            });
+            glib::Propagation::Proceed
+        });
+    }
+
+    let btn_row = Box::new(Orientation::Horizontal, 8);
+    btn_row.set_halign(Align::End);
+
+    if let Some(client) = snapshot.quick_share_client {
+        let open_btn = Button::with_label(tr(lang, "Open", "Открыть"));
+        open_btn.add_css_class("btn-secondary");
+        {
+            let status_c = status_cb.clone();
+            open_btn.connect_clicked(move |_| {
+                let status_c2 = status_c.clone();
+                glib::MainContext::default().spawn_local(async move {
+                    let res = gio::spawn_blocking(|| {
+                        inerium_tools::desktop::launch_quick_share(&[]).map(|_| ())
+                    })
+                    .await;
+                    if let Ok(Err(e)) = res {
+                        status_c2.error(&e);
+                    }
+                });
+            });
+        }
+        btn_row.append(&open_btn);
+
+        let remove_btn = Button::with_label(tr(lang, "Remove", "Удалить"));
+        remove_btn.add_css_class("flat-btn");
+        {
+            let gen_c = Rc::clone(generation);
+            let expected_gen = gen_c.get();
+            let sub_w = sub_weak.clone();
+            let sw_w = kio_sw_weak.clone();
+            let sync_c = Rc::clone(&syncing_kio);
+            let status_c = status_cb.clone();
+            let sys_pkg = snapshot.installed_qs_sys_pkg;
+
+            remove_btn.connect_clicked(move |_| {
+                let cmd = match client {
+                    inerium_tools::desktop::QuickShareClient::PacketFlatpak => {
+                        Some("flatpak uninstall -y io.github.nozwock.Packet".to_string())
+                    }
+                    inerium_tools::desktop::QuickShareClient::PacketNative
+                    | inerium_tools::desktop::QuickShareClient::RQuickShare => {
+                        sys_pkg.map(|pkg| format!("sudo pacman -Rs {pkg}"))
+                    }
+                };
+                let Some(remove_cmd) = cmd else {
+                    status_c.error(tr(
+                        lang,
+                        "Package is not managed by pacman/flatpak; remove it manually.",
+                        "Пакет установлен не через pacman/flatpak; удалите его вручную.",
+                    ));
+                    return;
+                };
+
+                let gen_c2 = Rc::clone(&gen_c);
+                let sub_w2 = sub_w.clone();
+                let sw_w2 = sw_w.clone();
+                let sync_c2 = Rc::clone(&sync_c);
+                glib::MainContext::default().spawn_local(async move {
+                    let _ = gio::spawn_blocking(|| {
+                        inerium_tools::desktop::set_quick_share_kio_enabled(false)
+                    })
+                    .await;
+                    if sub_w2.upgrade().is_some()
+                        && gen_c2.get() == expected_gen
+                        && let Some(sw) = sw_w2.upgrade()
+                    {
+                        sync_c2.set(true);
+                        sw.set_active(false);
+                        sync_c2.set(false);
+                    }
+                });
+
+                run_in_external_terminal(
+                    &remove_cmd,
+                    tr(lang, "Remove Quick Share", "Удаление Quick Share"),
+                    &status_c,
+                    lang,
+                );
+            });
+        }
+        btn_row.append(&remove_btn);
+    } else {
+        let install_btn = Button::with_label(tr(lang, "Install", "Установить"));
+        install_btn.add_css_class("btn-primary");
+        {
+            let has_flatpak = snapshot.has_flatpak;
+            let aur_cmd = match snapshot.aur_helper {
+                Some(UpgradeHelper::Paru) => Some("paru"),
+                Some(UpgradeHelper::Yay) => Some("yay"),
+                _ => None,
+            };
+            let status_c = status_cb.clone();
+            install_btn.connect_clicked(move |_| {
+                let cmd = if has_flatpak {
+                    "flatpak remote-add --if-not-exists --user flathub https://dl.flathub.org/repo/flathub.flatpakrepo && flatpak install -y --user flathub io.github.nozwock.Packet".to_string()
+                } else if let Some(aur) = aur_cmd {
+                    format!("{aur} -S --needed rquickshare-x-bin")
+                } else {
+                    status_c.error(tr(
+                        lang,
+                        "Install flatpak or an AUR helper (paru/yay) to install Quick Share.",
+                        "Установите flatpak или AUR-помощник (paru/yay) для установки Quick Share.",
+                    ));
+                    return;
+                };
+                run_in_external_terminal(
+                    &cmd,
+                    tr(lang, "Install Quick Share", "Установка Quick Share"),
+                    &status_c,
+                    lang,
+                );
+            });
+        }
+        btn_row.append(&install_btn);
+    }
+
+    sub.append(&btn_row);
+    sub
+}
+
 pub fn build_modules_card<FAddons>(
     paths: SetupPaths,
     status_cb: StatusCallback,
@@ -656,6 +922,8 @@ where
                     let subcard = build_module_subcard(entry, &snapshot, &status_c, lang);
                     container.append(&subcard);
                 }
+                let qs_subcard = build_quick_share_subcard(&snapshot, &status_c, lang, &gen_c);
+                container.append(&qs_subcard);
 
                 if snapshot.addons_deployed {
                     on_addons_c();

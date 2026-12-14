@@ -244,10 +244,10 @@ package_inerium-msi-cooling() {
     install -Dm755 "${src}/target/release/msi-fan-regulator" "${pkgdir}/usr/bin/msi-fan-regulator"
     install -Dm644 "${src}/system/msi-cooling/systemd/system/msi-fan-regulator.service" \
         "${pkgdir}/usr/lib/systemd/system/msi-fan-regulator.service"
+    install -Dm755 "${src}/system/msi-cooling/systemd/system-sleep/msi-fan-regulator" \
+        "${pkgdir}/usr/lib/systemd/system-sleep/msi-fan-regulator"
     install -Dm644 "${src}/system/msi-cooling/modprobe.d/msi-fan-regulator.conf" \
         "${pkgdir}/usr/lib/modprobe.d/msi-fan-regulator.conf"
-    install -Dm644 "${src}/system/msi-cooling/modules-load.d/msi-ec.conf" \
-        "${pkgdir}/usr/lib/modules-load.d/msi-ec.conf"
     install -Dm644 "${src}/system/msi-cooling/modules-load.d/msi-fan-regulator.conf" \
         "${pkgdir}/usr/lib/modules-load.d/msi-fan-regulator.conf"
 

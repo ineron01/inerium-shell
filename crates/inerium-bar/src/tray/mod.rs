@@ -128,9 +128,15 @@ impl TrayController {
         window: &ApplicationWindow,
         monitor: &gdk4::Monitor,
         right_box: &GtkBox,
+        vertical: bool,
     ) {
+        let orientation = if vertical {
+            Orientation::Vertical
+        } else {
+            Orientation::Horizontal
+        };
         let tray_box = GtkBox::builder()
-            .orientation(Orientation::Horizontal)
+            .orientation(orientation)
             .spacing(6)
             .css_classes(["bar-island", "tray-box"])
             .visible(false)

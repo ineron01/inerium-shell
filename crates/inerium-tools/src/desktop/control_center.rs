@@ -40,6 +40,7 @@ pub fn normalize_order_list(raw: &[String], defaults: &[&str]) -> Vec<String> {
 pub struct ControlCenterConfig {
     // Header
     pub show_updates: bool,
+    pub show_quick_share: bool,
     pub show_settings: bool,
     pub show_autolock: bool,
     pub show_lock: bool,
@@ -81,6 +82,7 @@ impl Default for ControlCenterConfig {
     fn default() -> Self {
         Self {
             show_updates: true,
+            show_quick_share: true,
             show_settings: true,
             show_autolock: true,
             show_lock: true,
@@ -210,6 +212,7 @@ mod tests {
     fn default_enables_all_17_fields() {
         let cfg = ControlCenterConfig::default();
         assert!(cfg.show_updates);
+        assert!(cfg.show_quick_share);
         assert!(cfg.show_settings);
         assert!(cfg.show_autolock);
         assert!(cfg.show_lock);
@@ -235,6 +238,7 @@ mod tests {
         assert!(!cfg.show_dnd);
         assert!(!cfg.show_power);
         assert!(cfg.show_updates);
+        assert!(cfg.show_quick_share);
         assert!(cfg.show_settings);
         assert!(cfg.show_autolock);
         assert!(cfg.show_lock);

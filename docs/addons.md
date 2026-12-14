@@ -15,10 +15,10 @@ Inerium Shell includes optional system modules that can be installed as split pa
   - `msi-ec-dkms-git` package (AUR)
   - `/usr/bin/msi-fan-regulator` (built from `crates/inerium-tools` with `--features msi-ec`)
   - `/usr/lib/systemd/system/msi-fan-regulator.service`
+  - `/usr/lib/systemd/system-sleep/msi-fan-regulator`
   - `/usr/lib/modprobe.d/msi-fan-regulator.conf` (`options ec_sys write_support=1`)
-  - `/usr/lib/modules-load.d/msi-fan-regulator.conf` (`ec_sys`)
+  - `/usr/lib/modules-load.d/msi-fan-regulator.conf` (`ec_sys`, `msi-ec`)
   - `/usr/lib/udev/rules.d/99-inerium-hw.rules` (from `inerium-shell`)
-  - `/usr/lib/modules-load.d/msi-ec.conf`
 
 ---
 

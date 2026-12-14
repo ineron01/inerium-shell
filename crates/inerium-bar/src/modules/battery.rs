@@ -7,7 +7,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use gtk4::prelude::*;
-use gtk4::{Box as GtkBox, Button, GestureClick};
+use gtk4::{Box as GtkBox, Button, GestureClick, Label};
 use inerium_hw::battery::{BatteryBackend, discover_power_supplies};
 use inerium_hw::sysfs::{read_sysfs_i64, read_sysfs_i64_opt, read_sysfs_str};
 use inerium_i18n::Lang;
@@ -180,26 +180,58 @@ pub fn compute_time_str(
     }
 }
 
-/// Formats the bar button label for `state`.
-pub fn format_battery_label(state: &BatteryState, detailed: bool, lang: Lang) -> String {
+/// Formats the bar button label for `state` in horizontal or vertical mode.
+pub fn format_battery_label_oriented(
+    state: &BatteryState,
+    detailed: bool,
+    lang: Lang,
+    vertical: bool,
+) -> String {
     if !state.present {
         return String::new();
     }
-    if detailed {
-        let time_str = compute_time_str(
-            &state.status,
-            state.ac_online,
-            state.total_now,
-            state.total_full,
-            state.smoothed_rate,
-            state.threshold,
-            lang,
-        );
-        if !time_str.is_empty() {
-            return format!("{} {}% · {time_str}", state.icon, state.capacity);
+    if !vertical {
+        if detailed {
+            let time_str = compute_time_str(
+                &state.status,
+                state.ac_online,
+                state.total_now,
+                state.total_full,
+                state.smoothed_rate,
+                state.threshold,
+                lang,
+            );
+            if !time_str.is_empty() {
+                return format!("{} {}% · {time_str}", state.icon, state.capacity);
+            }
+        }
+        return format!("{} {}%", state.icon, state.capacity);
+    }
+
+    if detailed && state.smoothed_rate > 0.0 {
+        let hours = if state.status == "Charging" {
+            let target = state.total_full * i64::from(state.threshold) / 100;
+            let rem = target.saturating_sub(state.total_now);
+            rem as f64 / state.smoothed_rate
+        } else if state.status == "Discharging" {
+            state.total_now as f64 / state.smoothed_rate
+        } else {
+            0.0
+        };
+        let total_mins = (hours * 60.0).round() as u64;
+        if total_mins > 0 {
+            let h = total_mins / 60;
+            let m = total_mins % 60;
+            return format!("{}\n{}%\n{h}:{m:02}", state.icon, state.capacity);
         }
     }
-    format!("{} {}%", state.icon, state.capacity)
+    format!("{}\n{}%", state.icon, state.capacity)
+}
+
+/// Formats the bar button label for `state`.
+#[allow(dead_code)]
+pub fn format_battery_label(state: &BatteryState, detailed: bool, lang: Lang) -> String {
+    format_battery_label_oriented(state, detailed, lang, false)
 }
 
 /// Formats the plain-text localized tooltip for `state`.
@@ -512,7 +544,7 @@ struct BatteryInner {
     state: BatteryState,
     detailed: bool,
     user_toggled: bool,
-    buttons: Vec<glib::WeakRef<Button>>,
+    buttons: Vec<(glib::WeakRef<Button>, glib::WeakRef<Label>, bool)>,
     worker_tx: Option<mpsc::Sender<WorkerMsg>>,
     worker_handle: Option<JoinHandle<()>>,
 }
@@ -576,6 +608,11 @@ impl BatteryController {
     /// Attaches a battery button to `container` for a monitor bar window.
     pub fn attach(&self, ctx: &BarWindowContext, container: &GtkBox, in_group: bool) {
         let mod_cfg = ctx.config.modules.get("battery").cloned();
+        let vertical = ctx.resolved.position.is_vertical();
+        let lbl = Label::new(None);
+        if vertical {
+            lbl.set_justify(gtk4::Justification::Center);
+        }
 
         let btn = Button::builder()
             .focusable(false)
@@ -584,6 +621,7 @@ impl BatteryController {
                 "battery-btn",
             ])
             .build();
+        btn.set_child(Some(&lbl));
 
         let (state, detailed) = {
             let mut st = self.inner.borrow_mut();
@@ -592,11 +630,13 @@ impl BatteryController {
             {
                 st.detailed = cfg_detailed;
             }
-            st.buttons.retain(|w| w.upgrade().is_some());
-            st.buttons.push(btn.downgrade());
+            st.buttons
+                .retain(|(b, l, _)| b.upgrade().is_some() && l.upgrade().is_some());
+            st.buttons
+                .push((btn.downgrade(), lbl.downgrade(), vertical));
             (st.state.clone(), st.detailed)
         };
-        update_battery_button(&btn, &state, detailed, Lang::get());
+        update_battery_button(&btn, &lbl, &state, detailed, Lang::get(), vertical);
 
         let lmb_cmd = mod_cfg.as_ref().and_then(|c| c.on_click.clone());
         let weak_for_lmb = Rc::downgrade(&self.inner);
@@ -632,14 +672,19 @@ impl BatteryController {
     pub fn refresh_locale(&self) {
         let (state, detailed, buttons) = {
             let mut st = self.inner.borrow_mut();
-            st.buttons.retain(|w| w.upgrade().is_some());
-            let buttons: Vec<Button> = st.buttons.iter().filter_map(|w| w.upgrade()).collect();
+            st.buttons
+                .retain(|(b, l, _)| b.upgrade().is_some() && l.upgrade().is_some());
+            let buttons: Vec<(Button, Label, bool)> = st
+                .buttons
+                .iter()
+                .filter_map(|(b, l, v)| Some((b.upgrade()?, l.upgrade()?, *v)))
+                .collect();
             (st.state.clone(), st.detailed, buttons)
         };
 
         let lang = Lang::get();
-        for btn in buttons {
-            update_battery_button(&btn, &state, detailed, lang);
+        for (btn, lbl, vertical) in buttons {
+            update_battery_button(&btn, &lbl, &state, detailed, lang, vertical);
         }
     }
 }
@@ -648,14 +693,19 @@ fn apply_battery_state(inner: &Rc<RefCell<BatteryInner>>, state: BatteryState) {
     let (detailed, buttons) = {
         let mut st = inner.borrow_mut();
         st.state = state.clone();
-        st.buttons.retain(|w| w.upgrade().is_some());
-        let buttons: Vec<Button> = st.buttons.iter().filter_map(|w| w.upgrade()).collect();
+        st.buttons
+            .retain(|(b, l, _)| b.upgrade().is_some() && l.upgrade().is_some());
+        let buttons: Vec<(Button, Label, bool)> = st
+            .buttons
+            .iter()
+            .filter_map(|(b, l, v)| Some((b.upgrade()?, l.upgrade()?, *v)))
+            .collect();
         (st.detailed, buttons)
     };
 
     let lang = Lang::get();
-    for btn in buttons {
-        update_battery_button(&btn, &state, detailed, lang);
+    for (btn, lbl, vertical) in buttons {
+        update_battery_button(&btn, &lbl, &state, detailed, lang, vertical);
     }
 }
 
@@ -664,25 +714,37 @@ fn toggle_detailed_all(inner: &Rc<RefCell<BatteryInner>>) {
         let mut st = inner.borrow_mut();
         st.detailed = !st.detailed;
         st.user_toggled = true;
-        st.buttons.retain(|w| w.upgrade().is_some());
-        let buttons: Vec<Button> = st.buttons.iter().filter_map(|w| w.upgrade()).collect();
+        st.buttons
+            .retain(|(b, l, _)| b.upgrade().is_some() && l.upgrade().is_some());
+        let buttons: Vec<(Button, Label, bool)> = st
+            .buttons
+            .iter()
+            .filter_map(|(b, l, v)| Some((b.upgrade()?, l.upgrade()?, *v)))
+            .collect();
         (st.state.clone(), st.detailed, buttons)
     };
 
     let lang = Lang::get();
-    for btn in buttons {
-        update_battery_button(&btn, &state, detailed, lang);
+    for (btn, lbl, vertical) in buttons {
+        update_battery_button(&btn, &lbl, &state, detailed, lang, vertical);
     }
 }
 
-fn update_battery_button(btn: &Button, state: &BatteryState, detailed: bool, lang: Lang) {
+fn update_battery_button(
+    btn: &Button,
+    lbl: &Label,
+    state: &BatteryState,
+    detailed: bool,
+    lang: Lang,
+    vertical: bool,
+) {
     if !state.present {
         btn.set_visible(false);
         return;
     }
 
     btn.set_visible(true);
-    btn.set_label(&format_battery_label(state, detailed, lang));
+    lbl.set_label(&format_battery_label_oriented(state, detailed, lang, vertical));
     btn.set_tooltip_text(Some(&format_battery_tooltip(state, lang)));
 
     btn.remove_css_class("charging");
@@ -788,6 +850,14 @@ mod tests {
         assert_eq!(
             format_battery_label(&st, true, Lang::Ru),
             "󰂁 75% · 1ч 30м"
+        );
+        assert_eq!(
+            format_battery_label_oriented(&st, false, Lang::En, true),
+            "󰂁\n75%"
+        );
+        assert_eq!(
+            format_battery_label_oriented(&st, true, Lang::En, true),
+            "󰂁\n75%\n1:30"
         );
     }
 

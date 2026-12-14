@@ -8,13 +8,17 @@
     )
 )]
 
+use std::collections::BTreeMap;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::OnceLock;
 use std::thread;
 
+use serde_json::Value;
+
 static SINK_TX: OnceLock<Sender<u32>> = OnceLock::new();
 static SOURCE_TX: OnceLock<Sender<u32>> = OnceLock::new();
+static SINK_INPUT_VOL_TX: OnceLock<Sender<(u32, u32)>> = OnceLock::new();
 static AUDIO_CMD_TX: OnceLock<Sender<AudioCmd>> = OnceLock::new();
 
 enum AudioCmd {
@@ -55,6 +59,150 @@ fn spawn_cmd_worker() -> Sender<AudioCmd> {
         }
     });
     tx
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AudioAppStream {
+    pub id: u32,
+    pub name: String,
+    pub media_name: Option<String>,
+    pub volume: u32,
+    pub muted: bool,
+}
+
+fn non_empty_prop<'a>(
+    props: Option<&'a serde_json::Map<String, Value>>,
+    key: &str,
+) -> Option<&'a str> {
+    props
+        .and_then(|m| m.get(key))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+pub fn parse_pactl_sink_inputs_json(raw: &str) -> Vec<AudioAppStream> {
+    let Ok(Value::Array(items)) = serde_json::from_str::<Value>(raw) else {
+        return Vec::new();
+    };
+
+    let mut streams = Vec::with_capacity(items.len());
+    for item in items {
+        let Some(id_u64) = item.get("index").and_then(Value::as_u64) else {
+            continue;
+        };
+        let Ok(id) = u32::try_from(id_u64) else {
+            continue;
+        };
+
+        let muted = item.get("mute").and_then(Value::as_bool).unwrap_or(false);
+        let props = item.get("properties").and_then(Value::as_object);
+
+        let name = non_empty_prop(props, "application.name")
+            .or_else(|| non_empty_prop(props, "application.process.binary"))
+            .or_else(|| non_empty_prop(props, "media.name"))
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("App #{id}"));
+
+        let media_name = non_empty_prop(props, "media.name")
+            .filter(|m| {
+                !m.eq_ignore_ascii_case(&name)
+                    && !m.eq_ignore_ascii_case("Playback")
+                    && !m.eq_ignore_ascii_case("AudioStream")
+            })
+            .map(str::to_string);
+
+        let volume = item
+            .get("volume")
+            .and_then(Value::as_object)
+            .and_then(|vol_map| {
+                vol_map
+                    .values()
+                    .filter_map(|ch| {
+                        ch.get("value_percent")
+                            .and_then(Value::as_str)
+                            .and_then(|s| s.trim().trim_end_matches('%').trim().parse::<u32>().ok())
+                    })
+                    .max()
+            })
+            .map(|v| v.clamp(0, 150))
+            .unwrap_or(100);
+
+        streams.push(AudioAppStream {
+            id,
+            name,
+            media_name,
+            volume,
+            muted,
+        });
+    }
+
+    streams.sort_by(|a, b| {
+        a.name
+            .to_lowercase()
+            .cmp(&b.name.to_lowercase())
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    streams
+}
+
+pub fn list_sink_inputs() -> Vec<AudioAppStream> {
+    let Ok(output) = Command::new("timeout")
+        .args(["2", "pactl", "-f", "json", "list", "sink-inputs"])
+        .env("LC_ALL", "C.UTF-8")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+    else {
+        return Vec::new();
+    };
+    if !output.status.success() {
+        return Vec::new();
+    }
+    let raw = String::from_utf8_lossy(&output.stdout);
+    parse_pactl_sink_inputs_json(&raw)
+}
+
+fn spawn_sink_input_volume_worker() -> Sender<(u32, u32)> {
+    let (tx, rx) = channel::<(u32, u32)>();
+    thread::spawn(move || {
+        while let Ok((id, pct)) = rx.recv() {
+            let mut latest = BTreeMap::new();
+            latest.insert(id, pct.clamp(0, 150));
+            while let Ok((next_id, next_pct)) = rx.try_recv() {
+                latest.insert(next_id, next_pct.clamp(0, 150));
+            }
+            for (target_id, target_pct) in latest {
+                let _ = Command::new("timeout")
+                    .args([
+                        "2",
+                        "pactl",
+                        "set-sink-input-volume",
+                        &target_id.to_string(),
+                        &format!("{target_pct}%"),
+                    ])
+                    .env("LC_ALL", "C.UTF-8")
+                    .stdin(Stdio::null())
+                    .stderr(Stdio::null())
+                    .output();
+            }
+        }
+    });
+    tx
+}
+
+pub fn set_sink_input_volume(id: u32, pct: u32) {
+    let tx = SINK_INPUT_VOL_TX.get_or_init(spawn_sink_input_volume_worker);
+    let _ = tx.send((id, pct.clamp(0, 150)));
+}
+
+pub fn toggle_sink_input_mute_sync(id: u32) {
+    let _ = Command::new("timeout")
+        .args(["2", "pactl", "set-sink-input-mute", &id.to_string(), "toggle"])
+        .env("LC_ALL", "C.UTF-8")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output();
 }
 
 #[derive(Clone, Debug)]
@@ -342,5 +490,111 @@ Audio
         assert_eq!(sources[0].id, 60);
         assert_eq!(sources[0].name, "Studio Mic [Cardioid]");
         assert!(sources[0].is_default);
+    }
+
+    #[test]
+    fn test_parse_pactl_sink_inputs_json_valid_fallbacks_and_sorting() {
+        let sample = r#"[
+            {
+                "index": 42,
+                "mute": false,
+                "volume": {
+                    "front-left": { "value_percent": " 65% " },
+                    "front-right": { "value_percent": "80%" }
+                },
+                "properties": {
+                    "application.name": "Firefox",
+                    "media.name": "YouTube - Music"
+                }
+            },
+            {
+                "index": 12,
+                "mute": true,
+                "volume": {
+                    "mono": { "value_percent": "175%" }
+                },
+                "properties": {
+                    "application.name": "  ",
+                    "application.process.binary": "mpv",
+                    "media.name": "Playback"
+                }
+            },
+            {
+                "index": 7,
+                "mute": false,
+                "volume": {},
+                "properties": {
+                    "media.name": "Discord Voice"
+                }
+            },
+            {
+                "index": 99,
+                "mute": false,
+                "properties": {
+                    "application.name": "AudioStream",
+                    "media.name": "AudioStream"
+                }
+            },
+            {
+                "mute": false,
+                "properties": {
+                    "application.name": "MissingIndex"
+                }
+            }
+        ]"#;
+
+        let streams = parse_pactl_sink_inputs_json(sample);
+        assert_eq!(
+            streams,
+            vec![
+                AudioAppStream {
+                    id: 99,
+                    name: "AudioStream".to_string(),
+                    media_name: None,
+                    volume: 100,
+                    muted: false,
+                },
+                AudioAppStream {
+                    id: 7,
+                    name: "Discord Voice".to_string(),
+                    media_name: None,
+                    volume: 100,
+                    muted: false,
+                },
+                AudioAppStream {
+                    id: 42,
+                    name: "Firefox".to_string(),
+                    media_name: Some("YouTube - Music".to_string()),
+                    volume: 80,
+                    muted: false,
+                },
+                AudioAppStream {
+                    id: 12,
+                    name: "mpv".to_string(),
+                    media_name: None,
+                    volume: 150,
+                    muted: true,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn test_parse_pactl_sink_inputs_json_fallback_app_id_and_invalid_inputs() {
+        let no_props = r#"[{"index": 5, "mute": false, "volume": {"mono": {"value_percent": "125%"}}}]"#;
+        assert_eq!(
+            parse_pactl_sink_inputs_json(no_props),
+            vec![AudioAppStream {
+                id: 5,
+                name: "App #5".to_string(),
+                media_name: None,
+                volume: 125,
+                muted: false,
+            }]
+        );
+
+        assert!(parse_pactl_sink_inputs_json("[]").is_empty());
+        assert!(parse_pactl_sink_inputs_json("not json").is_empty());
+        assert!(parse_pactl_sink_inputs_json("{}").is_empty());
     }
 }

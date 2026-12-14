@@ -1,4 +1,5 @@
 pub mod apps;
+pub mod cursor_fonts;
 pub mod hardware;
 pub mod locale;
 pub mod monitors;
@@ -9,6 +10,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 pub use apps::*;
+pub use cursor_fonts::*;
 pub use hardware::*;
 pub use locale::*;
 pub use monitors::*;

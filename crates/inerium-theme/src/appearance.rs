@@ -27,6 +27,16 @@ const DEFAULT_BLUR_SIZE: u32 = 6;
 const DEFAULT_BLUR_PASSES: u32 = 3;
 const DEFAULT_ACTIVE_OPACITY: f32 = 0.96;
 const DEFAULT_INACTIVE_OPACITY: f32 = 0.88;
+pub const DEFAULT_BORDER_GRADIENT: bool = true;
+pub const DEFAULT_BORDER_GRADIENT_ANGLE: u16 = 45;
+
+fn default_border_gradient() -> bool {
+    DEFAULT_BORDER_GRADIENT
+}
+
+fn default_border_gradient_angle() -> u16 {
+    DEFAULT_BORDER_GRADIENT_ANGLE
+}
 
 /// Persistent user appearance overrides for Hyprland geometry and theme accent.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -43,6 +53,22 @@ pub struct AppearanceConfig {
     pub inactive_opacity: f32,
     #[serde(default)]
     pub accent_overrides: BTreeMap<String, String>,
+    #[serde(default)]
+    pub font_ui: Option<String>,
+    #[serde(default)]
+    pub font_mono: Option<String>,
+    #[serde(default)]
+    pub font_size: Option<f32>,
+    #[serde(default)]
+    pub cursor_theme: Option<String>,
+    #[serde(default)]
+    pub cursor_size: Option<u32>,
+    #[serde(default = "default_border_gradient")]
+    pub border_gradient: bool,
+    #[serde(default = "default_border_gradient_angle")]
+    pub border_gradient_angle: u16,
+    #[serde(default)]
+    pub border_secondary_overrides: BTreeMap<String, String>,
 }
 
 impl Default for AppearanceConfig {
@@ -58,8 +84,46 @@ impl Default for AppearanceConfig {
             active_opacity: DEFAULT_ACTIVE_OPACITY,
             inactive_opacity: DEFAULT_INACTIVE_OPACITY,
             accent_overrides: BTreeMap::new(),
+            font_ui: None,
+            font_mono: None,
+            font_size: None,
+            cursor_theme: None,
+            cursor_size: None,
+            border_gradient: DEFAULT_BORDER_GRADIENT,
+            border_gradient_angle: DEFAULT_BORDER_GRADIENT_ANGLE,
+            border_secondary_overrides: BTreeMap::new(),
         }
     }
+}
+
+/// Validates and normalizes a font family name, rejecting empty or unsafe characters.
+pub fn normalize_font_name(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.contains("*/")
+        || trimmed.chars().any(|c| {
+            c.is_control() || matches!(c, '"' | '\'' | ';' | '\\' | ',' | '=')
+        })
+    {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
+/// Validates and normalizes a cursor theme name, rejecting empty, path-traversal, or unsafe characters.
+pub fn normalize_cursor_theme(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.contains("..")
+        || trimmed.chars().any(|c| {
+            c.is_control()
+                || c.is_whitespace()
+                || matches!(c, '/' | '\\' | '"' | '\'' | ';' | '=')
+        })
+    {
+        return None;
+    }
+    Some(trimmed.to_string())
 }
 
 /// Validates and normalizes `#RGB` or `#RRGGBB` (with or without `#`) into lowercase `#rrggbb`.
@@ -106,6 +170,18 @@ impl AppearanceConfig {
             .filter_map(|(id, val)| normalize_accent_hex(val).map(|hex| (id.clone(), hex)))
             .collect();
 
+        let border_secondary_overrides = self
+            .border_secondary_overrides
+            .iter()
+            .filter_map(|(id, val)| {
+                let trimmed_id = id.trim();
+                if trimmed_id.is_empty() || !crate::loader::is_valid_theme_id(trimmed_id) {
+                    return None;
+                }
+                normalize_accent_hex(val).map(|hex| (trimmed_id.to_string(), hex))
+            })
+            .collect();
+
         Self {
             gaps_in: self.gaps_in.clamp(0, 24),
             gaps_out: self.gaps_out.clamp(0, 32),
@@ -122,6 +198,20 @@ impl AppearanceConfig {
                 DEFAULT_INACTIVE_OPACITY,
             ),
             accent_overrides,
+            font_ui: self.font_ui.as_deref().and_then(normalize_font_name),
+            font_mono: self.font_mono.as_deref().and_then(normalize_font_name),
+            font_size: self
+                .font_size
+                .filter(|v| v.is_finite())
+                .map(|v| (v.clamp(8.0, 18.0) * 2.0).round() / 2.0),
+            cursor_theme: self
+                .cursor_theme
+                .as_deref()
+                .and_then(normalize_cursor_theme),
+            cursor_size: self.cursor_size.map(|s| s.clamp(16, 64)),
+            border_gradient: self.border_gradient,
+            border_gradient_angle: self.border_gradient_angle.min(360),
+            border_secondary_overrides,
         }
     }
 
@@ -263,17 +353,66 @@ pub fn apply_accent_override<'a>(
     Cow::Owned(overridden)
 }
 
+/// Applies accent and typography overrides from `cfg` onto `theme`, borrowing when nothing applies.
+pub fn apply_appearance_overrides<'a>(
+    theme: &'a ThemeConfig,
+    cfg: &AppearanceConfig,
+) -> Cow<'a, ThemeConfig> {
+    let mut cow = apply_accent_override(theme, cfg);
+    let norm = cfg.normalized();
+    let secondary_override = norm.border_secondary_overrides.get(&theme.theme.id);
+    let has_typography =
+        norm.font_ui.is_some() || norm.font_mono.is_some() || norm.font_size.is_some();
+
+    if !has_typography && secondary_override.is_none() {
+        return cow;
+    }
+
+    let owned = cow.to_mut();
+    if let Some(hex) = secondary_override {
+        owned.palette.border_active_secondary = Some(hex.clone());
+    }
+    if has_typography {
+        let typo = owned
+            .typography
+            .get_or_insert_with(crate::model::Typography::default);
+        if let Some(ui) = norm.font_ui {
+            typo.font_ui = Some(ui);
+        }
+        if let Some(mono) = norm.font_mono {
+            typo.font_mono = Some(mono);
+        }
+        if let Some(size) = norm.font_size {
+            typo.font_size = Some(size);
+        }
+    }
+    cow
+}
+
 /// Generates Hyprland Lua configuration (`hl.config(...)`) for geometry and blur settings.
 pub fn emit_appearance_lua(cfg: &AppearanceConfig) -> String {
     let c = cfg.normalized();
     let blur_enabled = if c.blur_enabled { "true" } else { "false" };
+    let active_border = if c.border_gradient {
+        format!(
+            "{{\n                colors = {{ border_active_2, border_active_1 }},\n                angle = {},\n            }}",
+            c.border_gradient_angle
+        )
+    } else {
+        "border_active_1".to_string()
+    };
     format!(
         "-- Generated by inerium-theme. Do not edit manually.\n\
+local border_active_1 = INERIUM_BORDER_ACTIVE or INERIUM_DRAGON_GRAY or INERIUM_BORDER or \"rgba(727169ff)\"\n\
+local border_active_2 = INERIUM_BORDER_ACTIVE_SECONDARY or border_active_1\n\
 hl.config({{\n\
     general = {{\n\
         gaps_in = {},\n\
         gaps_out = {},\n\
         border_size = {},\n\
+        col = {{\n\
+            active_border = {},\n\
+        }},\n\
     }},\n\
     decoration = {{\n\
         rounding = {},\n\
@@ -289,6 +428,7 @@ hl.config({{\n\
         c.gaps_in,
         c.gaps_out,
         c.border_size,
+        active_border,
         c.rounding,
         c.active_opacity,
         c.inactive_opacity,
@@ -353,11 +493,20 @@ pub fn write_appearance_css(cfg: &AppearanceConfig) -> Result<(), String> {
 pub fn build_hyprctl_eval_code(cfg: &AppearanceConfig) -> String {
     let c = cfg.normalized();
     let blur_enabled = if c.blur_enabled { "true" } else { "false" };
+    let active_border = if c.border_gradient {
+        format!(
+            "{{ colors = {{ b2, b1 }}, angle = {} }}",
+            c.border_gradient_angle
+        )
+    } else {
+        "b1".to_string()
+    };
     format!(
-        "hl.config({{ general = {{ gaps_in = {}, gaps_out = {}, border_size = {} }}, decoration = {{ rounding = {}, active_opacity = {:.2}, inactive_opacity = {:.2}, blur = {{ enabled = {}, size = {}, passes = {} }} }} }})",
+        "local b1 = INERIUM_BORDER_ACTIVE or INERIUM_DRAGON_GRAY or INERIUM_BORDER or \"rgba(727169ff)\"; local b2 = INERIUM_BORDER_ACTIVE_SECONDARY or b1; hl.config({{ general = {{ gaps_in = {}, gaps_out = {}, border_size = {}, col = {{ active_border = {} }} }}, decoration = {{ rounding = {}, active_opacity = {:.2}, inactive_opacity = {:.2}, blur = {{ enabled = {}, size = {}, passes = {} }} }} }})",
         c.gaps_in,
         c.gaps_out,
         c.border_size,
+        active_border,
         c.rounding,
         c.active_opacity,
         c.inactive_opacity,
@@ -414,6 +563,7 @@ mod tests {
             active_opacity: f32::NAN,
             inactive_opacity: f32::INFINITY,
             accent_overrides: raw_overrides,
+            ..Default::default()
         }
         .normalized();
 
@@ -489,6 +639,7 @@ accent_light = "#0088ff"
             active_opacity: 0.92,
             inactive_opacity: 0.80,
             accent_overrides: overrides,
+            ..Default::default()
         };
 
         save_appearance_config_to(&path, &cfg).unwrap();
@@ -569,6 +720,7 @@ accent_light = "#0088ff"
             active_opacity: 0.95,
             inactive_opacity: 0.85,
             accent_overrides: BTreeMap::new(),
+            ..Default::default()
         };
 
         let lua = emit_appearance_lua(&cfg);
@@ -582,14 +734,15 @@ accent_light = "#0088ff"
         assert!(lua.contains("enabled = false,"));
         assert!(lua.contains("size = 7,"));
         assert!(lua.contains("passes = 4,"));
-        assert!(!lua.contains("col"));
+        assert!(lua.contains("active_border = {"));
+        assert!(!lua.contains("inactive_border"));
         assert!(!lua.contains("shadow"));
         assert!(!lua.contains("fullscreen_opacity"));
         assert!(!lua.contains("dim_special"));
 
         let eval = build_hyprctl_eval_code(&cfg);
         assert!(!eval.contains('\n'));
-        assert!(eval.starts_with("hl.config({"));
+        assert!(eval.contains("hl.config({"));
         assert!(eval.contains("gaps_in = 5"));
         assert!(eval.contains("gaps_out = 10"));
         assert!(eval.contains("border_size = 2"));
@@ -660,5 +813,173 @@ accent_light = "#0088ff"
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn normalize_font_and_cursor_reject_unsafe_inputs() {
+        assert_eq!(normalize_font_name("  Inter  ").as_deref(), Some("Inter"));
+        assert_eq!(
+            normalize_font_name("JetBrainsMono Nerd Font").as_deref(),
+            Some("JetBrainsMono Nerd Font")
+        );
+        assert!(normalize_font_name("   ").is_none());
+        assert!(normalize_font_name("Inter;rm -rf").is_none());
+        assert!(normalize_font_name("Inter\"Bold").is_none());
+        assert!(normalize_font_name("Inter/*comment*/").is_none());
+        assert!(normalize_font_name("Inter=10").is_none());
+
+        assert_eq!(
+            normalize_cursor_theme("  Bibata-Modern-Ice  ").as_deref(),
+            Some("Bibata-Modern-Ice")
+        );
+        assert!(normalize_cursor_theme("").is_none());
+        assert!(normalize_cursor_theme("bad theme").is_none());
+        assert!(normalize_cursor_theme("../evil").is_none());
+        assert!(normalize_cursor_theme("a/b").is_none());
+        assert!(normalize_cursor_theme("a=b").is_none());
+    }
+
+    #[test]
+    fn appearance_config_font_cursor_normalization_and_toml_roundtrip() {
+        let cfg = AppearanceConfig {
+            font_ui: Some("  Inter  ".to_string()),
+            font_mono: Some("bad;font".to_string()),
+            font_size: Some(11.3),
+            cursor_theme: Some("Bibata-Modern-Classic".to_string()),
+            cursor_size: Some(80),
+            ..Default::default()
+        };
+        let norm = cfg.normalized();
+        assert_eq!(norm.font_ui.as_deref(), Some("Inter"));
+        assert!(norm.font_mono.is_none());
+        assert_eq!(norm.font_size, Some(11.5));
+        assert_eq!(norm.cursor_theme.as_deref(), Some("Bibata-Modern-Classic"));
+        assert_eq!(norm.cursor_size, Some(64));
+
+        let toml_str = toml::to_string_pretty(&norm).unwrap();
+        let parsed: AppearanceConfig = toml::from_str(&toml_str).unwrap();
+        assert_eq!(parsed, norm);
+
+        // Backward compatibility with legacy appearance.toml without font/cursor keys
+        let legacy: AppearanceConfig = toml::from_str("gaps_in = 6\n").unwrap();
+        assert_eq!(legacy.gaps_in, 6);
+        assert!(legacy.font_ui.is_none());
+        assert!(legacy.cursor_theme.is_none());
+    }
+
+    #[test]
+    fn apply_appearance_overrides_borrows_without_overrides_and_preserves_base_fields() {
+        let mut theme = crate::loader::get_fallback_theme(true);
+        theme.typography = Some(crate::model::Typography {
+            font_ui: Some("Cantarell".to_string()),
+            font_mono: Some("Fira Code".to_string()),
+            font_size: Some(10.0),
+        });
+
+        let empty_cfg = AppearanceConfig::default();
+        assert!(matches!(
+            apply_appearance_overrides(&theme, &empty_cfg),
+            Cow::Borrowed(_)
+        ));
+
+        let partial_cfg = AppearanceConfig {
+            font_ui: Some("Inter".to_string()),
+            font_size: Some(12.2),
+            ..Default::default()
+        };
+        let overridden = apply_appearance_overrides(&theme, &partial_cfg);
+        assert!(matches!(overridden, Cow::Owned(_)));
+        let typo = overridden.typography.as_ref().unwrap();
+        assert_eq!(typo.font_ui.as_deref(), Some("Inter"));
+        assert_eq!(typo.font_mono.as_deref(), Some("Fira Code"));
+        assert_eq!(typo.font_size, Some(12.0));
+    }
+
+    #[test]
+    fn legacy_appearance_toml_defaults_border_gradient_fields() {
+        let legacy: AppearanceConfig = toml::from_str("gaps_in = 8\n").unwrap();
+        assert!(legacy.border_gradient);
+        assert_eq!(legacy.border_gradient_angle, 45);
+        assert!(legacy.border_secondary_overrides.is_empty());
+    }
+
+    #[test]
+    fn normalized_clamps_border_gradient_angle_and_filters_secondary_overrides() {
+        let mut overrides = BTreeMap::new();
+        overrides.insert(" kanagawa-dragon ".to_string(), "#ABC".to_string());
+        overrides.insert("invalid theme".to_string(), "#112233".to_string());
+        overrides.insert("nord".to_string(), "not-a-hex".to_string());
+
+        let cfg = AppearanceConfig {
+            border_gradient: false,
+            border_gradient_angle: 720,
+            border_secondary_overrides: overrides,
+            ..Default::default()
+        };
+        let norm = cfg.normalized();
+        assert!(!norm.border_gradient);
+        assert_eq!(norm.border_gradient_angle, 360);
+        assert_eq!(
+            norm.border_secondary_overrides.get("kanagawa-dragon").map(String::as_str),
+            Some("#aabbcc")
+        );
+        assert_eq!(norm.border_secondary_overrides.len(), 1);
+    }
+
+    #[test]
+    fn apply_appearance_overrides_applies_border_secondary_only_for_matching_theme() {
+        let theme = crate::loader::get_fallback_theme(true);
+        let mut overrides = BTreeMap::new();
+        overrides.insert(theme.theme.id.clone(), "ff00aa".to_string());
+
+        let cfg = AppearanceConfig {
+            border_secondary_overrides: overrides,
+            ..Default::default()
+        };
+        let applied = apply_appearance_overrides(&theme, &cfg);
+        assert!(matches!(applied, Cow::Owned(_)));
+        assert_eq!(
+            applied.palette.border_active_secondary.as_deref(),
+            Some("#ff00aa")
+        );
+
+        let mut other_overrides = BTreeMap::new();
+        other_overrides.insert("other-theme-id".to_string(), "#112233".to_string());
+        let other_cfg = AppearanceConfig {
+            border_secondary_overrides: other_overrides,
+            ..Default::default()
+        };
+        assert!(matches!(
+            apply_appearance_overrides(&theme, &other_cfg),
+            Cow::Borrowed(_)
+        ));
+    }
+
+    #[test]
+    fn emit_lua_and_hyprctl_eval_reflect_border_gradient_setting() {
+        let grad_cfg = AppearanceConfig {
+            border_gradient: true,
+            border_gradient_angle: 135,
+            ..Default::default()
+        };
+        let lua_grad = emit_appearance_lua(&grad_cfg);
+        assert!(lua_grad.contains("colors = { border_active_2, border_active_1 }"));
+        assert!(lua_grad.contains("angle = 135"));
+
+        let eval_grad = build_hyprctl_eval_code(&grad_cfg);
+        assert!(eval_grad.contains("colors = { b2, b1 }, angle = 135"));
+
+        let solid_cfg = AppearanceConfig {
+            border_gradient: false,
+            border_gradient_angle: 135,
+            ..Default::default()
+        };
+        let lua_solid = emit_appearance_lua(&solid_cfg);
+        assert!(lua_solid.contains("active_border = border_active_1,"));
+        assert!(!lua_solid.contains("angle ="));
+
+        let eval_solid = build_hyprctl_eval_code(&solid_cfg);
+        assert!(eval_solid.contains("col = { active_border = b1 }"));
+        assert!(!eval_solid.contains("angle ="));
     }
 }

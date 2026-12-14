@@ -70,6 +70,15 @@ pub enum BarPosition {
     #[default]
     Top,
     Bottom,
+    Left,
+    Right,
+}
+
+impl BarPosition {
+    /// Returns `true` when the bar is anchored to the left or right screen edge.
+    pub fn is_vertical(self) -> bool {
+        matches!(self, Self::Left | Self::Right)
+    }
 }
 
 /// Global bar geometry and appearance settings (`[bar]`).
@@ -963,5 +972,42 @@ signal = "custom-sig"
         assert_eq!(resolve_distro_glyph("arco"), Some(""));
         assert_eq!(resolve_distro_glyph("linux"), Some(""));
         assert_eq!(resolve_distro_glyph("unknown-distro"), None);
+    }
+
+    #[test]
+    fn bar_position_vertical_variants_and_roundtrip() {
+        assert!(!BarPosition::Top.is_vertical());
+        assert!(!BarPosition::Bottom.is_vertical());
+        assert!(BarPosition::Left.is_vertical());
+        assert!(BarPosition::Right.is_vertical());
+
+        let raw = r#"
+[bar]
+position = "left"
+height = 44
+margin_x = 6
+margin_top = 8
+margin_bottom = 10
+
+[outputs."DP-1"]
+position = "right"
+height = 48
+"#;
+        let cfg = parse_bar_toml(raw).expect("vertical bar TOML should parse");
+        assert_eq!(cfg.bar.position, BarPosition::Left);
+        assert!(cfg.bar.position.is_vertical());
+        assert_eq!(cfg.bar.height, 44);
+
+        let dp = cfg.resolve_for_output("DP-1");
+        assert_eq!(dp.position, BarPosition::Right);
+        assert!(dp.position.is_vertical());
+        assert_eq!(dp.height, 48);
+        assert_eq!(dp.margin_x, 6);
+        assert_eq!(dp.margin_top, 8);
+        assert_eq!(dp.margin_bottom, 10);
+
+        let serialized = toml::to_string(&cfg).expect("serialize vertical bar config");
+        let reparsed = parse_bar_toml(&serialized).expect("reparse serialized vertical bar config");
+        assert_eq!(reparsed, cfg);
     }
 }

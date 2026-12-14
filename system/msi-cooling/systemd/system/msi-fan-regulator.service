@@ -1,12 +1,15 @@
 [Unit]
 Description=Software fan regulator for MSI Bravo 15 C7VE (EC ignores CPU temperature)
-After=systemd-modules-load.service local-fs.target
+After=systemd-modules-load.service sys-kernel-debug.mount local-fs.target
+Before=display-manager.service
+RequiresMountsFor=/sys/kernel/debug
 StartLimitIntervalSec=0
 
 [Service]
 Type=simple
+OOMScoreAdjust=-900
 ExecStartPre=/usr/bin/modprobe msi-ec
-ExecStartPre=/usr/bin/modprobe ec_sys write_support=1
+ExecStartPre=/bin/sh -c 'if [ "$(cat /sys/module/ec_sys/parameters/write_support 2>/dev/null)" != "Y" ]; then /usr/bin/modprobe -r ec_sys 2>/dev/null || true; /usr/bin/modprobe ec_sys write_support=1; fi'
 ExecStart=/usr/bin/msi-fan-regulator
 Restart=always
 RestartSec=2

@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use gtk4::prelude::*;
 use gtk4::{
-    Box as GtkBox, Button, EventControllerScroll, EventControllerScrollFlags, GestureClick,
+    Box as GtkBox, Button, EventControllerScroll, EventControllerScrollFlags, GestureClick, Label,
 };
 use inerium_i18n::Lang;
 
@@ -155,10 +155,11 @@ pub fn parse_wpctl_inspect(raw: &str) -> (String, SinkKind) {
     (description, kind)
 }
 
-/// Formats the bar button label for `state`.
-pub fn format_audio_label(state: &AudioState) -> String {
+/// Formats the bar button label for `state` in horizontal or vertical mode.
+pub fn format_audio_label_oriented(state: &AudioState, vertical: bool) -> String {
+    let sep = if vertical { '\n' } else { ' ' };
     if !state.available {
-        return format!("{ICON_MUTED} --");
+        return format!("{ICON_MUTED}{sep}--");
     }
 
     let icon = if state.muted {
@@ -179,7 +180,13 @@ pub fn format_audio_label(state: &AudioState) -> String {
         }
     };
 
-    format!("{icon} {}%", state.volume)
+    format!("{icon}{sep}{}%", state.volume)
+}
+
+/// Formats the bar button label for `state`.
+#[allow(dead_code)]
+pub fn format_audio_label(state: &AudioState) -> String {
+    format_audio_label_oriented(state, false)
 }
 
 /// Formats the localized Waybar-parity tooltip for `state`.
@@ -369,7 +376,7 @@ fn run_query_loop(
 
 struct AudioInner {
     state: AudioState,
-    buttons: Vec<glib::WeakRef<Button>>,
+    buttons: Vec<(glib::WeakRef<Button>, glib::WeakRef<Label>, bool)>,
     trigger_tx: Option<mpsc::Sender<()>>,
     stop: Arc<AtomicBool>,
     child_slot: Arc<Mutex<Option<Child>>>,
@@ -458,6 +465,12 @@ impl AudioController {
 
     /// Creates and attaches an audio button to `container` for a monitor bar window.
     pub fn attach(&self, ctx: &BarWindowContext, container: &GtkBox, in_group: bool) {
+        let vertical = ctx.resolved.position.is_vertical();
+        let lbl = Label::new(None);
+        if vertical {
+            lbl.set_justify(gtk4::Justification::Center);
+        }
+
         let btn = Button::builder()
             .focusable(false)
             .css_classes([
@@ -465,8 +478,9 @@ impl AudioController {
                 "audio-btn",
             ])
             .build();
+        btn.set_child(Some(&lbl));
 
-        self.register_button(&btn);
+        self.register_button(&btn, &lbl, vertical);
 
         let mod_cfg = ctx.config.modules.get("audio").cloned();
 
@@ -474,18 +488,22 @@ impl AudioController {
         let win_lmb = ctx.window.downgrade();
         let btn_lmb = btn.downgrade();
         let conn_lmb = ctx.connector.clone();
-        let margin_x = ctx.resolved.margin_x;
-        let edge = ctx.resolved.position;
+        let resolved_lmb = ctx.resolved.clone();
         btn.connect_clicked(move |_| {
             if let Some(ref cmd) = lmb_cmd {
                 ipc::spawn_shell_action(cmd);
                 return;
             }
-            let center_x = win_lmb
+            let anchor = win_lmb
                 .upgrade()
                 .zip(btn_lmb.upgrade())
-                .and_then(|(w, b)| super::widget_monitor_center_x(&w, &b, margin_x));
-            ipc::send_popup_command_async("audio", center_x, Some(&conn_lmb), edge);
+                .and_then(|(w, b)| super::widget_popup_anchor(&w, &b, &resolved_lmb));
+            ipc::send_popup_command_anchored_async(
+                "audio",
+                anchor,
+                Some(&conn_lmb),
+                resolved_lmb.position,
+            );
         });
 
         let rmb_cmd = mod_cfg
@@ -548,8 +566,9 @@ impl AudioController {
     pub fn refresh_locale(&self) {
         let (state, buttons) = {
             let mut st = self.inner.borrow_mut();
-            st.buttons.retain(|w| w.upgrade().is_some());
-            let buttons: Vec<Button> = st.buttons.iter().filter_map(|w| w.upgrade()).collect();
+            st.buttons
+                .retain(|(b, l, _)| b.upgrade().is_some() && l.upgrade().is_some());
+            let buttons: Vec<Button> = st.buttons.iter().filter_map(|(b, _, _)| b.upgrade()).collect();
             (st.state.clone(), buttons)
         };
         let tooltip = format_audio_tooltip(&state, Lang::get());
@@ -558,33 +577,45 @@ impl AudioController {
         }
     }
 
-    fn register_button(&self, btn: &Button) {
+    fn register_button(&self, btn: &Button, lbl: &Label, vertical: bool) {
         let state = {
             let mut st = self.inner.borrow_mut();
-            st.buttons.retain(|w| w.upgrade().is_some());
-            st.buttons.push(btn.downgrade());
+            st.buttons
+                .retain(|(b, l, _)| b.upgrade().is_some() && l.upgrade().is_some());
+            st.buttons
+                .push((btn.downgrade(), lbl.downgrade(), vertical));
             st.state.clone()
         };
-        update_audio_button(btn, &state, Lang::get());
+        update_audio_button(btn, lbl, &state, Lang::get(), vertical);
     }
 }
 
 fn apply_audio_state(inner: &Rc<RefCell<AudioInner>>, state: AudioState) {
-    let buttons: Vec<Button> = {
+    let buttons: Vec<(Button, Label, bool)> = {
         let mut st = inner.borrow_mut();
         st.state = state.clone();
-        st.buttons.retain(|w| w.upgrade().is_some());
-        st.buttons.iter().filter_map(|w| w.upgrade()).collect()
+        st.buttons
+            .retain(|(b, l, _)| b.upgrade().is_some() && l.upgrade().is_some());
+        st.buttons
+            .iter()
+            .filter_map(|(b, l, v)| Some((b.upgrade()?, l.upgrade()?, *v)))
+            .collect()
     };
 
     let lang = Lang::get();
-    for btn in buttons {
-        update_audio_button(&btn, &state, lang);
+    for (btn, lbl, vertical) in buttons {
+        update_audio_button(&btn, &lbl, &state, lang, vertical);
     }
 }
 
-fn update_audio_button(btn: &Button, state: &AudioState, lang: Lang) {
-    btn.set_label(&format_audio_label(state));
+fn update_audio_button(
+    btn: &Button,
+    lbl: &Label,
+    state: &AudioState,
+    lang: Lang,
+    vertical: bool,
+) {
+    lbl.set_label(&format_audio_label_oriented(state, vertical));
     if state.muted || !state.available {
         btn.add_css_class("muted");
     } else {
@@ -705,6 +736,19 @@ id 84, type PipeWire:Interface:Node
 
         st.muted = true;
         assert_eq!(format_audio_label(&st), "󰝟 85%");
+    }
+
+    #[test]
+    fn format_audio_label_oriented_vertical() {
+        let mut st = AudioState::default();
+        assert_eq!(format_audio_label_oriented(&st, true), "󰝟\n--");
+
+        st.available = true;
+        st.muted = false;
+        st.volume = 65;
+        st.kind = SinkKind::Speaker;
+        assert_eq!(format_audio_label_oriented(&st, true), "󰖀\n65%");
+        assert_eq!(format_audio_label_oriented(&st, false), "󰖀 65%");
     }
 
     #[test]

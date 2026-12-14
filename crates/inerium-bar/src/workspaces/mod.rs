@@ -33,6 +33,7 @@ struct RawClient {
 struct MonitorWsView {
     connector: String,
     container: glib::WeakRef<GtkBox>,
+    vertical: bool,
     last_items: Vec<WorkspaceItem>,
 }
 
@@ -95,9 +96,14 @@ impl WorkspacesController {
     }
 
     /// Attaches a workspace island widget to `left_box` for the given monitor `connector`.
-    pub fn attach(&self, connector: &str, left_box: &GtkBox) {
+    pub fn attach(&self, connector: &str, left_box: &GtkBox, vertical: bool) {
+        let orientation = if vertical {
+            Orientation::Vertical
+        } else {
+            Orientation::Horizontal
+        };
         let island = GtkBox::builder()
-            .orientation(Orientation::Horizontal)
+            .orientation(orientation)
             .css_classes(["bar-island", "workspaces-island"])
             .build();
 
@@ -137,7 +143,7 @@ impl WorkspacesController {
         });
         island.add_controller(scroll);
 
-        rebuild_buttons(&island, &initial_items, &cmd_tx, &weak_inner);
+        rebuild_buttons(&island, &initial_items, &cmd_tx, &weak_inner, vertical);
         left_box.append(&island);
 
         let mut st = self.inner.borrow_mut();
@@ -145,6 +151,7 @@ impl WorkspacesController {
         st.views.push(MonitorWsView {
             connector: connector.to_string(),
             container: island.downgrade(),
+            vertical,
             last_items: initial_items,
         });
     }
@@ -162,7 +169,7 @@ fn apply_snapshot(inner: &Rc<RefCell<ControllerInner>>, snapshot: WorkspaceSnaps
             ref cmd_tx,
         } = *st;
 
-        let mut updates: Vec<(GtkBox, Vec<WorkspaceItem>)> = Vec::new();
+        let mut updates: Vec<(GtkBox, Vec<WorkspaceItem>, bool)> = Vec::new();
         for view in views {
             let items = snap
                 .by_monitor
@@ -173,15 +180,15 @@ fn apply_snapshot(inner: &Rc<RefCell<ControllerInner>>, snapshot: WorkspaceSnaps
                 && let Some(container) = view.container.upgrade()
             {
                 view.last_items = items.clone();
-                updates.push((container, items));
+                updates.push((container, items, view.vertical));
             }
         }
         (updates, cmd_tx.clone())
     };
 
     let weak_inner = Rc::downgrade(inner);
-    for (container, items) in updates {
-        rebuild_buttons(&container, &items, &cmd_tx, &weak_inner);
+    for (container, items, vertical) in updates {
+        rebuild_buttons(&container, &items, &cmd_tx, &weak_inner, vertical);
     }
 }
 
@@ -190,13 +197,19 @@ fn rebuild_buttons(
     items: &[WorkspaceItem],
     cmd_tx: &mpsc::Sender<String>,
     weak_inner: &Weak<RefCell<ControllerInner>>,
+    vertical: bool,
 ) {
     while let Some(child) = container.first_child() {
         container.remove(&child);
     }
 
     for item in items {
-        let btn = Button::with_label(&item.label);
+        let label = if vertical && item.is_special {
+            "\u{f05b2}"
+        } else {
+            item.label.as_str()
+        };
+        let btn = Button::with_label(label);
         btn.set_focusable(false);
 
         let mut classes = vec!["ws-btn"];

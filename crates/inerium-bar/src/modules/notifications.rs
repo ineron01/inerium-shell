@@ -14,7 +14,7 @@ use std::sync::mpsc;
 use std::thread::JoinHandle;
 
 use gtk4::prelude::*;
-use gtk4::{Box as GtkBox, Button, GestureClick};
+use gtk4::{Box as GtkBox, Button, GestureClick, Label};
 use inerium_i18n::Lang;
 use inerium_tools::notifications::NotifyStatus;
 
@@ -32,7 +32,7 @@ enum NotifWorkerMsg {
 
 struct NotificationsInner {
     status: NotifyStatus,
-    buttons: Vec<glib::WeakRef<Button>>,
+    buttons: Vec<(glib::WeakRef<Button>, glib::WeakRef<Label>, bool)>,
     worker_tx: Option<mpsc::Sender<NotifWorkerMsg>>,
     worker_handle: Option<JoinHandle<()>>,
     poll_source: Option<glib::SourceId>,
@@ -73,6 +73,25 @@ pub fn format_notifications_label(status: &NotifyStatus) -> String {
         }
     } else {
         String::new()
+    }
+}
+
+/// Formats the notifications button text for horizontal or vertical bar layouts.
+pub fn format_notifications_text(status: &NotifyStatus, vertical: bool) -> String {
+    let icon = if status.dnd { ICON_DND_ON } else { ICON_DND_OFF };
+    if !vertical {
+        let suffix = format_notifications_label(status);
+        return format!("{icon}{suffix}");
+    }
+
+    if !status.dnd && status.history_enabled && status.unread > 0 {
+        if status.unread > 99 {
+            format!("{icon}\n99+")
+        } else {
+            format!("{icon}\n{}", status.unread)
+        }
+    } else {
+        icon.to_string()
     }
 }
 
@@ -170,6 +189,12 @@ impl NotificationsController {
 
     /// Attaches a notifications button to `container` and wires LMB/RMB handlers.
     pub fn attach(self: &Rc<Self>, ctx: &BarWindowContext, container: &GtkBox, in_group: bool) {
+        let vertical = ctx.resolved.position.is_vertical();
+        let lbl = Label::new(None);
+        if vertical {
+            lbl.set_justify(gtk4::Justification::Center);
+        }
+
         let btn = Button::builder()
             .focusable(false)
             .css_classes([
@@ -177,7 +202,8 @@ impl NotificationsController {
                 "notifications-btn",
             ])
             .build();
-        self.register_button(&btn);
+        btn.set_child(Some(&lbl));
+        self.register_button(&btn, &lbl, vertical);
 
         let mod_cfg = ctx.config.modules.get("notifications").cloned();
         let lmb_cmd = mod_cfg.as_ref().and_then(|c| c.on_click.clone());
@@ -185,8 +211,7 @@ impl NotificationsController {
         let win_lmb = ctx.window.downgrade();
         let btn_lmb = btn.downgrade();
         let conn_lmb = ctx.connector.clone();
-        let margin_x = ctx.resolved.margin_x;
-        let edge = ctx.resolved.position;
+        let resolved_lmb = ctx.resolved.clone();
         btn.connect_clicked(move |_| {
             if let Some(ref cmd) = lmb_cmd {
                 ipc::spawn_shell_action(cmd);
@@ -197,11 +222,16 @@ impl NotificationsController {
             };
             let history_enabled = ctrl.inner.borrow().status.history_enabled;
             if history_enabled {
-                let center_x = win_lmb
+                let anchor = win_lmb
                     .upgrade()
                     .zip(btn_lmb.upgrade())
-                    .and_then(|(w, b)| super::widget_monitor_center_x(&w, &b, margin_x));
-                ipc::send_popup_command_async("notifications", center_x, Some(&conn_lmb), edge);
+                    .and_then(|(w, b)| super::widget_popup_anchor(&w, &b, &resolved_lmb));
+                ipc::send_popup_command_anchored_async(
+                    "notifications",
+                    anchor,
+                    Some(&conn_lmb),
+                    resolved_lmb.position,
+                );
             } else {
                 ctrl.trigger_toggle_dnd();
             }
@@ -243,8 +273,9 @@ impl NotificationsController {
     pub fn refresh_locale(&self) {
         let (status, buttons) = {
             let mut st = self.inner.borrow_mut();
-            st.buttons.retain(|w| w.upgrade().is_some());
-            let buttons: Vec<Button> = st.buttons.iter().filter_map(|w| w.upgrade()).collect();
+            st.buttons
+                .retain(|(b, l, _)| b.upgrade().is_some() && l.upgrade().is_some());
+            let buttons: Vec<Button> = st.buttons.iter().filter_map(|(b, _, _)| b.upgrade()).collect();
             (st.status.clone(), buttons)
         };
         let tooltip = format_notifications_tooltip(&status, Lang::get());
@@ -253,35 +284,45 @@ impl NotificationsController {
         }
     }
 
-    fn register_button(&self, btn: &Button) {
+    fn register_button(&self, btn: &Button, lbl: &Label, vertical: bool) {
         let status = {
             let mut st = self.inner.borrow_mut();
-            st.buttons.retain(|w| w.upgrade().is_some());
-            st.buttons.push(btn.downgrade());
+            st.buttons
+                .retain(|(b, l, _)| b.upgrade().is_some() && l.upgrade().is_some());
+            st.buttons
+                .push((btn.downgrade(), lbl.downgrade(), vertical));
             st.status.clone()
         };
-        update_button(btn, &status, Lang::get());
+        update_button(btn, lbl, &status, Lang::get(), vertical);
     }
 }
 
 fn apply_state(inner: &Rc<RefCell<NotificationsInner>>, status: NotifyStatus) {
-    let buttons: Vec<Button> = {
+    let buttons: Vec<(Button, Label, bool)> = {
         let mut st = inner.borrow_mut();
         st.status = status.clone();
-        st.buttons.retain(|w| w.upgrade().is_some());
-        st.buttons.iter().filter_map(|w| w.upgrade()).collect()
+        st.buttons
+            .retain(|(b, l, _)| b.upgrade().is_some() && l.upgrade().is_some());
+        st.buttons
+            .iter()
+            .filter_map(|(b, l, v)| Some((b.upgrade()?, l.upgrade()?, *v)))
+            .collect()
     };
 
     let lang = Lang::get();
-    for btn in buttons {
-        update_button(&btn, &status, lang);
+    for (btn, lbl, vertical) in buttons {
+        update_button(&btn, &lbl, &status, lang, vertical);
     }
 }
 
-fn update_button(btn: &Button, status: &NotifyStatus, lang: Lang) {
-    let icon = if status.dnd { ICON_DND_ON } else { ICON_DND_OFF };
-    let suffix = format_notifications_label(status);
-    btn.set_label(&format!("{icon}{suffix}"));
+fn update_button(
+    btn: &Button,
+    lbl: &Label,
+    status: &NotifyStatus,
+    lang: Lang,
+    vertical: bool,
+) {
+    lbl.set_label(&format_notifications_text(status, vertical));
 
     if status.dnd {
         btn.add_css_class("on");
@@ -348,6 +389,58 @@ mod tests {
                 history_enabled: false,
             }),
             ""
+        );
+    }
+
+    #[test]
+    fn format_notifications_text_handles_vertical_layout() {
+        assert_eq!(
+            format_notifications_text(
+                &NotifyStatus {
+                    dnd: false,
+                    unread: 5,
+                    total: 5,
+                    history_enabled: true,
+                },
+                true
+            ),
+            format!("{ICON_DND_OFF}\n5")
+        );
+        assert_eq!(
+            format_notifications_text(
+                &NotifyStatus {
+                    dnd: false,
+                    unread: 120,
+                    total: 120,
+                    history_enabled: true,
+                },
+                true
+            ),
+            format!("{ICON_DND_OFF}\n99+")
+        );
+        assert_eq!(
+            format_notifications_text(
+                &NotifyStatus {
+                    dnd: true,
+                    unread: 5,
+                    total: 5,
+                    history_enabled: true,
+                },
+                true
+            ),
+            ICON_DND_ON
+        );
+        assert_eq!(
+            format_notifications_text(
+                &NotifyStatus {
+                    dnd: false,
+                    unread: 0,
+                    total: 0,
+                    history_enabled: true,
+                },
+                true
+            ),
+            ICON_DND_OFF
         );
     }
 

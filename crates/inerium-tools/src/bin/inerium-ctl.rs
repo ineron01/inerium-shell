@@ -57,6 +57,7 @@ fn print_help() {
     println!("    launcher [drun|window|clipboard|clipboard-images]  Open native inerium-shell launcher");
     println!("    toggle-rofi <drun|window>  Compatibility alias for 'launcher'");
     println!("    osd <subcommand> [args]    Show OSD / adjust volume or brightness");
+    println!("    quick-share [files...]     Launch Quick Share client (Packet / RQuickShare)");
     println!("    screenshot-meta <path> [name] [dt]  Register screenshot metadata & rotate cache");
     println!();
     println!("AVAILABLE TOOLS:");
@@ -114,6 +115,12 @@ fn main() {
         }
         "osd" => {
             if let Err(e) = inerium_tools::tools::osd::run_osd(&args[2..]) {
+                eprintln!("{e}");
+                process::exit(1);
+            }
+        }
+        "quick-share" => {
+            if let Err(e) = inerium_tools::desktop::quick_share::run_quick_share(&args[2..]) {
                 eprintln!("{e}");
                 process::exit(1);
             }

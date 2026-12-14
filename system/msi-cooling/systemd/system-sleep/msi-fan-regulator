@@ -1,0 +1,11 @@
+#!/bin/sh
+case "$1" in
+    pre)
+        logger -t msi-fan-regulator "System entering sleep ($1/$2)"
+        ;;
+    post)
+        if systemctl is-active --quiet msi-fan-regulator.service; then
+            systemctl kill --kill-who=main -s SIGUSR1 msi-fan-regulator.service
+        fi
+        ;;
+esac

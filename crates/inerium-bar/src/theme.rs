@@ -630,6 +630,7 @@ window.bar-window decoration {
 .bar-spacer {
     background: transparent;
     min-width: 1px;
+    min-height: 1px;
 }
 
 .workspaces-island {
@@ -871,5 +872,86 @@ window.calendar-backdrop decoration {
     color: @cc_fg_muted;
     font-size: 11px;
     font-weight: 500;
+}
+.bar-window.vertical .bar-island {
+    margin: 3px 2px;
+}
+
+.bar-window.vertical .group-island {
+    padding: 3px 0;
+}
+
+.bar-window.vertical .group-session {
+    margin-right: 2px;
+    margin-bottom: 0;
+}
+
+.bar-window.vertical .bar-item {
+    padding: 6px 0;
+    margin: 0 2px;
+}
+
+.bar-window.vertical .group-status .bar-item {
+    padding: 5px 0;
+}
+
+.bar-window.vertical .bar-island.launcher-btn {
+    margin-left: 2px;
+    margin-top: 0;
+    padding: 6px 2px;
+}
+
+.bar-window.vertical .launcher-btn,
+.bar-window.vertical .launcher-btn.launcher-wide,
+.bar-window.vertical .bar-island.audio-btn,
+.bar-window.vertical .bar-island.hwmon-btn,
+.bar-window.vertical .bar-island.layout-btn,
+.bar-window.vertical .bar-island.network-btn,
+.bar-window.vertical .bar-island.hotspot-btn,
+.bar-window.vertical .bar-island.bluetooth-btn,
+.bar-window.vertical .bar-island.custom-btn,
+.bar-window.vertical .bar-island.mpris-btn,
+.bar-window.vertical .bar-island.battery-btn,
+.bar-window.vertical .bar-island.notifications-btn,
+.bar-window.vertical .bar-island.dnd-btn,
+.bar-window.vertical .bar-island.control-btn,
+.bar-window.vertical .bar-island.power-btn {
+    padding: 5px 2px;
+}
+
+.bar-window.vertical .clock-btn {
+    padding: 6px 2px;
+}
+
+.bar-window.vertical .workspaces-island {
+    padding: 3px 0;
+}
+
+.bar-window.vertical .ws-btn {
+    min-width: 0;
+    min-height: 22px;
+    padding: 4px 2px;
+    margin: 1px 2px;
+}
+
+.bar-window.vertical .ws-btn.active {
+    min-width: 0;
+    min-height: 30px;
+}
+
+.bar-window.vertical .ws-btn.special.active {
+    min-width: 0;
+    min-height: 26px;
+}
+
+.bar-window.vertical .tray-box {
+    padding: 6px 0;
+}
+
+.bar-window.vertical .tray-item {
+    min-width: 0;
+    min-height: 20px;
+    padding: 3px 2px;
+    margin: 0 2px;
 }
 "#;

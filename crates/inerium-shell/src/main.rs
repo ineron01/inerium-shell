@@ -56,17 +56,34 @@ enum PopupEdge {
     #[default]
     Top,
     Bottom,
+    Left,
+    Right,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 struct PopupAnchor {
     x: Option<i32>,
+    y: Option<i32>,
     monitor: Option<String>,
     edge: PopupEdge,
 }
 
 fn is_modal_view(view: &str) -> bool {
     view == "power" || view.starts_with("launcher:")
+}
+
+fn parse_popup_edge(val: &str) -> Option<PopupEdge> {
+    if val.eq_ignore_ascii_case("top") {
+        Some(PopupEdge::Top)
+    } else if val.eq_ignore_ascii_case("bottom") {
+        Some(PopupEdge::Bottom)
+    } else if val.eq_ignore_ascii_case("left") {
+        Some(PopupEdge::Left)
+    } else if val.eq_ignore_ascii_case("right") {
+        Some(PopupEdge::Right)
+    } else {
+        None
+    }
 }
 
 fn parse_popup_command(cmd: &str) -> (String, PopupAnchor) {
@@ -107,6 +124,16 @@ fn parse_popup_command(cmd: &str) -> (String, PopupAnchor) {
             {
                 anchor.x = Some(x);
             }
+        } else if let Some(val) = tok.strip_prefix("--y=") {
+            if let Ok(y) = val.parse::<i32>() {
+                anchor.y = Some(y);
+            }
+        } else if tok == "--y" {
+            if let Some(val) = parts.next()
+                && let Ok(y) = val.parse::<i32>()
+            {
+                anchor.y = Some(y);
+            }
         } else if let Some(val) = tok.strip_prefix("--monitor=") {
             if !val.is_empty() {
                 anchor.monitor = Some(val.to_string());
@@ -118,23 +145,41 @@ fn parse_popup_command(cmd: &str) -> (String, PopupAnchor) {
                 anchor.monitor = Some(val.to_string());
             }
         } else if let Some(val) = tok.strip_prefix("--edge=") {
-            if val.eq_ignore_ascii_case("top") {
-                anchor.edge = PopupEdge::Top;
-            } else if val.eq_ignore_ascii_case("bottom") {
-                anchor.edge = PopupEdge::Bottom;
+            if let Some(edge) = parse_popup_edge(val) {
+                anchor.edge = edge;
             }
         } else if tok == "--edge"
             && let Some(val) = parts.next()
+            && let Some(edge) = parse_popup_edge(val)
         {
-            if val.eq_ignore_ascii_case("top") {
-                anchor.edge = PopupEdge::Top;
-            } else if val.eq_ignore_ascii_case("bottom") {
-                anchor.edge = PopupEdge::Bottom;
-            }
+            anchor.edge = edge;
         }
     }
 
     (view, anchor)
+}
+
+fn compute_popup_axis_margin(
+    monitor_len: i32,
+    popup_len: i32,
+    monitor_origin: i32,
+    cursor_pos: i32,
+    anchor_pos: Option<i32>,
+    preserved_margin: Option<i32>,
+) -> i32 {
+    let max_margin = (monitor_len - popup_len - 8).max(8);
+    if let Some(preserved) = preserved_margin {
+        preserved.clamp(8, max_margin)
+    } else if let Some(local_pos) = anchor_pos {
+        (local_pos - popup_len / 2).clamp(8, max_margin)
+    } else {
+        let rel_pos = cursor_pos - monitor_origin;
+        if rel_pos > (monitor_len * 3 / 4) {
+            max_margin
+        } else {
+            (rel_pos - (popup_len / 2)).clamp(8, max_margin)
+        }
+    }
 }
 
 fn compute_popup_margin_left(
@@ -145,25 +190,33 @@ fn compute_popup_margin_left(
     anchor_x: Option<i32>,
     preserved_margin: Option<i32>,
 ) -> i32 {
-    let max_margin_left = (mw - req_w - 8).max(8);
-    if let Some(preserved) = preserved_margin {
-        preserved.clamp(8, max_margin_left)
-    } else if let Some(local_x) = anchor_x {
-        (local_x - req_w / 2).clamp(8, max_margin_left)
-    } else {
-        let rel_x = cx - mx;
-        if rel_x > (mw * 3 / 4) {
-            max_margin_left
-        } else {
-            (rel_x - (req_w / 2)).clamp(8, max_margin_left)
-        }
-    }
+    compute_popup_axis_margin(mw, req_w, mx, cx, anchor_x, preserved_margin)
+}
+
+fn compute_popup_margin_top(
+    mh: i32,
+    effective_h: i32,
+    my: i32,
+    cy: i32,
+    anchor_y: Option<i32>,
+    preserved_margin: Option<i32>,
+) -> i32 {
+    compute_popup_axis_margin(mh, effective_h, my, cy, anchor_y, preserved_margin)
 }
 
 fn compute_popup_global_y(my: i32, mh: i32, effective_h: i32, edge: PopupEdge) -> i32 {
     match edge {
         PopupEdge::Top => my + 40,
         PopupEdge::Bottom => my + mh - 40 - effective_h,
+        PopupEdge::Left | PopupEdge::Right => my,
+    }
+}
+
+fn compute_popup_global_x(mx: i32, mw: i32, req_w: i32, edge: PopupEdge) -> i32 {
+    match edge {
+        PopupEdge::Left => mx + 40,
+        PopupEdge::Right => mx + mw - 40 - req_w,
+        PopupEdge::Top | PopupEdge::Bottom => mx,
     }
 }
 
@@ -174,17 +227,18 @@ fn compute_safe_zone_bounds(
     w: i32,
     h: i32,
     pad: i32,
+    mx: i32,
     my: i32,
+    mw: i32,
     mh: i32,
     edge: PopupEdge,
 ) -> (i32, i32, i32, i32) {
-    let x_min = x - pad;
-    let x_max = x + w + pad;
-    let (y_min, y_max) = match edge {
-        PopupEdge::Top => ((y - pad - 40).min(my), y + h + pad),
-        PopupEdge::Bottom => (y - pad, (y + h + pad + 40).max(my + mh)),
-    };
-    (x_min, x_max, y_min, y_max)
+    match edge {
+        PopupEdge::Top => (x - pad, x + w + pad, (y - pad - 40).min(my), y + h + pad),
+        PopupEdge::Bottom => (x - pad, x + w + pad, y - pad, (y + h + pad + 40).max(my + mh)),
+        PopupEdge::Left => ((x - pad - 40).min(mx), x + w + pad, y - pad, y + h + pad),
+        PopupEdge::Right => (x - pad, (x + w + pad + 40).max(mx + mw), y - pad, y + h + pad),
+    }
 }
 
 struct SafeZone {
@@ -231,6 +285,7 @@ thread_local! {
         safe_zone: None,
         active_anchor: PopupAnchor {
             x: None,
+            y: None,
             monitor: None,
             edge: PopupEdge::Top,
         },
@@ -815,39 +870,60 @@ fn show_view(
         win.set_child(Some(&child));
 
         win.set_keyboard_mode(KeyboardMode::OnDemand);
-        let preserved_margin = if preserve_position && state.is_visible {
-            state.safe_zone.as_ref().map(|sz| sz.x - mx)
-        } else {
-            None
-        };
-        let margin_left = compute_popup_margin_left(
-            mw,
-            req_w,
-            mx,
-            cx,
-            active_anchor.x,
-            preserved_margin,
-        );
-
         match active_anchor.edge {
-            PopupEdge::Top => {
+            PopupEdge::Top | PopupEdge::Bottom => {
+                let preserved_margin = if preserve_position && state.is_visible {
+                    state.safe_zone.as_ref().map(|sz| sz.x - mx)
+                } else {
+                    None
+                };
+                let margin_left = compute_popup_margin_left(
+                    mw,
+                    req_w,
+                    mx,
+                    cx,
+                    active_anchor.x,
+                    preserved_margin,
+                );
+                let is_top = active_anchor.edge == PopupEdge::Top;
+                win.set_anchor(Edge::Top, is_top);
+                win.set_anchor(Edge::Bottom, !is_top);
+                win.set_anchor(Edge::Left, true);
+                win.set_anchor(Edge::Right, false);
+                win.set_margin(Edge::Top, if is_top { 4 } else { 0 });
+                win.set_margin(Edge::Bottom, if is_top { 0 } else { 4 });
+                win.set_margin(Edge::Left, margin_left);
+                win.set_margin(Edge::Right, 0);
+                let win_global_y = compute_popup_global_y(my, mh, effective_h, active_anchor.edge);
+                (mx + margin_left, win_global_y)
+            }
+            PopupEdge::Left | PopupEdge::Right => {
+                let preserved_margin = if preserve_position && state.is_visible {
+                    state.safe_zone.as_ref().map(|sz| sz.y - my)
+                } else {
+                    None
+                };
+                let margin_top = compute_popup_margin_top(
+                    mh,
+                    effective_h,
+                    my,
+                    cy,
+                    active_anchor.y,
+                    preserved_margin,
+                );
+                let is_left = active_anchor.edge == PopupEdge::Left;
+                win.set_anchor(Edge::Left, is_left);
+                win.set_anchor(Edge::Right, !is_left);
                 win.set_anchor(Edge::Top, true);
                 win.set_anchor(Edge::Bottom, false);
-                win.set_margin(Edge::Top, 4);
+                win.set_margin(Edge::Left, if is_left { 4 } else { 0 });
+                win.set_margin(Edge::Right, if is_left { 0 } else { 4 });
+                win.set_margin(Edge::Top, margin_top);
                 win.set_margin(Edge::Bottom, 0);
-            }
-            PopupEdge::Bottom => {
-                win.set_anchor(Edge::Top, false);
-                win.set_anchor(Edge::Bottom, true);
-                win.set_margin(Edge::Top, 0);
-                win.set_margin(Edge::Bottom, 4);
+                let win_global_x = compute_popup_global_x(mx, mw, req_w, active_anchor.edge);
+                (win_global_x, my + margin_top)
             }
         }
-        win.set_anchor(Edge::Left, true);
-        win.set_anchor(Edge::Right, false);
-        win.set_margin(Edge::Left, margin_left);
-        let win_global_y = compute_popup_global_y(my, mh, effective_h, active_anchor.edge);
-        (mx + margin_left, win_global_y)
     };
 
     let pad = 65;
@@ -857,7 +933,9 @@ fn show_view(
         req_w,
         effective_h,
         pad,
+        mx,
         my,
+        mw,
         mh,
         active_anchor.edge,
     );
@@ -920,7 +998,7 @@ fn show_view(
                     }
 
                     let (x_min, x_max, y_min, y_max) = compute_safe_zone_bounds(
-                        sz.x, sz.y, sz.w, sz.h, sz.pad, sz.my, sz.mh, sz.edge,
+                        sz.x, sz.y, sz.w, sz.h, sz.pad, sz.mx, sz.my, sz.mw, sz.mh, sz.edge,
                     );
 
                     let is_inside = cx >= x_min && cx <= x_max && cy >= y_min && cy <= y_max;
@@ -971,6 +1049,7 @@ mod tests {
                 "control".to_string(),
                 PopupAnchor {
                     x: Some(720),
+                    y: None,
                     monitor: Some("DP-1".to_string()),
                     edge: PopupEdge::Bottom,
                 }
@@ -982,13 +1061,38 @@ mod tests {
                 "network".to_string(),
                 PopupAnchor {
                     x: Some(340),
+                    y: None,
                     monitor: Some("eDP-1".to_string()),
                     edge: PopupEdge::Top,
                 }
             )
         );
         assert_eq!(
-            parse_popup_command("media --unknown foo --x=abc --edge=left --monitor= --x"),
+            parse_popup_command("audio --y 420 --edge left"),
+            (
+                "audio".to_string(),
+                PopupAnchor {
+                    x: None,
+                    y: Some(420),
+                    monitor: None,
+                    edge: PopupEdge::Left,
+                }
+            )
+        );
+        assert_eq!(
+            parse_popup_command("bluetooth --y=180 --edge=RIGHT"),
+            (
+                "bluetooth".to_string(),
+                PopupAnchor {
+                    x: None,
+                    y: Some(180),
+                    monitor: None,
+                    edge: PopupEdge::Right,
+                }
+            )
+        );
+        assert_eq!(
+            parse_popup_command("media --unknown foo --x=abc --edge=diagonal --monitor= --x"),
             ("media".to_string(), PopupAnchor::default())
         );
         assert_eq!(
@@ -1009,6 +1113,7 @@ mod tests {
                 "launcher:clipboard-images".to_string(),
                 PopupAnchor {
                     x: None,
+                    y: None,
                     monitor: Some("DP-1".to_string()),
                     edge: PopupEdge::Top,
                 }
@@ -1056,19 +1161,104 @@ mod tests {
 
     #[test]
     fn compute_popup_global_y_and_safe_zone_bounds_for_top_and_bottom() {
-        // Monitor offset my=216, mh=1080, popup height=400
+        // Monitor offset mx=0, my=216, mw=1920, mh=1080, popup height=400
         let y_top = compute_popup_global_y(216, 1080, 400, PopupEdge::Top);
         assert_eq!(y_top, 256);
         assert_eq!(
-            compute_safe_zone_bounds(100, y_top, 380, 400, 65, 216, 1080, PopupEdge::Top),
+            compute_safe_zone_bounds(100, y_top, 380, 400, 65, 0, 216, 1920, 1080, PopupEdge::Top),
             (35, 545, 151, 721)
         );
 
         let y_bottom = compute_popup_global_y(216, 1080, 400, PopupEdge::Bottom);
         assert_eq!(y_bottom, 856);
         assert_eq!(
-            compute_safe_zone_bounds(100, y_bottom, 380, 400, 65, 216, 1080, PopupEdge::Bottom),
+            compute_safe_zone_bounds(
+                100,
+                y_bottom,
+                380,
+                400,
+                65,
+                0,
+                216,
+                1920,
+                1080,
+                PopupEdge::Bottom
+            ),
             (35, 545, 791, 1361)
+        );
+    }
+
+    #[test]
+    fn compute_popup_margin_top_respects_local_y_clamping_preserved_and_fallback() {
+        // Monitor at my=216, mh=1080, popup effective_h=400 -> max_margin_top = 672.
+        assert_eq!(
+            compute_popup_margin_top(1080, 400, 216, 300, Some(500), None),
+            300
+        );
+        assert_eq!(
+            compute_popup_margin_top(1080, 400, 216, 300, Some(10), None),
+            8
+        );
+        assert_eq!(
+            compute_popup_margin_top(1080, 400, 216, 300, Some(1070), None),
+            672
+        );
+        assert_eq!(
+            compute_popup_margin_top(1080, 400, 216, 300, Some(500), Some(450)),
+            450
+        );
+        assert_eq!(
+            compute_popup_margin_top(1080, 400, 216, 300, Some(500), Some(2)),
+            8
+        );
+        // Cursor fallback: bottom quarter snaps to max_margin_top, otherwise centered on rel_y
+        assert_eq!(
+            compute_popup_margin_top(1080, 400, 216, 216 + 900, None, None),
+            672
+        );
+        assert_eq!(
+            compute_popup_margin_top(1080, 400, 216, 216 + 400, None, None),
+            200
+        );
+    }
+
+    #[test]
+    fn compute_popup_global_x_and_safe_zone_bounds_for_left_and_right() {
+        // Monitor offset mx=1536, mw=1920, my=0, mh=1080, popup req_w=380
+        let x_left = compute_popup_global_x(1536, 1920, 380, PopupEdge::Left);
+        assert_eq!(x_left, 1576);
+        assert_eq!(
+            compute_safe_zone_bounds(
+                x_left,
+                100,
+                380,
+                400,
+                65,
+                1536,
+                0,
+                1920,
+                1080,
+                PopupEdge::Left
+            ),
+            (1471, 2021, 35, 565)
+        );
+
+        let x_right = compute_popup_global_x(1536, 1920, 380, PopupEdge::Right);
+        assert_eq!(x_right, 3036);
+        assert_eq!(
+            compute_safe_zone_bounds(
+                x_right,
+                100,
+                380,
+                400,
+                65,
+                1536,
+                0,
+                1920,
+                1080,
+                PopupEdge::Right
+            ),
+            (2971, 3521, 35, 565)
         );
     }
 }
