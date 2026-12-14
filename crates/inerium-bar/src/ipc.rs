@@ -136,18 +136,28 @@ impl Drop for BarIpcServer {
     }
 }
 
+/// Anchor coordinate along the bar axis for positioning popups.
+#[allow(dead_code)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PopupCoord {
+    X(i32),
+    Y(i32),
+}
+
 /// Formats a single-line command for `inerium-popups.sock`.
 ///
 /// Omits `--monitor` when `monitor` is empty or contains whitespace.
 pub fn format_popup_command(
     view: &str,
-    x: Option<i32>,
+    coord: Option<PopupCoord>,
     monitor: Option<&str>,
     edge: BarPosition,
 ) -> String {
     let mut parts = vec![view.trim().to_string()];
-    if let Some(x_pos) = x {
-        parts.push(format!("--x {x_pos}"));
+    match coord {
+        Some(PopupCoord::X(x_pos)) => parts.push(format!("--x {x_pos}")),
+        Some(PopupCoord::Y(y_pos)) => parts.push(format!("--y {y_pos}")),
+        None => {}
     }
     if let Some(mon) = monitor.map(str::trim)
         && !mon.is_empty()
@@ -158,6 +168,8 @@ pub fn format_popup_command(
     let edge_str = match edge {
         BarPosition::Top => "top",
         BarPosition::Bottom => "bottom",
+        BarPosition::Left => "left",
+        BarPosition::Right => "right",
     };
     parts.push(format!("--edge {edge_str}"));
     parts.join(" ")
@@ -177,17 +189,17 @@ fn try_send_popup_line(sock_path: &Path, payload: &[u8]) -> bool {
     true
 }
 
-/// Sends a popup command to `$XDG_RUNTIME_DIR/inerium-popups.sock` off the GTK main thread.
+/// Sends an anchored popup command to `$XDG_RUNTIME_DIR/inerium-popups.sock` off the GTK main thread.
 ///
 /// If the socket is unavailable, starts `inerium-popups.service` and retries up to 20 times.
 #[allow(dead_code)]
-pub fn send_popup_command_async(
+pub fn send_popup_command_anchored_async(
     view: &str,
-    x: Option<i32>,
+    coord: Option<PopupCoord>,
     monitor: Option<&str>,
     edge: BarPosition,
 ) {
-    let cmd = format_popup_command(view, x, monitor, edge);
+    let cmd = format_popup_command(view, coord, monitor, edge);
     if cmd.trim().is_empty() || cmd.contains(['\n', '\r']) {
         return;
     }
@@ -213,6 +225,17 @@ pub fn send_popup_command_async(
             }
         }
     });
+}
+
+/// Sends a popup command with an optional horizontal X anchor off the GTK main thread.
+#[allow(dead_code)]
+pub fn send_popup_command_async(
+    view: &str,
+    x: Option<i32>,
+    monitor: Option<&str>,
+    edge: BarPosition,
+) {
+    send_popup_command_anchored_async(view, x.map(PopupCoord::X), monitor, edge);
 }
 
 /// Executes a shell command via `sh -c` in a background thread without blocking GTK or leaving zombies.
@@ -317,7 +340,12 @@ mod tests {
     #[test]
     fn format_popup_command_variants() {
         assert_eq!(
-            format_popup_command("calendar", Some(640), Some("eDP-2"), BarPosition::Top),
+            format_popup_command(
+                "calendar",
+                Some(PopupCoord::X(640)),
+                Some("eDP-2"),
+                BarPosition::Top
+            ),
             "calendar --x 640 --monitor eDP-2 --edge top"
         );
         assert_eq!(
@@ -325,16 +353,44 @@ mod tests {
             "control-center --edge bottom"
         );
         assert_eq!(
-            format_popup_command("audio", Some(120), Some(""), BarPosition::Top),
+            format_popup_command(
+                "audio",
+                Some(PopupCoord::X(120)),
+                Some(""),
+                BarPosition::Top
+            ),
             "audio --x 120 --edge top"
         );
         assert_eq!(
-            format_popup_command("audio", Some(120), Some("HDMI A 1"), BarPosition::Bottom),
+            format_popup_command(
+                "audio",
+                Some(PopupCoord::X(120)),
+                Some("HDMI A 1"),
+                BarPosition::Bottom
+            ),
             "audio --x 120 --edge bottom"
         );
         assert_eq!(
             format_popup_command("  network ", None, Some(" DP-1 "), BarPosition::Top),
             "network --monitor DP-1 --edge top"
+        );
+        assert_eq!(
+            format_popup_command(
+                "audio",
+                Some(PopupCoord::Y(420)),
+                Some("eDP-2"),
+                BarPosition::Left
+            ),
+            "audio --y 420 --monitor eDP-2 --edge left"
+        );
+        assert_eq!(
+            format_popup_command(
+                "bluetooth",
+                Some(PopupCoord::Y(180)),
+                Some("DP-1"),
+                BarPosition::Right
+            ),
+            "bluetooth --y 180 --monitor DP-1 --edge right"
         );
     }
 }

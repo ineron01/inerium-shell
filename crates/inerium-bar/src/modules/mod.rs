@@ -482,6 +482,7 @@ impl BarModules {
                 let margin = match ctx.resolved.position {
                     BarPosition::Top => ctx.resolved.margin_top,
                     BarPosition::Bottom => ctx.resolved.margin_bottom,
+                    BarPosition::Left | BarPosition::Right => ctx.resolved.margin_x,
                 };
                 let bar_offset = ctx.resolved.height as i32 + margin + 6;
                 self.clock

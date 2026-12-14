@@ -30,6 +30,31 @@ pub fn accumulate_scroll_steps(acc: &mut f64, dy: f64, is_surface_unit: bool) ->
     steps
 }
 
+/// Formats the clock label for horizontal or vertical bar layouts.
+pub fn format_clock_text(
+    dt: &model::LocalDateTime,
+    detailed: bool,
+    show_seconds: bool,
+    lang: Lang,
+    vertical: bool,
+) -> String {
+    if !vertical {
+        return model::format_clock_label(dt, detailed, show_seconds, lang);
+    }
+
+    let time_str = if show_seconds {
+        format!("{:02}\n{:02}\n{:02}", dt.hour, dt.minute, dt.second)
+    } else {
+        format!("{:02}\n{:02}", dt.hour, dt.minute)
+    };
+
+    if detailed {
+        format!("{time_str}\n{:02}.{:02}", dt.day, dt.month)
+    } else {
+        time_str
+    }
+}
+
 /// Checks whether `(x, y)` lies within the card's SafeZone (including the bar clock area).
 #[allow(clippy::too_many_arguments)]
 pub fn is_point_in_safe_zone(
@@ -40,19 +65,24 @@ pub fn is_point_in_safe_zone(
     rw: f64,
     rh: f64,
     pad: f64,
+    root_w: f64,
     root_h: f64,
     edge: BarPosition,
 ) -> bool {
     let in_x = x >= rx - pad && x <= rx + rw + pad;
+    let in_y = y >= ry - pad && y <= ry + rh + pad;
     match edge {
         BarPosition::Top => in_x && y >= 0.0 && y <= ry + rh + pad,
         BarPosition::Bottom => in_x && y >= ry - pad && y <= root_h,
+        BarPosition::Left => in_y && x >= 0.0 && x <= rx + rw + pad,
+        BarPosition::Right => in_y && x >= rx - pad && x <= root_w,
     }
 }
 
 struct ClockWidgetSlot {
     container: glib::WeakRef<GtkBox>,
     label: glib::WeakRef<Label>,
+    vertical: bool,
 }
 
 struct CalendarPopupSlot {
@@ -155,11 +185,15 @@ impl ClockController {
             .build();
         container.set_tooltip_text(Some(clock_tooltip(lang)));
 
-        let label_text = model::format_clock_label(&dt, detailed, show_seconds, lang);
+        let vertical = position.is_vertical();
+        let label_text = format_clock_text(&dt, detailed, show_seconds, lang, vertical);
         let label = Label::builder()
             .label(&label_text)
             .focusable(false)
             .build();
+        if vertical {
+            label.set_justify(gtk4::Justification::Center);
+        }
         container.append(&label);
 
         let click = GestureClick::builder().button(0).build();
@@ -198,6 +232,7 @@ impl ClockController {
         st.widgets.push(ClockWidgetSlot {
             container: container.downgrade(),
             label: label.downgrade(),
+            vertical,
         });
     }
 
@@ -253,19 +288,26 @@ fn refresh_clock_widgets(inner: &Rc<RefCell<ClockInner>>) {
     let lang = Lang::get();
     let tooltip = clock_tooltip(lang);
 
-    let mut st = inner.borrow_mut();
-    let text = model::format_clock_label(&dt, st.detailed, st.show_seconds, lang);
+    let (detailed, show_seconds, targets) = {
+        let mut st = inner.borrow_mut();
+        let mut targets = Vec::with_capacity(st.widgets.len());
+        st.widgets.retain(|slot| {
+            let Some(lbl) = slot.label.upgrade() else {
+                return false;
+            };
+            targets.push((lbl, slot.container.upgrade(), slot.vertical));
+            true
+        });
+        (st.detailed, st.show_seconds, targets)
+    };
 
-    st.widgets.retain(|slot| {
-        let Some(lbl) = slot.label.upgrade() else {
-            return false;
-        };
+    for (lbl, cont, vertical) in targets {
+        let text = format_clock_text(&dt, detailed, show_seconds, lang, vertical);
         lbl.set_label(&text);
-        if let Some(cont) = slot.container.upgrade() {
-            cont.set_tooltip_text(Some(tooltip));
+        if let Some(c) = cont {
+            c.set_tooltip_text(Some(tooltip));
         }
-        true
-    });
+    }
 }
 
 fn refresh_calendar_popup(inner: &Rc<RefCell<ClockInner>>) {
@@ -413,14 +455,36 @@ fn toggle_calendar_popup(
     card.set_vexpand(true);
     match position {
         BarPosition::Top => {
+            card.set_halign(Align::Center);
             card.set_valign(Align::Start);
             card.set_margin_top(bar_offset);
             card.set_margin_bottom(0);
+            card.set_margin_start(0);
+            card.set_margin_end(0);
         }
         BarPosition::Bottom => {
+            card.set_halign(Align::Center);
             card.set_valign(Align::End);
             card.set_margin_top(0);
             card.set_margin_bottom(bar_offset);
+            card.set_margin_start(0);
+            card.set_margin_end(0);
+        }
+        BarPosition::Left => {
+            card.set_halign(Align::Start);
+            card.set_valign(Align::Center);
+            card.set_margin_start(bar_offset);
+            card.set_margin_end(0);
+            card.set_margin_top(0);
+            card.set_margin_bottom(0);
+        }
+        BarPosition::Right => {
+            card.set_halign(Align::End);
+            card.set_valign(Align::Center);
+            card.set_margin_start(0);
+            card.set_margin_end(bar_offset);
+            card.set_margin_top(0);
+            card.set_margin_bottom(0);
         }
     }
 
@@ -576,6 +640,7 @@ fn toggle_calendar_popup(
                 f64::from(rect.width()),
                 f64::from(rect.height()),
                 SAFE_ZONE_PAD,
+                f64::from(r.width()),
                 f64::from(r.height()),
                 position,
             ) {
@@ -604,6 +669,7 @@ fn toggle_calendar_popup(
                 f64::from(rect.width()),
                 f64::from(rect.height()),
                 SAFE_ZONE_PAD,
+                f64::from(r.width()),
                 f64::from(r.height()),
                 position,
             ) {
@@ -792,26 +858,74 @@ mod tests {
     }
 
     #[test]
-    fn is_point_in_safe_zone_checks_card_pad_and_bar_clock_area() {
-        // Top bar: card at (100, 40) size 200x220, pad 65, root_h 1080 -> x in [35, 365], y in [0, 325]
-        assert!(is_point_in_safe_zone(150.0, 100.0, 100.0, 40.0, 200.0, 220.0, 65.0, 1080.0, BarPosition::Top));
-        // Clock area above card (y = 0..40)
-        assert!(is_point_in_safe_zone(200.0, 10.0, 100.0, 40.0, 200.0, 220.0, 65.0, 1080.0, BarPosition::Top));
-        // Left/right pad
-        assert!(is_point_in_safe_zone(35.0, 40.0, 100.0, 40.0, 200.0, 220.0, 65.0, 1080.0, BarPosition::Top));
-        assert!(!is_point_in_safe_zone(34.9, 40.0, 100.0, 40.0, 200.0, 220.0, 65.0, 1080.0, BarPosition::Top));
-        // Bottom pad
-        assert!(is_point_in_safe_zone(200.0, 325.0, 100.0, 40.0, 200.0, 220.0, 65.0, 1080.0, BarPosition::Top));
-        assert!(!is_point_in_safe_zone(200.0, 325.1, 100.0, 40.0, 200.0, 220.0, 65.0, 1080.0, BarPosition::Top));
+    fn format_clock_text_vertical_variants() {
+        let dt = model::LocalDateTime {
+            year: 2026,
+            month: 12,
+            day: 14,
+            weekday: 0,
+            hour: 9,
+            minute: 5,
+            second: 7,
+        };
+        assert_eq!(format_clock_text(&dt, false, false, Lang::En, false), "09:05");
+        assert_eq!(format_clock_text(&dt, false, false, Lang::En, true), "09\n05");
+        assert_eq!(
+            format_clock_text(&dt, false, true, Lang::Ru, true),
+            "09\n05\n07"
+        );
+        assert_eq!(
+            format_clock_text(&dt, true, false, Lang::Ru, true),
+            "09\n05\n14.12"
+        );
+        assert_eq!(
+            format_clock_text(&dt, true, true, Lang::En, true),
+            "09\n05\n07\n14.12"
+        );
+    }
 
-        // Bottom bar: card at (100, 820) size 200x220, pad 65, root_h 1080 -> x in [35, 365], y in [755, 1080]
-        assert!(is_point_in_safe_zone(150.0, 900.0, 100.0, 820.0, 200.0, 220.0, 65.0, 1080.0, BarPosition::Bottom));
+    #[test]
+    fn is_point_in_safe_zone_checks_card_pad_and_bar_clock_area() {
+        // Top bar: card at (100, 40) size 200x220, pad 65, root 1920x1080 -> x in [35, 365], y in [0, 325]
+        assert!(is_point_in_safe_zone(150.0, 100.0, 100.0, 40.0, 200.0, 220.0, 65.0, 1920.0, 1080.0, BarPosition::Top));
+        // Clock area above card (y = 0..40)
+        assert!(is_point_in_safe_zone(200.0, 10.0, 100.0, 40.0, 200.0, 220.0, 65.0, 1920.0, 1080.0, BarPosition::Top));
+        // Left/right pad
+        assert!(is_point_in_safe_zone(35.0, 40.0, 100.0, 40.0, 200.0, 220.0, 65.0, 1920.0, 1080.0, BarPosition::Top));
+        assert!(!is_point_in_safe_zone(34.9, 40.0, 100.0, 40.0, 200.0, 220.0, 65.0, 1920.0, 1080.0, BarPosition::Top));
+        // Bottom pad
+        assert!(is_point_in_safe_zone(200.0, 325.0, 100.0, 40.0, 200.0, 220.0, 65.0, 1920.0, 1080.0, BarPosition::Top));
+        assert!(!is_point_in_safe_zone(200.0, 325.1, 100.0, 40.0, 200.0, 220.0, 65.0, 1920.0, 1080.0, BarPosition::Top));
+
+        // Bottom bar: card at (100, 820) size 200x220, pad 65, root 1920x1080 -> x in [35, 365], y in [755, 1080]
+        assert!(is_point_in_safe_zone(150.0, 900.0, 100.0, 820.0, 200.0, 220.0, 65.0, 1920.0, 1080.0, BarPosition::Bottom));
         // Clock area below card (y = 1040..1080)
-        assert!(is_point_in_safe_zone(200.0, 1070.0, 100.0, 820.0, 200.0, 220.0, 65.0, 1080.0, BarPosition::Bottom));
+        assert!(is_point_in_safe_zone(200.0, 1070.0, 100.0, 820.0, 200.0, 220.0, 65.0, 1920.0, 1080.0, BarPosition::Bottom));
         // Top pad boundary
-        assert!(is_point_in_safe_zone(200.0, 755.0, 100.0, 820.0, 200.0, 220.0, 65.0, 1080.0, BarPosition::Bottom));
-        assert!(!is_point_in_safe_zone(200.0, 754.9, 100.0, 820.0, 200.0, 220.0, 65.0, 1080.0, BarPosition::Bottom));
+        assert!(is_point_in_safe_zone(200.0, 755.0, 100.0, 820.0, 200.0, 220.0, 65.0, 1920.0, 1080.0, BarPosition::Bottom));
+        assert!(!is_point_in_safe_zone(200.0, 754.9, 100.0, 820.0, 200.0, 220.0, 65.0, 1920.0, 1080.0, BarPosition::Bottom));
         // Below root_h
-        assert!(!is_point_in_safe_zone(200.0, 1080.1, 100.0, 820.0, 200.0, 220.0, 65.0, 1080.0, BarPosition::Bottom));
+        assert!(!is_point_in_safe_zone(200.0, 1080.1, 100.0, 820.0, 200.0, 220.0, 65.0, 1920.0, 1080.0, BarPosition::Bottom));
+
+        // Left bar: card at (46, 400) size 240x220, pad 65, root 1920x1080 -> x in [0, 351], y in [335, 685]
+        assert!(is_point_in_safe_zone(100.0, 500.0, 46.0, 400.0, 240.0, 220.0, 65.0, 1920.0, 1080.0, BarPosition::Left));
+        // Clock area to the left of card (x = 0..46)
+        assert!(is_point_in_safe_zone(12.0, 500.0, 46.0, 400.0, 240.0, 220.0, 65.0, 1920.0, 1080.0, BarPosition::Left));
+        // Top/bottom pad
+        assert!(is_point_in_safe_zone(100.0, 335.0, 46.0, 400.0, 240.0, 220.0, 65.0, 1920.0, 1080.0, BarPosition::Left));
+        assert!(!is_point_in_safe_zone(100.0, 334.9, 46.0, 400.0, 240.0, 220.0, 65.0, 1920.0, 1080.0, BarPosition::Left));
+        // Right pad
+        assert!(is_point_in_safe_zone(351.0, 500.0, 46.0, 400.0, 240.0, 220.0, 65.0, 1920.0, 1080.0, BarPosition::Left));
+        assert!(!is_point_in_safe_zone(351.1, 500.0, 46.0, 400.0, 240.0, 220.0, 65.0, 1920.0, 1080.0, BarPosition::Left));
+
+        // Right bar: card at (1634, 400) size 240x220, pad 65, root 1920x1080 -> x in [1569, 1920], y in [335, 685]
+        assert!(is_point_in_safe_zone(1700.0, 500.0, 1634.0, 400.0, 240.0, 220.0, 65.0, 1920.0, 1080.0, BarPosition::Right));
+        // Clock area to the right of card (x = 1874..1920)
+        assert!(is_point_in_safe_zone(1905.0, 500.0, 1634.0, 400.0, 240.0, 220.0, 65.0, 1920.0, 1080.0, BarPosition::Right));
+        // Left pad
+        assert!(is_point_in_safe_zone(1569.0, 500.0, 1634.0, 400.0, 240.0, 220.0, 65.0, 1920.0, 1080.0, BarPosition::Right));
+        assert!(!is_point_in_safe_zone(1568.9, 500.0, 1634.0, 400.0, 240.0, 220.0, 65.0, 1920.0, 1080.0, BarPosition::Right));
+        // Beyond root_w
+        assert!(!is_point_in_safe_zone(1920.1, 500.0, 1634.0, 400.0, 240.0, 220.0, 65.0, 1920.0, 1080.0, BarPosition::Right));
     }
 }

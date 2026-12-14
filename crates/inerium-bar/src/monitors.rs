@@ -389,34 +389,77 @@ fn apply_bar_geometry(
     right_box: &GtkBox,
     resolved: &inerium_tools::bar::ResolvedOutputBar,
 ) {
-    let height = resolved.height as i32;
+    let thickness = resolved.height as i32;
     let exclusive_zone = compute_exclusive_zone(resolved.height, resolved.window_gap);
-
-    window.set_anchor(Edge::Left, true);
-    window.set_anchor(Edge::Right, true);
 
     match resolved.position {
         BarPosition::Top => {
+            window.set_anchor(Edge::Left, true);
+            window.set_anchor(Edge::Right, true);
             window.set_anchor(Edge::Top, true);
             window.set_anchor(Edge::Bottom, false);
+            window.set_margin(Edge::Left, resolved.margin_x);
+            window.set_margin(Edge::Right, resolved.margin_x);
             window.set_margin(Edge::Top, resolved.margin_top);
             window.set_margin(Edge::Bottom, 0);
-            window.set_exclusive_zone(exclusive_zone);
         }
         BarPosition::Bottom => {
+            window.set_anchor(Edge::Left, true);
+            window.set_anchor(Edge::Right, true);
             window.set_anchor(Edge::Top, false);
             window.set_anchor(Edge::Bottom, true);
+            window.set_margin(Edge::Left, resolved.margin_x);
+            window.set_margin(Edge::Right, resolved.margin_x);
             window.set_margin(Edge::Top, 0);
             window.set_margin(Edge::Bottom, resolved.margin_bottom);
-            window.set_exclusive_zone(exclusive_zone);
+        }
+        BarPosition::Left => {
+            window.set_anchor(Edge::Top, true);
+            window.set_anchor(Edge::Bottom, true);
+            window.set_anchor(Edge::Left, true);
+            window.set_anchor(Edge::Right, false);
+            window.set_margin(Edge::Left, resolved.margin_x);
+            window.set_margin(Edge::Right, 0);
+            window.set_margin(Edge::Top, resolved.margin_top);
+            window.set_margin(Edge::Bottom, resolved.margin_bottom);
+        }
+        BarPosition::Right => {
+            window.set_anchor(Edge::Top, true);
+            window.set_anchor(Edge::Bottom, true);
+            window.set_anchor(Edge::Left, false);
+            window.set_anchor(Edge::Right, true);
+            window.set_margin(Edge::Left, 0);
+            window.set_margin(Edge::Right, resolved.margin_x);
+            window.set_margin(Edge::Top, resolved.margin_top);
+            window.set_margin(Edge::Bottom, resolved.margin_bottom);
         }
     }
+    window.set_exclusive_zone(exclusive_zone);
 
-    window.set_margin(Edge::Left, resolved.margin_x);
-    window.set_margin(Edge::Right, resolved.margin_x);
-    window.set_default_size(-1, height);
+    if resolved.position.is_vertical() {
+        window.set_default_size(thickness, -1);
+        window.add_css_class("vertical");
+        root.set_orientation(Orientation::Vertical);
+        root.set_width_request(thickness);
+        root.set_height_request(-1);
+        root.set_hexpand(false);
+        root.set_vexpand(true);
+        left_box.set_orientation(Orientation::Vertical);
+        center_box.set_orientation(Orientation::Vertical);
+        right_box.set_orientation(Orientation::Vertical);
+    } else {
+        window.set_default_size(-1, thickness);
+        window.remove_css_class("vertical");
+        root.set_orientation(Orientation::Horizontal);
+        root.set_height_request(thickness);
+        root.set_width_request(-1);
+        root.set_hexpand(true);
+        root.set_vexpand(false);
+        left_box.set_orientation(Orientation::Horizontal);
+        center_box.set_orientation(Orientation::Horizontal);
+        right_box.set_orientation(Orientation::Horizontal);
+    }
 
-    root.set_height_request(height);
     left_box.set_spacing(resolved.spacing);
     center_box.set_spacing(resolved.spacing);
     right_box.set_spacing(resolved.spacing);
@@ -533,6 +576,19 @@ mod tests {
         let mut pos_changed = old.clone();
         pos_changed.bar.position = BarPosition::Bottom;
         assert!(!can_update_geometry_in_place(&old, &pos_changed));
+
+        let mut left_pos = old.clone();
+        left_pos.bar.position = BarPosition::Left;
+        assert!(!can_update_geometry_in_place(&old, &left_pos));
+
+        let mut right_pos = old.clone();
+        right_pos.bar.position = BarPosition::Right;
+        assert!(!can_update_geometry_in_place(&left_pos, &right_pos));
+
+        let mut left_geom = left_pos.clone();
+        left_geom.bar.height = 48;
+        left_geom.bar.margin_x = 10;
+        assert!(can_update_geometry_in_place(&left_pos, &left_geom));
 
         let mut modules_changed = old.clone();
         modules_changed.left.push("spacer".to_string());
