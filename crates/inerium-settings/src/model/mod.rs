@@ -10,7 +10,6 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 pub use apps::*;
-#[allow(unused_imports)]
 pub use cursor_fonts::*;
 pub use hardware::*;
 pub use locale::*;

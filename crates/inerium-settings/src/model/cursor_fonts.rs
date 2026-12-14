@@ -1,4 +1,3 @@
-#![allow(dead_code)]
 #![cfg_attr(
     not(test),
     deny(
@@ -429,7 +428,7 @@ pub fn apply_cursor_settings(paths: &SetupPaths, theme: &str, size: u32) -> Resu
         && let Ok(existing_lua) = fs::read_to_string(&autostart_path)
     {
         let patched_lua = patch_autostart_cursor_lua(&existing_lua, &valid_theme, valid_size);
-        if crate::system::validate_lua_syntax(&patched_lua).is_ok() {
+        if patched_lua != existing_lua && crate::system::validate_lua_syntax(&patched_lua).is_ok() {
             let _ = write_regular_config(&autostart_path, &patched_lua)?;
         }
     }
@@ -497,7 +496,13 @@ fn collect_cursor_dirs(root: &Path, depth: usize, out: &mut Vec<(String, PathBuf
     if depth > 2 {
         return;
     }
-    if root.join("cursors").is_dir()
+    let root_is_real_dir = fs::symlink_metadata(root).is_ok_and(|m| m.file_type().is_dir());
+    if !root_is_real_dir {
+        return;
+    }
+    let cursors_is_real_dir =
+        fs::symlink_metadata(root.join("cursors")).is_ok_and(|m| m.file_type().is_dir());
+    if cursors_is_real_dir
         && let Some(raw_name) = root.file_name().and_then(|n| n.to_str())
         && let Some(valid) = normalize_cursor_theme(raw_name)
     {
@@ -511,9 +516,8 @@ fn collect_cursor_dirs(root: &Path, depth: usize, out: &mut Vec<(String, PathBuf
         return;
     };
     for entry in entries.flatten() {
-        let p = entry.path();
-        if p.is_dir() {
-            collect_cursor_dirs(&p, depth + 1, out);
+        if entry.file_type().is_ok_and(|ft| ft.is_dir()) {
+            collect_cursor_dirs(&entry.path(), depth + 1, out);
         }
     }
 }
@@ -575,14 +579,12 @@ pub fn install_cursor_pack_from(
         let guard = TempDirGuard(tmp_dir.clone());
 
         let status = Command::new("bsdtar")
-            .args([
-                "-xf",
-                &source.to_string_lossy(),
-                "-C",
-                &tmp_dir.to_string_lossy(),
-                "--no-same-owner",
-                "--no-same-permissions",
-            ])
+            .arg("-xf")
+            .arg(source)
+            .arg("-C")
+            .arg(&tmp_dir)
+            .arg("--no-same-owner")
+            .arg("--no-same-permissions")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
