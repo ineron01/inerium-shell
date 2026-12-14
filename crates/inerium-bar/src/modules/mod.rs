@@ -88,6 +88,11 @@ pub fn compute_monitor_x(margin_x: i32, widget_x: f32, offset_in_widget: f32) ->
     (margin_x as f32 + widget_x + offset_in_widget).round() as i32
 }
 
+/// Computes the monitor-local Y coordinate for a point inside a widget.
+pub fn compute_monitor_y(margin_top: i32, widget_y: f32, offset_in_widget: f32) -> i32 {
+    (margin_top as f32 + widget_y + offset_in_widget).round() as i32
+}
+
 /// Computes the monitor-local center X coordinate of `widget` inside `window`.
 pub fn widget_monitor_center_x(
     window: &ApplicationWindow,
@@ -102,15 +107,50 @@ pub fn widget_monitor_center_x(
     ))
 }
 
-/// Computes the monitor-local X coordinate for a pointer click at `local_x` inside `widget`.
-pub fn click_monitor_x(
+/// Computes the popup anchor coordinate (`--x` or `--y`) at the center of `widget`.
+pub fn widget_popup_anchor(
+    window: &ApplicationWindow,
+    widget: &impl IsA<Widget>,
+    resolved: &inerium_tools::bar::ResolvedOutputBar,
+) -> Option<ipc::PopupCoord> {
+    let bounds = widget.compute_bounds(window)?;
+    if resolved.position.is_vertical() {
+        Some(ipc::PopupCoord::Y(compute_monitor_y(
+            resolved.margin_top,
+            bounds.y(),
+            bounds.height() * 0.5,
+        )))
+    } else {
+        Some(ipc::PopupCoord::X(compute_monitor_x(
+            resolved.margin_x,
+            bounds.x(),
+            bounds.width() * 0.5,
+        )))
+    }
+}
+
+/// Computes the popup anchor coordinate (`--x` or `--y`) for a pointer click inside `widget`.
+pub fn click_popup_anchor(
     window: &ApplicationWindow,
     widget: &impl IsA<Widget>,
     local_x: f64,
-    margin_x: i32,
-) -> Option<i32> {
+    local_y: f64,
+    resolved: &inerium_tools::bar::ResolvedOutputBar,
+) -> Option<ipc::PopupCoord> {
     let bounds = widget.compute_bounds(window)?;
-    Some(compute_monitor_x(margin_x, bounds.x(), local_x as f32))
+    if resolved.position.is_vertical() {
+        Some(ipc::PopupCoord::Y(compute_monitor_y(
+            resolved.margin_top,
+            bounds.y(),
+            local_y as f32,
+        )))
+    } else {
+        Some(ipc::PopupCoord::X(compute_monitor_x(
+            resolved.margin_x,
+            bounds.x(),
+            local_x as f32,
+        )))
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -446,8 +486,13 @@ impl BarModules {
                     self.attach_module(ctx, &id, zone_box, false);
                 }
                 ZoneEntry::Group { name, modules } => {
+                    let group_orientation = if ctx.resolved.position.is_vertical() {
+                        Orientation::Vertical
+                    } else {
+                        Orientation::Horizontal
+                    };
                     let group_box = GtkBox::builder()
-                        .orientation(Orientation::Horizontal)
+                        .orientation(group_orientation)
                         .css_classes(["bar-island", "group-island", &format!("group-{name}")])
                         .build();
 
@@ -475,7 +520,8 @@ impl BarModules {
     ) -> bool {
         match id {
             "workspaces" => {
-                self.workspaces.attach(&ctx.connector, container);
+                self.workspaces
+                    .attach(&ctx.connector, container, ctx.resolved.position.is_vertical());
                 true
             }
             "clock" => {
@@ -490,7 +536,12 @@ impl BarModules {
                 true
             }
             "tray" => {
-                self.tray.attach(&ctx.window, &ctx.monitor, container);
+                self.tray.attach(
+                    &ctx.window,
+                    &ctx.monitor,
+                    container,
+                    ctx.resolved.position.is_vertical(),
+                );
                 true
             }
             "launcher" => {
@@ -591,7 +642,7 @@ impl BarModules {
                 "launcher-btn",
             ])
             .build();
-        if is_wide_distro_glyph(glyph) {
+        if !ctx.resolved.position.is_vertical() && is_wide_distro_glyph(glyph) {
             btn.add_css_class("launcher-wide");
         }
         self.register_static_tooltip(&btn, StaticTooltipKind::Launcher);
@@ -619,8 +670,13 @@ impl BarModules {
     }
 
     fn attach_spacer(&self, ctx: &BarWindowContext, container: &GtkBox) {
+        let spacer_orientation = if ctx.resolved.position.is_vertical() {
+            Orientation::Vertical
+        } else {
+            Orientation::Horizontal
+        };
         let spacer = GtkBox::builder()
-            .orientation(Orientation::Horizontal)
+            .orientation(spacer_orientation)
             .hexpand(true)
             .vexpand(true)
             .css_classes(["bar-spacer"])
@@ -630,11 +686,10 @@ impl BarModules {
         let window_weak = ctx.window.downgrade();
         let spacer_weak = spacer.downgrade();
         let connector = ctx.connector.clone();
-        let margin_x = ctx.resolved.margin_x;
-        let edge = ctx.resolved.position;
+        let resolved = ctx.resolved.clone();
 
         let click = GestureClick::builder().button(0).build();
-        click.connect_released(move |gesture, _, local_x, _| {
+        click.connect_released(move |gesture, _, local_x, local_y| {
             let button = gesture.current_button();
             if button != 1 && button != 3 {
                 return;
@@ -646,11 +701,16 @@ impl BarModules {
                 return;
             }
 
-            let click_x = window_weak
+            let anchor = window_weak
                 .upgrade()
                 .zip(spacer_weak.upgrade())
-                .and_then(|(w, s)| click_monitor_x(&w, &s, local_x, margin_x));
-            ipc::send_popup_command_async("control", click_x, Some(&connector), edge);
+                .and_then(|(w, s)| click_popup_anchor(&w, &s, local_x, local_y, &resolved));
+            ipc::send_popup_command_anchored_async(
+                "control",
+                anchor,
+                Some(&connector),
+                resolved.position,
+            );
         });
         spacer.add_controller(click);
 
@@ -707,24 +767,29 @@ impl BarModules {
         let win_lmb = ctx.window.downgrade();
         let btn_lmb = btn.downgrade();
         let conn_lmb = ctx.connector.clone();
-        let margin_x = ctx.resolved.margin_x;
-        let edge = ctx.resolved.position;
+        let resolved_lmb = ctx.resolved.clone();
         btn.connect_clicked(move |_| {
             if let Some(ref cmd) = lmb_cmd {
                 ipc::spawn_shell_action(cmd);
                 return;
             }
-            let center_x = win_lmb
+            let anchor = win_lmb
                 .upgrade()
                 .zip(btn_lmb.upgrade())
-                .and_then(|(w, b)| widget_monitor_center_x(&w, &b, margin_x));
-            ipc::send_popup_command_async("control", center_x, Some(&conn_lmb), edge);
+                .and_then(|(w, b)| widget_popup_anchor(&w, &b, &resolved_lmb));
+            ipc::send_popup_command_anchored_async(
+                "control",
+                anchor,
+                Some(&conn_lmb),
+                resolved_lmb.position,
+            );
         });
 
         let rmb_cmd = mod_cfg.and_then(|c| c.on_click_right);
         let win_rmb = ctx.window.downgrade();
         let btn_rmb = btn.downgrade();
         let conn_rmb = ctx.connector.clone();
+        let resolved_rmb = ctx.resolved.clone();
         let rmb = GestureClick::builder().button(3).build();
         rmb.connect_released(move |gesture, _, _, _| {
             gesture.set_state(gtk4::EventSequenceState::Claimed);
@@ -732,11 +797,16 @@ impl BarModules {
                 ipc::spawn_shell_action(cmd);
                 return;
             }
-            let center_x = win_rmb
+            let anchor = win_rmb
                 .upgrade()
                 .zip(btn_rmb.upgrade())
-                .and_then(|(w, b)| widget_monitor_center_x(&w, &b, margin_x));
-            ipc::send_popup_command_async("control", center_x, Some(&conn_rmb), edge);
+                .and_then(|(w, b)| widget_popup_anchor(&w, &b, &resolved_rmb));
+            ipc::send_popup_command_anchored_async(
+                "control",
+                anchor,
+                Some(&conn_rmb),
+                resolved_rmb.position,
+            );
         });
         btn.add_controller(rmb);
 
@@ -845,6 +915,13 @@ mod tests {
         assert_eq!(compute_monitor_x(8, 120.4, 15.0), 143);
         assert_eq!(compute_monitor_x(8, 120.6, 15.2), 144);
         assert_eq!(compute_monitor_x(0, 0.0, 0.0), 0);
+    }
+
+    #[test]
+    fn compute_monitor_y_rounds_correctly() {
+        assert_eq!(compute_monitor_y(4, 210.4, 16.0), 230);
+        assert_eq!(compute_monitor_y(4, 210.6, 16.2), 231);
+        assert_eq!(compute_monitor_y(0, 0.0, 0.0), 0);
     }
 
     #[test]
