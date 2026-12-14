@@ -1,7 +1,7 @@
-//! Inerium Dragon — Native Rust Hotspot Controller & Waybar Provider
+//! Inerium Dragon — Native Rust Hotspot Controller & Inerium Bar / JSON Status Provider
 //! - Zero shell forks for status polling (<0.3 ms execution time)
 //! - Direct sysfs reading for wireless interfaces and operstate
-//! - Compatible with Waybar custom/hotspot JSON schema, signals (SIGRTMIN+8) and toggle actions
+//! - Compatible with Inerium Bar / JSON status schema and toggle actions
 
 use std::env;
 use std::fs::{self, OpenOptions};
