@@ -15,16 +15,16 @@ The core design principle is **keyboard ergonomics and automatic tiling**: windo
 
 | Action | Shortcut | Description |
 | :--- | :--- | :--- |
-| **Application Launcher** | `Super + Space` | Fast application search and launcher (Rofi) |
+| **Application Launcher** | `Super + Space` | Fast application search and native launcher (`inerium-ctl launcher drun`) |
 | **Terminal** | `Super + Enter` | Kitty terminal emulator |
 | **File Manager** | `Super + E` | Dolphin file manager |
 | **Web Browser** | `Super + W` | Default web browser |
 | **Text Editor** | `Super + T` | Default GUI text editor |
 | **Calculator** | `Super + C` or `XF86Calculator` | Fast calculator with history |
 | **Control Center** | `Super + A` | Inerium quick settings panel (Wi-Fi, Bluetooth, power profiles) |
-| **Clipboard History** | `Super + V` | Copied text and snippet history (`inerium-clipboard`) |
-| **Image Clipboard** | `Super + Shift + V` | Filter clipboard exclusively for copied images & screenshots (`inerium-clipboard --images`) |
-| **Window Switcher** | `Super + Tab` | Search and switch between active windows (Rofi) |
+| **Clipboard History** | `Super + V` | Copied text and snippet history (`inerium-ctl launcher clipboard`) |
+| **Image Clipboard** | `Super + Shift + V` | Filter clipboard exclusively for copied images & screenshots (`inerium-ctl launcher clipboard-images`) |
+| **Window Switcher** | `Super + Tab` | Search and switch between active windows (`inerium-ctl launcher window`) |
 | **System Monitor** | `Ctrl + Shift + Esc` | Process, CPU, GPU, and RAM monitor (`btop`) |
 | **Area Screenshot** | `Print` | Interactive area capture with annotation editor (`satty`) |
 | **Fullscreen Screenshot** | `Shift + Print` | Instant full-screen screenshot copied to clipboard & disk |
@@ -112,11 +112,11 @@ Hardware volume and brightness changes trigger smooth, non-intrusive on-screen d
 
 ## 💡 6. Inerium Bar Interactive Features & Secrets
 
-The top **Inerium Bar** status panel is fully interactive. Most modules respond to clicks, right-clicks, and wheel scrolling, and can be customized via `inerium-settings --tab panel` (`~/.config/inerium/bar.toml` and `bar.css`):
+The **Inerium Bar** status panel supports configurable edge orientation (`top`, `bottom`, `left`, or `right`). Most modules respond to clicks, right-clicks, and wheel scrolling, and can be customized via `inerium-settings --tab panel` (`~/.config/inerium/bar.toml` and `bar.css`):
 
 - **OS Icon (Left):**
-  - *Left Click:* Open application launcher (Rofi).
-  - *Right Click:* Open clipboard history manager (`inerium-clipboard`).
+  - *Left Click:* Open native application launcher (`inerium-ctl launcher drun`).
+  - *Right Click:* Open clipboard history manager (`inerium-ctl launcher clipboard`, or `inerium-clipboard`).
 - **Workspaces Widget:**
   - *Left Click:* Switch to clicked workspace.
   - *Scroll Wheel:* Cycle next / previous workspace on current monitor.

@@ -377,11 +377,11 @@ if is_ru; then
     echo "                Ярлык:   $DESKTOP_FILE"
     echo "                Профиль: $PROFILE_DIR"
     echo "                Запуск:  $EXEC_MAIN"
-    echo "                Ярлык '${DISPLAY_NAME} (Без VPN)' теперь доступен в меню приложений и Rofi."
+    echo "                Ярлык '${DISPLAY_NAME} (Без VPN)' теперь доступен в меню приложений."
 else
     echo "[novpn-desktop] ✓ Created direct access profile (engine: $ENGINE):"
     echo "                Shortcut: $DESKTOP_FILE"
     echo "                Profile:  $PROFILE_DIR"
     echo "                Command:  $EXEC_MAIN"
-    echo "                Shortcut '${DISPLAY_NAME} (No VPN)' is now available in application menus and Rofi."
+    echo "                Shortcut '${DISPLAY_NAME} (No VPN)' is now available in application menus."
 fi

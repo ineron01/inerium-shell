@@ -1,7 +1,7 @@
-//! Inerium Dragon — Native Rust Hotspot Controller & Waybar Provider
+//! Inerium Dragon — Native Rust Hotspot Controller & Inerium Bar / JSON Status Provider
 //! - Zero shell forks for status polling (<0.3 ms execution time)
 //! - Direct sysfs reading for wireless interfaces and operstate
-//! - Compatible with Waybar custom/hotspot JSON schema, signals (SIGRTMIN+8) and toggle actions
+//! - Compatible with Inerium Bar / JSON status schema and toggle actions
 
 use std::env;
 use std::fs::{self, OpenOptions};
@@ -11,80 +11,15 @@ use std::process::{Command, Output, Stdio};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
+use inerium_hw::network::{
+    has_ethernet_carrier, parse_iw_info_is_ap, parse_iw_info_ssid,
+    primary_wifi_interface as get_wifi_interface, query_iw_info, run_nmcli, split_nmcli_escaped,
+};
 use inerium_i18n::tr;
 use inerium_tools::format::{escape_json, escape_pango};
 
 fn state_file_path() -> PathBuf {
     crate::sys::runtime_dir().join("inerium-hotspot.state")
-}
-
-fn run_cmd_timeout(secs: u64, program: &str, args: &[&str]) -> std::io::Result<Output> {
-    let t = secs.to_string();
-    Command::new("timeout")
-        .env("LC_ALL", "C")
-        .arg(&t)
-        .arg(program)
-        .args(args)
-        .stdin(Stdio::null())
-        .output()
-}
-
-fn run_nmcli(secs: u64, args: &[&str]) -> std::io::Result<Output> {
-    run_cmd_timeout(secs, "nmcli", args)
-}
-
-fn run_iw(args: &[&str]) -> std::io::Result<Output> {
-    run_cmd_timeout(2, "iw", args)
-}
-
-pub fn split_nmcli_escaped(line: &str) -> Vec<String> {
-    let mut fields = Vec::new();
-    let mut current = String::new();
-    let mut chars = line.chars().peekable();
-
-    while let Some(ch) = chars.next() {
-        if ch == '\\' {
-            if let Some(&next) = chars.peek() {
-                if next == ':' || next == '\\' {
-                    current.push(next);
-                    chars.next();
-                } else {
-                    current.push('\\');
-                }
-            } else {
-                current.push('\\');
-            }
-        } else if ch == ':' {
-            fields.push(current);
-            current = String::new();
-        } else {
-            current.push(ch);
-        }
-    }
-    fields.push(current);
-    fields
-}
-
-fn has_ethernet_carrier() -> bool {
-    has_ethernet_carrier_in(Path::new("/sys/class/net"))
-}
-
-fn has_ethernet_carrier_in(net_dir: &Path) -> bool {
-    if let Ok(entries) = fs::read_dir(net_dir) {
-        let mut names: Vec<_> = entries
-            .flatten()
-            .map(|e| (e.file_name().to_string_lossy().into_owned(), e.path()))
-            .collect();
-        names.sort_by(|a, b| a.0.cmp(&b.0));
-        for (name, path) in names {
-            if (name.starts_with("en") || name.starts_with("eth"))
-                && read_trimmed(&path.join("carrier")).as_deref() == Some("1")
-            {
-                return true;
-            }
-        }
-    }
-    false
 }
 
 fn get_connection_mode(uuid: &str) -> Option<String> {
@@ -168,33 +103,6 @@ fn notify_network_watchers() {
     let _ = inerium_tools::bar::send_bar_command("refresh network");
 }
 
-fn get_wifi_interface() -> Option<String> {
-    get_wifi_interface_in(Path::new("/sys/class/net"))
-}
-
-fn get_wifi_interface_in(net_dir: &Path) -> Option<String> {
-    let Ok(entries) = fs::read_dir(net_dir) else {
-        return None;
-    };
-    let mut items: Vec<(String, PathBuf)> = entries
-        .flatten()
-        .map(|e| (e.file_name().to_string_lossy().into_owned(), e.path()))
-        .collect();
-    items.sort_by(|a, b| a.0.cmp(&b.0));
-
-    for (name, path) in &items {
-        if path.join("wireless").exists() {
-            return Some(name.clone());
-        }
-    }
-    for (name, _) in &items {
-        if name.starts_with("wl") {
-            return Some(name.clone());
-        }
-    }
-    None
-}
-
 fn read_trimmed(path: &Path) -> Option<String> {
     fs::read_to_string(path).ok().map(|s| s.trim().to_string())
 }
@@ -256,31 +164,6 @@ fn get_pending_state_at(p: &Path) -> PendingState {
 
 fn get_pending_state() -> PendingState {
     get_pending_state_at(&state_file_path())
-}
-
-pub fn parse_iw_info_is_ap(iw_text: &str) -> bool {
-    iw_text.lines().any(|l| l.trim() == "type AP")
-}
-
-pub fn parse_iw_info_ssid(iw_text: &str) -> Option<String> {
-    for line in iw_text.lines() {
-        let trimmed = line.trim();
-        if let Some(rest) = trimmed.strip_prefix("ssid ") {
-            let ssid = rest.trim();
-            if !ssid.is_empty() {
-                return Some(ssid.to_string());
-            }
-        }
-    }
-    None
-}
-
-fn query_iw_info(iface: &str) -> Option<String> {
-    let out = run_iw(&["dev", iface, "info"]).ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    Some(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 fn is_hotspot_active() -> bool {
@@ -621,36 +504,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_missing_net_sysfs_graceful() {
-        assert!(get_wifi_interface_in(Path::new("/nonexistent/net")).is_none());
-        assert!(!has_ethernet_carrier_in(Path::new("/nonexistent/net")));
-    }
-
-    #[test]
-    fn test_parse_iw_info_ssid_and_ap() {
-        let iw_ap = "\
-Interface wlp4s0
-\tifindex 3
-\twdev 0x1
-\taddr aa:bb:cc:dd:ee:ff
-\tssid Inerium-Hotspot
-\ttype AP
-\twiphy 0
-\tchannel 6 (2437 MHz), width: 20 MHz, center1: 2437 MHz
-";
-        assert!(parse_iw_info_is_ap(iw_ap));
-        assert_eq!(parse_iw_info_ssid(iw_ap).as_deref(), Some("Inerium-Hotspot"));
-
-        let iw_managed = "\
-Interface wlp4s0
-\tssid HomeNet
-\ttype managed
-";
-        assert!(!parse_iw_info_is_ap(iw_managed));
-        assert_eq!(parse_iw_info_ssid(iw_managed).as_deref(), Some("HomeNet"));
-    }
-
-    #[test]
     fn test_atomic_state_lock_and_stale_pid_cleanup() {
         let tmp = std::env::temp_dir().join(format!("inerium-hotspot-test-{}.state", std::process::id()));
         let _ = fs::remove_file(&tmp);
@@ -668,15 +521,5 @@ Interface wlp4s0
         let guard2 = acquire_pending_state(&tmp, "stopping").expect("stale lock should be replaced");
         assert_eq!(get_pending_state_at(&tmp), PendingState::Stopping);
         drop(guard2);
-    }
-
-    #[test]
-    fn test_get_wifi_interface_sorted() {
-        let dir = std::env::temp_dir().join(format!("inerium-net-test-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(dir.join("wlan1/wireless")).unwrap();
-        fs::create_dir_all(dir.join("wlan0/wireless")).unwrap();
-        assert_eq!(get_wifi_interface_in(&dir).as_deref(), Some("wlan0"));
-        let _ = fs::remove_dir_all(&dir);
     }
 }

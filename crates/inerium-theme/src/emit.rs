@@ -1,4 +1,4 @@
-//! Config generators for desktop components, Inerium Bar, Hyprland, Kitty, Rofi, and KDE.
+//! Config generators for desktop components, Inerium Bar, Hyprland, Kitty, and KDE.
 
 use crate::model::{Rgba, ThemeConfig};
 
@@ -839,7 +839,7 @@ variant = "dark" # "dark" или "light"
 
 # ------------------------------------------------------------------------------
 # Шрифты интерфейса (опционально)
-# Автоматически настраивает GTK, Inerium Bar, Rofi, Kitty, Mako и системные окна.
+# Автоматически настраивает GTK, Inerium Bar, Inerium Shell, Kitty, Inerium Notify и системные окна.
 # Включает защитный fallback на "JetBrainsMono Nerd Font" для иконок.
 # ------------------------------------------------------------------------------
 [typography]

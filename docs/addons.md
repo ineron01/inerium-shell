@@ -41,16 +41,15 @@ Inerium Shell includes optional system modules that can be installed as split pa
 
 ---
 
-## 3. Google Drive Integration (`rclone`)
+## 3. Cloud Storage & Google Drive (`rclone`)
 
-- **Description:** Direct background synchronization and mounting of Google Drive inside Dolphin file manager via `rclone`.
+- **Description:** Direct background synchronization and mounting of cloud drives (including Google Drive) inside Dolphin file manager via `rclone`.
 - **Components:**
   - `~/.config/rclone/filter.txt`
-  - `~/.config/systemd/user/gdrive.service`
-  - `~/.config/inerium/first-login.d/20-gdrive`
+  - `/usr/lib/systemd/user/inerium-rclone@.service` (and `gdrive.service`)
 - **Key Features:**
-  - Mounts Google Drive at `~/GoogleDrive` with 10 GB VFS cache and automatic retry on network drops.
-  - Interactive authentication terminal widget integrated in `inerium-settings` (Modules tab).
+  - Mounts cloud remotes with VFS cache and automatic retry on network drops.
+  - Managed directly in `inerium-settings` (**Modules** tab -> **Cloud Storage**).
 
 ---
 
@@ -68,13 +67,11 @@ Inerium Shell includes optional system modules that can be installed as split pa
 
 ---
 
-## 5. GitHub CLI (`github-cli`)
+## 5. Optional Modules & Quick Share (`inerium-settings`)
 
-- **Description:** Official GitHub CLI tool (`gh`) integrated with the first-login onboarding workflow for seamless authentication, HTTPS git credentials, and commit signing.
-- **Components:**
-  - `github-cli` package (`gh`)
-  - `~/.config/inerium/first-login.d/10-github`
-- **Key Features:**
-  - Interactive GitHub authentication via `gh auth login` in terminal widget or `inerium-settings`.
-  - Automatic git credential helper configuration for HTTPS repositories.
-  - SSH and GPG commit signing setup assistance.
+- **Description:** Optional system add-ons and integrations are managed from the **Modules** tab in `inerium-settings`.
+- **Available Cards:**
+  - **Optional Modules:** Install/status overview for `[inerium]` add-on packages.
+  - **noVPN:** Split-tunneling setup and desktop shortcut generator.
+  - **Cloud Storage:** `rclone` remote configuration and `inerium-rclone@.service` mount controls.
+  - **Quick Share:** Dolphin KIO / `inerium-ctl quick-share` integration.

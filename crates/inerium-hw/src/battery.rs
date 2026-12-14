@@ -3,6 +3,28 @@ use std::path::{Path, PathBuf};
 
 use super::sysfs::{read_sysfs_i64, read_sysfs_str, read_sysfs_string, read_sysfs_u32};
 
+pub fn is_ac_supply_type(ptype: &str) -> bool {
+    matches!(ptype, "Mains" | "USB" | "USB_C" | "USB_PD")
+}
+
+pub fn discover_ac_supplies() -> Vec<PathBuf> {
+    discover_ac_supplies_in(Path::new("/sys/class/power_supply"))
+}
+
+pub fn discover_ac_supplies_in(base: &Path) -> Vec<PathBuf> {
+    let mut ac_paths = Vec::new();
+    if let Ok(entries) = fs::read_dir(base) {
+        let mut dirs: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+        dirs.sort();
+        for path in dirs {
+            if is_ac_supply_type(&read_sysfs_str(&path.join("type"))) {
+                ac_paths.push(path);
+            }
+        }
+    }
+    ac_paths
+}
+
 pub fn discover_power_supplies() -> (Vec<PathBuf>, bool) {
     discover_power_supplies_in(Path::new("/sys/class/power_supply"))
 }
@@ -17,7 +39,7 @@ pub fn discover_power_supplies_in(base: &Path) -> (Vec<PathBuf>, bool) {
         dirs.sort();
         for path in dirs {
             let ptype = read_sysfs_str(&path.join("type"));
-            if ptype == "Mains" || ptype == "USB" || ptype == "USB_C" || ptype == "USB_PD" {
+            if is_ac_supply_type(&ptype) {
                 if read_sysfs_i64(&path.join("online")) == 1 {
                     ac_online = true;
                 }
@@ -265,6 +287,35 @@ mod tests {
         let (bats, ac) = discover_power_supplies_in(&root);
         assert!(ac);
         assert_eq!(bats.len(), 2);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_discover_ac_supplies_in() {
+        let root = std::env::temp_dir().join(format!("inerium_ac_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+
+        let ac0 = root.join("AC");
+        let usb = root.join("ucsi-source-psy-USBC000:001");
+        let bat0 = root.join("BAT0");
+        fs::create_dir_all(&ac0).unwrap();
+        fs::create_dir_all(&usb).unwrap();
+        fs::create_dir_all(&bat0).unwrap();
+
+        fs::write(ac0.join("type"), "Mains\n").unwrap();
+        fs::write(usb.join("type"), "USB_PD\n").unwrap();
+        fs::write(bat0.join("type"), "Battery\n").unwrap();
+
+        assert!(is_ac_supply_type("Mains"));
+        assert!(is_ac_supply_type("USB"));
+        assert!(is_ac_supply_type("USB_C"));
+        assert!(is_ac_supply_type("USB_PD"));
+        assert!(!is_ac_supply_type("Battery"));
+
+        let supplies = discover_ac_supplies_in(&root);
+        assert_eq!(supplies, vec![ac0, usb]);
 
         let _ = fs::remove_dir_all(&root);
     }

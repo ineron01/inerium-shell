@@ -13,7 +13,7 @@ Guidelines and architectural principles for working on the Inerium Shell desktop
   - Generated GUI/theme files: `~/.config/inerium/generated/` (`theme-vars.css`, `appearance.css`, `appearance.lua`, `colors.lua`).
   - User overrides: `~/.config/hypr/config/user.lua` and `~/.config/inerium/bar.css` (must check `!path.is_symlink()` and never overwrite user files).
   - `inerium sync` restores missing seed configs and regenerates active theme files without overwriting user overrides.
-- **Shared Non-UI Crates:** `inerium-hw`, `libinerium_tools`, `inerium-theme`, and `inerium-i18n` must not depend on GTK, GLib, or Tokio.
+- **Shared Non-UI Crates:** `inerium-hw` (shared sync primitives: `audio`, `network`, `rfkill`, `battery`, `cooling`, `power`, `backlight`, `gpu`, `sysfs`), `libinerium_tools`, `inerium-theme`, and `inerium-i18n` must not depend on GTK, GLib, or Tokio.
 
 ---
 
@@ -50,7 +50,7 @@ Guidelines and architectural principles for working on the Inerium Shell desktop
 ## 2. Inerium Shell Daemon (`crates/inerium-shell`)
 
 ### Architecture
-- Pure `gtk4-rs` Layer-Shell daemon (without Relm4) managing popups (Control Center, Audio, Network, BT, Media, Power, and Notification Center `views/notifications.rs`), built-in **OSD** (`views/osd.rs` + `views/osd_watchers.rs` for keyboard layout & webcam inotify), and the native **Launcher** (`views/launcher/`, `inerium-ctl launcher <drun|window|clipboard|clipboard-images>` with `novpn ` prefix / `Shift+Enter` split-tunnel launch, built-in QWERTY <-> ЙЦУКЕН search + aliases, and PNG/JPEG/WebP thumbnails via the `image` crate).
+- Pure `gtk4-rs` Layer-Shell daemon (without Relm4) managing popups (Control Center, Audio with per-app mixer in `views/audio.rs`, Network, BT, Media, Power, and Notification Center `views/notifications.rs`), built-in **OSD** (`views/osd.rs` + `views/osd_watchers.rs` for keyboard layout, lock-keys `Caps`/`Num`/`Scroll` evdev, & webcam inotify), and the native **Launcher** (`views/launcher/`, `inerium-ctl launcher <drun|window|clipboard|clipboard-images>` with `novpn ` prefix / `Shift+Enter` split-tunnel launch, built-in QWERTY <-> ЙЦУКЕН search + aliases, and PNG/JPEG/WebP thumbnails via the `image` crate).
 - **Askpass Binary:** `inerium-askpass` (`src/bin/inerium-askpass.rs`) is a standalone one-shot `gtk4-rs` Layer-Shell password prompt (`NON_UNIQUE`, `KeyboardMode::Exclusive`) using `zeroize::Zeroizing` without storing secrets in the background daemon.
 - Control Center configuration: `~/.config/inerium/control_center.toml`.
 - IPC Client: `inerium-popup` / `inerium-ctl` (`launcher`, `osd`) communicates via Unix domain socket (`/run/user/<uid>/inerium-popups.sock`).
@@ -71,7 +71,7 @@ Guidelines and architectural principles for working on the Inerium Shell desktop
 ## 3. Inerium Bar (`crates/inerium-bar`)
 
 ### Architecture
-- Native GTK4 Layer-Shell status bar (`org.inerium.bar`) with per-monitor windows, workspaces, interactive clock + calendar popover, built-in status modules (including Launcher defaulting to `inerium-ctl launcher drun` / `inerium-ctl launcher clipboard`, and event-driven `notifications` with unread badge & DND toggle), custom buttons, and SNI system tray.
+- Native GTK4 Layer-Shell status bar (`org.inerium.bar`) with per-monitor windows, horizontal/vertical bar orientation (`top|bottom|left|right`), workspaces, interactive clock + calendar popover, built-in status modules (including Launcher defaulting to `inerium-ctl launcher drun` / `inerium-ctl launcher clipboard`, and event-driven `notifications` with unread badge & DND toggle), custom buttons, and SNI system tray.
 - Runs with `GSK_RENDERER=cairo` by default to keep PSS/RSS low.
 - Async D-Bus / SNI runtime (`tokio`, `zbus`, `system-tray`) is isolated inside `inerium-bar`.
 - Configuration & Styling: `~/.config/inerium/bar.toml` and `~/.config/inerium/bar.css`.
@@ -84,8 +84,8 @@ Guidelines and architectural principles for working on the Inerium Shell desktop
 ### Architecture & Codebase
 - Crate Type: Cargo workspace targeting lightweight native CLI/telemetry utilities and multicall dispatcher.
 - Core Library: `libinerium_tools` (shared telemetry, IPC, formatters, hardware abstractions).
-- **Multicall Dispatcher:** `inerium-ctl` — Single optimized binary handling commands via `argv[0]` symlink or explicit CLI subcommands (`launcher`, `osd`, `screenshot-meta`, plus `toggle-rofi` compatibility alias; replacing `python3` in `hypr-screenshot`).
-- Multicall Symlinks (8 tools): `inerium`, `inerium-dnd`, `inerium-hotspot`, `inerium-updates`, `inerium-clipboard`, `inerium-popup`, `inerium-theme`, `inerium-wallpaper` (plus `set-wallpaper`).
+- **Multicall Dispatcher:** `inerium-ctl` — Single optimized binary handling commands via `argv[0]` symlink or explicit CLI subcommands (`launcher`, `osd`, `quick-share`, `screenshot-meta`, `dnd`, plus `toggle-rofi` compatibility alias; replacing `python3` in `hypr-screenshot`).
+- Multicall Symlinks (7 packaged symlinks + `set-wallpaper`): `inerium`, `inerium-hotspot`, `inerium-updates`, `inerium-clipboard`, `inerium-popup`, `inerium-theme`, `inerium-wallpaper` (plus `set-wallpaper`; `inerium-dnd` is an `inerium-ctl` subcommand, not a packaged symlink).
 - Hardware Regulator: `msi-fan-regulator` — Hardware-specific thermal curve regulator daemon built conditionally under `--features msi-ec`.
 
 ### Engineering & Output Protocol
@@ -100,7 +100,7 @@ Guidelines and architectural principles for working on the Inerium Shell desktop
 ---
 
 ## 5. Inerium Settings (`crates/inerium-settings`)
-- **Permanent Sections:** Includes dedicated **noVPN** and **Cloud Storage** (`rclone` + `inerium-rclone@.service` mounts) cards.
+- **Permanent Sections:** Includes dedicated **noVPN**, **Cloud Storage** (`rclone` + `inerium-rclone@.service` mounts), **Quick Share**, **Cursors & Fonts**, **Notifications** (`notifications.toml`), and Hyprland border gradient controls.
 - **Hardware-Conditional UI:** **MSI Cooling** section is hidden on non-MSI hosts.
 - **Removed Legacy Onboarding:** `10-github` and `first-login.d/` have been removed from the repository.
 

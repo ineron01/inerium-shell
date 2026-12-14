@@ -27,7 +27,7 @@ description = "My custom desktop theme"
 
 # ------------------------------------------------------------------------------
 # Typography (Optional)
-# Automatically configures GTK, Inerium Bar, Rofi, Kitty, Mako, and desktop windows.
+# Automatically configures GTK, Inerium Bar, Inerium Shell, Kitty, Inerium Notify, and desktop windows.
 # Includes protective fallback chain to "JetBrainsMono Nerd Font" for icon glyphs.
 # ------------------------------------------------------------------------------
 [typography]

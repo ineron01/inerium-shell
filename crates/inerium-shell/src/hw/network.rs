@@ -10,26 +10,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::Duration;
 
+pub use inerium_hw::network::{
+    has_wifi_device, list_wifi_interfaces, run_iw, run_nmcli, split_nmcli_escaped,
+};
+
 static PASSWD_FILE_SEQ: AtomicU64 = AtomicU64::new(0);
-
-pub fn run_cmd_timeout(timeout_secs: u64, program: &str, args: &[&str]) -> std::io::Result<Output> {
-    let secs = timeout_secs.to_string();
-    Command::new("timeout")
-        .env("LC_ALL", "C")
-        .arg(&secs)
-        .arg(program)
-        .args(args)
-        .stdin(Stdio::null())
-        .output()
-}
-
-pub fn run_nmcli(timeout_secs: u64, args: &[&str]) -> std::io::Result<Output> {
-    run_cmd_timeout(timeout_secs, "nmcli", args)
-}
-
-pub fn run_iw(args: &[&str]) -> std::io::Result<Output> {
-    run_cmd_timeout(2, "iw", args)
-}
 
 pub struct PasswdFileGuard {
     path: PathBuf,
@@ -95,41 +80,6 @@ impl Drop for PasswdFileGuard {
     }
 }
 
-pub fn has_wifi_device_in(net_dir: &Path) -> bool {
-    let Ok(entries) = fs::read_dir(net_dir) else {
-        return false;
-    };
-    for entry in entries.flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if entry.path().join("wireless").exists() || name.starts_with("wl") {
-            return true;
-        }
-    }
-    false
-}
-
-pub fn has_wifi_device() -> bool {
-    has_wifi_device_in(Path::new("/sys/class/net"))
-}
-
-pub fn list_wifi_interfaces_in(net_dir: &Path) -> Vec<String> {
-    let mut ifaces = Vec::new();
-    if let Ok(entries) = fs::read_dir(net_dir) {
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if entry.path().join("wireless").exists() || name.starts_with("wl") {
-                ifaces.push(name);
-            }
-        }
-    }
-    ifaces.sort();
-    ifaces
-}
-
-pub fn list_wifi_interfaces() -> Vec<String> {
-    list_wifi_interfaces_in(Path::new("/sys/class/net"))
-}
-
 pub fn is_wifi_enabled() -> bool {
     if !has_wifi_device() {
         return false;
@@ -140,34 +90,6 @@ pub fn is_wifi_enabled() -> bool {
         return String::from_utf8_lossy(&output.stdout).trim() == "enabled";
     }
     false
-}
-
-pub fn split_nmcli_escaped(line: &str) -> Vec<String> {
-    let mut fields = Vec::new();
-    let mut current = String::new();
-    let mut chars = line.chars().peekable();
-
-    while let Some(ch) = chars.next() {
-        if ch == '\\' {
-            if let Some(&next) = chars.peek() {
-                if next == ':' || next == '\\' {
-                    current.push(next);
-                    chars.next();
-                } else {
-                    current.push('\\');
-                }
-            } else {
-                current.push('\\');
-            }
-        } else if ch == ':' {
-            fields.push(current);
-            current = String::new();
-        } else {
-            current.push(ch);
-        }
-    }
-    fields.push(current);
-    fields
 }
 
 pub fn parse_wifi_connection_meta(raw: &str) -> (bool, Option<String>) {
@@ -374,9 +296,8 @@ pub fn wait_for_wifi_ready(timeout: std::time::Duration) -> bool {
 pub fn is_hotspot_active() -> bool {
     // 1. Check AP mode via iw (1 ms) on sorted Wi-Fi interfaces
     for iface in list_wifi_interfaces() {
-        if let Ok(out) = run_iw(&["dev", &iface, "info"])
-            && out.status.success()
-            && String::from_utf8_lossy(&out.stdout).contains("type AP")
+        if inerium_hw::network::query_iw_info(&iface)
+            .is_some_and(|text| inerium_hw::network::parse_iw_info_is_ap(&text))
         {
             return true;
         }
@@ -413,27 +334,7 @@ pub fn is_bluetooth_rfkill_unblocked() -> bool {
     if !has_bluetooth() {
         return false;
     }
-
-    let mut found_bt = false;
-    let mut any_unblocked = false;
-    if let Ok(entries) = fs::read_dir("/sys/class/rfkill") {
-        for entry in entries.flatten() {
-            let tpath = entry.path().join("type");
-            if let Ok(t) = fs::read_to_string(&tpath)
-                && t.trim() == "bluetooth"
-            {
-                found_bt = true;
-                let spath = entry.path().join("state");
-                if let Ok(s) = fs::read_to_string(&spath)
-                    && s.trim() != "0"
-                {
-                    any_unblocked = true;
-                }
-            }
-        }
-    }
-
-    if found_bt { any_unblocked } else { true }
+    inerium_hw::rfkill::is_rfkill_unblocked("bluetooth").unwrap_or(true)
 }
 
 pub fn is_bluetooth_enabled() -> bool {
@@ -1091,37 +992,6 @@ mod tests {
         }
         assert!(trusted);
         assert_eq!(battery, Some(85));
-    }
-
-    #[test]
-    fn test_split_nmcli_escaped_ssid() {
-        let line = "*:My\\:WiFi\\\\\\:Net:80:WPA2";
-        let fields = split_nmcli_escaped(line);
-        assert_eq!(fields.len(), 4);
-        assert_eq!(fields[0], "*");
-        assert_eq!(fields[1], "My:WiFi\\:Net");
-        assert_eq!(fields[2], "80");
-        assert_eq!(fields[3], "WPA2");
-
-        let special = "1234-uuid:802-11-wireless:-dash\\:alice's Network";
-        let fields2 = split_nmcli_escaped(special);
-        assert_eq!(fields2.len(), 3);
-        assert_eq!(fields2[2], "-dash:alice's Network");
-    }
-
-    #[test]
-    fn test_has_wifi_device_and_sorted_interfaces() {
-        let dir = std::env::temp_dir().join(format!("inerium-shell-net-test-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(dir.join("eth0")).unwrap();
-        assert!(!has_wifi_device_in(&dir));
-
-        fs::create_dir_all(dir.join("wlan1/wireless")).unwrap();
-        fs::create_dir_all(dir.join("wlan0/wireless")).unwrap();
-        assert!(has_wifi_device_in(&dir));
-        assert_eq!(list_wifi_interfaces_in(&dir), vec!["wlan0", "wlan1"]);
-
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
