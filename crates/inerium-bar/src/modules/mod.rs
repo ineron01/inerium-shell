@@ -93,20 +93,6 @@ pub fn compute_monitor_y(margin_top: i32, widget_y: f32, offset_in_widget: f32) 
     (margin_top as f32 + widget_y + offset_in_widget).round() as i32
 }
 
-/// Computes the monitor-local center X coordinate of `widget` inside `window`.
-pub fn widget_monitor_center_x(
-    window: &ApplicationWindow,
-    widget: &impl IsA<Widget>,
-    margin_x: i32,
-) -> Option<i32> {
-    let bounds = widget.compute_bounds(window)?;
-    Some(compute_monitor_x(
-        margin_x,
-        bounds.x(),
-        bounds.width() * 0.5,
-    ))
-}
-
 /// Computes the popup anchor coordinate (`--x` or `--y`) at the center of `widget`.
 pub fn widget_popup_anchor(
     window: &ApplicationWindow,

@@ -13,7 +13,7 @@ use inerium_i18n::Lang;
 use inerium_tools::sys::posix::get_interface_ipv4;
 
 use crate::ipc;
-use crate::modules::widget_monitor_center_x;
+use crate::modules::widget_popup_anchor;
 use crate::monitors::BarWindowContext;
 
 const POLL_NORMAL: Duration = Duration::from_millis(3000);
@@ -179,14 +179,28 @@ pub fn detect_network_in(
     NetState::Disconnected
 }
 
-/// Returns the Nerd Font icon + short label for `state`.
-pub fn format_network_label(state: &NetState) -> &'static str {
+/// Returns the Nerd Font icon + short label for `state` in horizontal or vertical mode.
+pub fn format_network_label_oriented(state: &NetState, vertical: bool) -> &'static str {
+    if vertical {
+        return match state {
+            NetState::Ethernet { .. } => "󰈀",
+            NetState::WifiConnected { .. } => "󰤨",
+            NetState::WifiSearching { .. } => "󰤩",
+            NetState::WifiDisabled { .. } | NetState::Disconnected => "󰤭",
+        };
+    }
     match state {
         NetState::Ethernet { .. } => "󰈀 Eth",
         NetState::WifiConnected { .. } => "󰤨 WiFi",
         NetState::WifiSearching { .. } => "󰤩 WiFi",
         NetState::WifiDisabled { .. } | NetState::Disconnected => "󰤭",
     }
+}
+
+/// Returns the Nerd Font icon + short label for `state`.
+#[allow(dead_code)]
+pub fn format_network_label(state: &NetState) -> &'static str {
+    format_network_label_oriented(state, false)
 }
 
 /// Returns the CSS state class name for `state`.
@@ -273,7 +287,7 @@ struct ApCacheKey {
 
 struct NetworkInner {
     state: NetState,
-    buttons: Vec<glib::WeakRef<Button>>,
+    buttons: Vec<(glib::WeakRef<Button>, bool)>,
     worker_tx: Option<mpsc::Sender<WorkerMsg>>,
     worker_handle: Option<JoinHandle<()>>,
 }
@@ -333,6 +347,7 @@ impl NetworkController {
 
     /// Attaches a network indicator button to `container`.
     pub fn attach(&self, ctx: &BarWindowContext, container: &GtkBox, in_group: bool) {
+        let vertical = ctx.resolved.position.is_vertical();
         let state = self.inner.borrow().state.clone();
 
         let btn = Button::builder()
@@ -342,7 +357,7 @@ impl NetworkController {
                 "network-btn",
             ])
             .build();
-        update_network_button(&btn, &state, Lang::get());
+        update_network_button(&btn, &state, Lang::get(), vertical);
 
         let mod_cfg = ctx.config.modules.get("network").cloned();
 
@@ -351,18 +366,22 @@ impl NetworkController {
         let win_weak = ctx.window.downgrade();
         let btn_weak = btn.downgrade();
         let connector = ctx.connector.clone();
-        let margin_x = ctx.resolved.margin_x;
-        let edge = ctx.resolved.position;
+        let resolved = ctx.resolved.clone();
         btn.connect_clicked(move |_| {
             if let Some(ref cmd) = lmb_cmd {
                 ipc::spawn_shell_action(cmd);
                 return;
             }
-            let center_x = win_weak
+            let anchor = win_weak
                 .upgrade()
                 .zip(btn_weak.upgrade())
-                .and_then(|(w, b)| widget_monitor_center_x(&w, &b, margin_x));
-            ipc::send_popup_command_async("network", center_x, Some(&connector), edge);
+                .and_then(|(w, b)| widget_popup_anchor(&w, &b, &resolved));
+            ipc::send_popup_command_anchored_async(
+                "network",
+                anchor,
+                Some(&connector),
+                resolved.position,
+            );
         });
 
         // RMB: custom action or native toggle.
@@ -393,8 +412,8 @@ impl NetworkController {
         container.append(&btn);
 
         let mut st = self.inner.borrow_mut();
-        st.buttons.retain(|w| w.upgrade().is_some());
-        st.buttons.push(btn.downgrade());
+        st.buttons.retain(|(w, _)| w.upgrade().is_some());
+        st.buttons.push((btn.downgrade(), vertical));
     }
 
     /// Triggers an immediate network state refresh on the worker thread.
@@ -408,8 +427,8 @@ impl NetworkController {
     pub fn refresh_locale(&self) {
         let (state, buttons) = {
             let mut st = self.inner.borrow_mut();
-            st.buttons.retain(|w| w.upgrade().is_some());
-            let buttons: Vec<Button> = st.buttons.iter().filter_map(|w| w.upgrade()).collect();
+            st.buttons.retain(|(w, _)| w.upgrade().is_some());
+            let buttons: Vec<Button> = st.buttons.iter().filter_map(|(w, _)| w.upgrade()).collect();
             (st.state.clone(), buttons)
         };
         let tooltip = format_network_tooltip(&state, Lang::get());
@@ -420,24 +439,27 @@ impl NetworkController {
 }
 
 fn apply_network_state(inner: &Rc<RefCell<NetworkInner>>, state: NetState) {
-    let buttons: Vec<Button> = {
+    let buttons: Vec<(Button, bool)> = {
         let mut st = inner.borrow_mut();
-        st.buttons.retain(|w| w.upgrade().is_some());
+        st.buttons.retain(|(w, _)| w.upgrade().is_some());
         if st.state == state {
             return;
         }
         st.state = state.clone();
-        st.buttons.iter().filter_map(|w| w.upgrade()).collect()
+        st.buttons
+            .iter()
+            .filter_map(|(w, v)| Some((w.upgrade()?, *v)))
+            .collect()
     };
 
     let lang = Lang::get();
-    for btn in buttons {
-        update_network_button(&btn, &state, lang);
+    for (btn, vertical) in buttons {
+        update_network_button(&btn, &state, lang, vertical);
     }
 }
 
-fn update_network_button(btn: &Button, state: &NetState, lang: Lang) {
-    btn.set_label(format_network_label(state));
+fn update_network_button(btn: &Button, state: &NetState, lang: Lang, vertical: bool) {
+    btn.set_label(format_network_label_oriented(state, vertical));
     let target_class = network_css_class(state);
     for cls in DYNAMIC_CLASSES {
         if cls == target_class {
@@ -786,5 +808,24 @@ mod tests {
         assert_eq!(network_css_class(&NetState::Disconnected), "disconnected");
         assert!(!format_network_tooltip(&NetState::Disconnected, Lang::En).contains("RMB:"));
         assert!(!format_network_tooltip(&NetState::Disconnected, Lang::Ru).contains("ПКМ:"));
+    }
+
+    #[test]
+    fn format_network_label_oriented_vertical_uses_glyph_only() {
+        let eth = NetState::Ethernet {
+            iface: "eth0".to_string(),
+            ip: None,
+        };
+        let wifi = NetState::WifiConnected {
+            iface: "wlan0".to_string(),
+            ip: None,
+        };
+        let searching = NetState::WifiSearching {
+            iface: "wlan0".to_string(),
+        };
+        assert_eq!(format_network_label_oriented(&eth, true), "󰈀");
+        assert_eq!(format_network_label_oriented(&wifi, true), "󰤨");
+        assert_eq!(format_network_label_oriented(&searching, true), "󰤩");
+        assert_eq!(format_network_label_oriented(&NetState::Disconnected, true), "󰤭");
     }
 }

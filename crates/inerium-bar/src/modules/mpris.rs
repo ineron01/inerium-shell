@@ -525,6 +525,7 @@ struct MprisSlot {
     title_max_len: usize,
     ignored_players: Vec<String>,
     active_bus_name: Rc<RefCell<Option<String>>>,
+    vertical: bool,
 }
 
 struct MprisInner {
@@ -611,10 +612,17 @@ impl MprisController {
             ])
             .build();
 
+        let vertical = ctx.resolved.position.is_vertical();
         let icon_lbl = Label::builder().css_classes(["mpris-icon"]).build();
         let title_lbl = Label::builder().css_classes(["mpris-title"]).build();
+        title_lbl.set_visible(!vertical);
 
-        let content = GtkBox::new(Orientation::Horizontal, 6);
+        let content_orientation = if vertical {
+            Orientation::Vertical
+        } else {
+            Orientation::Horizontal
+        };
+        let content = GtkBox::new(content_orientation, 6);
         content.append(&icon_lbl);
         content.append(&title_lbl);
         btn.set_child(Some(&content));
@@ -627,6 +635,7 @@ impl MprisController {
             title_max_len,
             ignored_players,
             active_bus_name: Rc::clone(&active_bus_name),
+            vertical,
         };
 
         let players_snapshot = {
@@ -641,18 +650,22 @@ impl MprisController {
         let win_lmb = ctx.window.downgrade();
         let btn_lmb = btn.downgrade();
         let conn_lmb = ctx.connector.clone();
-        let margin_x = ctx.resolved.margin_x;
-        let edge = ctx.resolved.position;
+        let resolved_lmb = ctx.resolved.clone();
         btn.connect_clicked(move |_| {
             if let Some(ref cmd) = lmb_cmd {
                 ipc::spawn_shell_action(cmd);
                 return;
             }
-            let center_x = win_lmb
+            let anchor = win_lmb
                 .upgrade()
                 .zip(btn_lmb.upgrade())
-                .and_then(|(w, b)| super::widget_monitor_center_x(&w, &b, margin_x));
-            ipc::send_popup_command_async("media", center_x, Some(&conn_lmb), edge);
+                .and_then(|(w, b)| super::widget_popup_anchor(&w, &b, &resolved_lmb));
+            ipc::send_popup_command_anchored_async(
+                "media",
+                anchor,
+                Some(&conn_lmb),
+                resolved_lmb.position,
+            );
         });
 
         let rmb_cmd = mod_cfg.as_ref().and_then(|c| c.on_click_right.clone());
@@ -780,8 +793,13 @@ fn update_slot(slot: &MprisSlot, players: &[MprisPlayer], lang: Lang) {
             PlaybackStatus::Stopped => {}
         }
 
-        let title = effective_title(player);
-        title_lbl.set_text(&truncate_title(&title, slot.title_max_len));
+        if slot.vertical {
+            title_lbl.set_visible(false);
+        } else {
+            title_lbl.set_visible(true);
+            let title = effective_title(player);
+            title_lbl.set_text(&truncate_title(&title, slot.title_max_len));
+        }
         btn.set_tooltip_text(Some(&format_mpris_tooltip(player, lang)));
         *slot.active_bus_name.borrow_mut() = Some(player.bus_name.clone());
     } else {
