@@ -206,7 +206,10 @@ struct UiRefs {
     warn_label: glib::WeakRef<Label>,
     top_btn: glib::WeakRef<Button>,
     bottom_btn: glib::WeakRef<Button>,
+    left_btn: glib::WeakRef<Button>,
+    right_btn: glib::WeakRef<Button>,
     distro_dd: glib::WeakRef<DropDown>,
+    height_lbl: glib::WeakRef<Label>,
     height_scale: glib::WeakRef<Scale>,
     height_val: glib::WeakRef<Label>,
     margin_top_scale: glib::WeakRef<Scale>,
@@ -217,6 +220,7 @@ struct UiRefs {
     mbot_row: glib::WeakRef<Box>,
     window_gap_scale: glib::WeakRef<Scale>,
     window_gap_val: glib::WeakRef<Label>,
+    margin_x_lbl: glib::WeakRef<Label>,
     margin_x_scale: glib::WeakRef<Scale>,
     margin_x_val: glib::WeakRef<Label>,
     spacing_scale: glib::WeakRef<Scale>,
@@ -452,31 +456,49 @@ fn sync_all_ui(ctx: &SharedCtx, cfg: &BarConfig, sensitive: Option<bool>) {
 
     let set_sens = sensitive.unwrap_or_else(|| ctx.loaded.get());
 
-    if let Some(top) = ctx.refs.top_btn.upgrade() {
-        if cfg.bar.position == BarPosition::Top {
-            top.add_css_class("active");
-        } else {
-            top.remove_css_class("active");
-        }
-        if let Some(s) = sensitive {
-            top.set_sensitive(s);
-        }
-    }
-    if let Some(bottom) = ctx.refs.bottom_btn.upgrade() {
-        if cfg.bar.position == BarPosition::Bottom {
-            bottom.add_css_class("active");
-        } else {
-            bottom.remove_css_class("active");
-        }
-        if let Some(s) = sensitive {
-            bottom.set_sensitive(s);
+    for (btn_ref, pos) in [
+        (&ctx.refs.top_btn, BarPosition::Top),
+        (&ctx.refs.bottom_btn, BarPosition::Bottom),
+        (&ctx.refs.left_btn, BarPosition::Left),
+        (&ctx.refs.right_btn, BarPosition::Right),
+    ] {
+        if let Some(btn) = btn_ref.upgrade() {
+            if cfg.bar.position == pos {
+                btn.add_css_class("active");
+            } else {
+                btn.remove_css_class("active");
+            }
+            if let Some(s) = sensitive {
+                btn.set_sensitive(s);
+            }
         }
     }
     if let Some(mtop_row) = ctx.refs.mtop_row.upgrade() {
-        mtop_row.set_visible(cfg.bar.position == BarPosition::Top);
+        mtop_row.set_visible(matches!(
+            cfg.bar.position,
+            BarPosition::Top | BarPosition::Left | BarPosition::Right
+        ));
     }
     if let Some(mbot_row) = ctx.refs.mbot_row.upgrade() {
-        mbot_row.set_visible(cfg.bar.position == BarPosition::Bottom);
+        mbot_row.set_visible(matches!(
+            cfg.bar.position,
+            BarPosition::Bottom | BarPosition::Left | BarPosition::Right
+        ));
+    }
+    let is_vertical = cfg.bar.position.is_vertical();
+    if let Some(lbl) = ctx.refs.height_lbl.upgrade() {
+        lbl.set_text(if is_vertical {
+            tr(ctx.lang, "Width", "Ширина")
+        } else {
+            tr(ctx.lang, "Height", "Высота")
+        });
+    }
+    if let Some(lbl) = ctx.refs.margin_x_lbl.upgrade() {
+        lbl.set_text(if is_vertical {
+            tr(ctx.lang, "Edge margin", "Отступ от края")
+        } else {
+            tr(ctx.lang, "Horizontal margin", "Боковые отступы")
+        });
     }
 
     if let Some(dd) = ctx.refs.distro_dd.upgrade() {
@@ -552,7 +574,7 @@ fn sync_all_ui(ctx: &SharedCtx, cfg: &BarConfig, sensitive: Option<bool>) {
     ctx.syncing.set(false);
 }
 
-fn build_slider_row(title: &str, min: f64, max: f64) -> (Box, Scale, Label) {
+fn build_slider_row(title: &str, min: f64, max: f64) -> (Box, Label, Scale, Label) {
     let row = Box::new(Orientation::Horizontal, 10);
 
     let lbl = Label::new(Some(title));
@@ -576,7 +598,26 @@ fn build_slider_row(title: &str, min: f64, max: f64) -> (Box, Scale, Label) {
     val_lbl.set_xalign(1.0);
     row.append(&val_lbl);
 
-    (row, scale, val_lbl)
+    (row, lbl, scale, val_lbl)
+}
+
+fn connect_position_btn(btn: &Button, pos: BarPosition, ctx: &SharedCtx) {
+    let ctx_c = ctx.clone();
+    btn.connect_clicked(move |_| {
+        if ctx_c.syncing.get() || !ctx_c.loaded.get() {
+            return;
+        }
+        let snapshot = {
+            let mut st = ctx_c.state.borrow_mut();
+            if st.bar.position == pos {
+                return;
+            }
+            st.bar.position = pos;
+            st.clone()
+        };
+        sync_all_ui(&ctx_c, &snapshot, None);
+        enqueue_save(&ctx_c, snapshot);
+    });
 }
 
 fn build_zone_subcard(parent: &Box, zone: ZoneKind, lang: Lang) -> ZoneUiRefs {
@@ -760,8 +801,16 @@ pub fn build_panel_tab(status_cb: StatusCallback, lang: Lang) -> ScrolledWindow 
     let bottom_btn = Button::with_label(tr(lang, "Bottom", "Низ"));
     bottom_btn.add_css_class("seg-btn");
     bottom_btn.set_sensitive(false);
+    let left_btn = Button::with_label(tr(lang, "Left", "Слева"));
+    left_btn.add_css_class("seg-btn");
+    left_btn.set_sensitive(false);
+    let right_btn = Button::with_label(tr(lang, "Right", "Справа"));
+    right_btn.add_css_class("seg-btn");
+    right_btn.set_sensitive(false);
     pos_seg.append(&top_btn);
     pos_seg.append(&bottom_btn);
+    pos_seg.append(&left_btn);
+    pos_seg.append(&right_btn);
     pos_row.append(&pos_seg);
     geom_card.append(&pos_row);
 
@@ -789,19 +838,19 @@ pub fn build_panel_tab(status_cb: StatusCallback, lang: Lang) -> ScrolledWindow 
     geom_card.append(&distro_row);
 
     // Sliders
-    let (height_row, height_scale, height_val) =
+    let (height_row, height_lbl, height_scale, height_val) =
         build_slider_row(tr(lang, "Height", "Высота"), 24.0, 64.0);
     geom_card.append(&height_row);
 
-    let (mtop_row, margin_top_scale, margin_top_val) =
+    let (mtop_row, _, margin_top_scale, margin_top_val) =
         build_slider_row(tr(lang, "Top margin", "Отступ сверху"), 0.0, 32.0);
     geom_card.append(&mtop_row);
 
-    let (mbot_row, margin_bottom_scale, margin_bottom_val) =
+    let (mbot_row, _, margin_bottom_scale, margin_bottom_val) =
         build_slider_row(tr(lang, "Bottom margin", "Отступ снизу"), 0.0, 32.0);
     geom_card.append(&mbot_row);
 
-    let (wgap_row, window_gap_scale, window_gap_val) = build_slider_row(
+    let (wgap_row, _, window_gap_scale, window_gap_val) = build_slider_row(
         tr(lang, "Window gap", "Отступ до окон"),
         f64::from(WINDOW_GAP_MIN),
         f64::from(WINDOW_GAP_MAX),
@@ -815,11 +864,11 @@ pub fn build_panel_tab(status_cb: StatusCallback, lang: Lang) -> ScrolledWindow 
     )));
     geom_card.append(&wgap_row);
 
-    let (mx_row, margin_x_scale, margin_x_val) =
+    let (mx_row, margin_x_lbl, margin_x_scale, margin_x_val) =
         build_slider_row(tr(lang, "Horizontal margin", "Боковые отступы"), 0.0, 64.0);
     geom_card.append(&mx_row);
 
-    let (sp_row, spacing_scale, spacing_val) =
+    let (sp_row, _, spacing_scale, spacing_val) =
         build_slider_row(tr(lang, "Module spacing", "Интервал модулей"), 0.0, 24.0);
     geom_card.append(&sp_row);
 
@@ -908,7 +957,10 @@ pub fn build_panel_tab(status_cb: StatusCallback, lang: Lang) -> ScrolledWindow 
         warn_label: warn_label.downgrade(),
         top_btn: top_btn.downgrade(),
         bottom_btn: bottom_btn.downgrade(),
+        left_btn: left_btn.downgrade(),
+        right_btn: right_btn.downgrade(),
         distro_dd: distro_dd.downgrade(),
+        height_lbl: height_lbl.downgrade(),
         height_scale: height_scale.downgrade(),
         height_val: height_val.downgrade(),
         margin_top_scale: margin_top_scale.downgrade(),
@@ -919,6 +971,7 @@ pub fn build_panel_tab(status_cb: StatusCallback, lang: Lang) -> ScrolledWindow 
         mbot_row: mbot_row.downgrade(),
         window_gap_scale: window_gap_scale.downgrade(),
         window_gap_val: window_gap_val.downgrade(),
+        margin_x_lbl: margin_x_lbl.downgrade(),
         margin_x_scale: margin_x_scale.downgrade(),
         margin_x_val: margin_x_val.downgrade(),
         spacing_scale: spacing_scale.downgrade(),
@@ -945,42 +998,10 @@ pub fn build_panel_tab(status_cb: StatusCallback, lang: Lang) -> ScrolledWindow 
     };
 
     // Position segmented button handlers
-    {
-        let ctx_c = ctx.clone();
-        top_btn.connect_clicked(move |_| {
-            if ctx_c.syncing.get() || !ctx_c.loaded.get() {
-                return;
-            }
-            let snapshot = {
-                let mut st = ctx_c.state.borrow_mut();
-                if st.bar.position == BarPosition::Top {
-                    return;
-                }
-                st.bar.position = BarPosition::Top;
-                st.clone()
-            };
-            sync_all_ui(&ctx_c, &snapshot, None);
-            enqueue_save(&ctx_c, snapshot);
-        });
-    }
-    {
-        let ctx_c = ctx.clone();
-        bottom_btn.connect_clicked(move |_| {
-            if ctx_c.syncing.get() || !ctx_c.loaded.get() {
-                return;
-            }
-            let snapshot = {
-                let mut st = ctx_c.state.borrow_mut();
-                if st.bar.position == BarPosition::Bottom {
-                    return;
-                }
-                st.bar.position = BarPosition::Bottom;
-                st.clone()
-            };
-            sync_all_ui(&ctx_c, &snapshot, None);
-            enqueue_save(&ctx_c, snapshot);
-        });
-    }
+    connect_position_btn(&top_btn, BarPosition::Top, &ctx);
+    connect_position_btn(&bottom_btn, BarPosition::Bottom, &ctx);
+    connect_position_btn(&left_btn, BarPosition::Left, &ctx);
+    connect_position_btn(&right_btn, BarPosition::Right, &ctx);
 
     // Distro icon dropdown handler
     {
