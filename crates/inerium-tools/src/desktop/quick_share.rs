@@ -246,20 +246,20 @@ mod tests {
 
         // 1. PacketNative wins over everything
         assert_eq!(
-            detect_client_with(|c| matches!(c, "packet" | "flatpak" | "rquickshare"), &[fp_dir.clone()]),
+            detect_client_with(|c| matches!(c, "packet" | "flatpak" | "rquickshare"), std::slice::from_ref(&fp_dir)),
             Some(QuickShareClient::PacketNative)
         );
 
         // 2. Flatpak without installed Packet app falls back to RQuickShare
         assert_eq!(
-            detect_client_with(|c| matches!(c, "flatpak" | "rquickshare"), &[fp_dir.clone()]),
+            detect_client_with(|c| matches!(c, "flatpak" | "rquickshare"), std::slice::from_ref(&fp_dir)),
             Some(QuickShareClient::RQuickShare)
         );
 
         // 3. Flatpak with installed Packet app wins over RQuickShare
         fs::create_dir_all(fp_dir.join(PACKET_FLATPAK_ID)).unwrap();
         assert_eq!(
-            detect_client_with(|c| matches!(c, "flatpak" | "rquickshare"), &[fp_dir.clone()]),
+            detect_client_with(|c| matches!(c, "flatpak" | "rquickshare"), std::slice::from_ref(&fp_dir)),
             Some(QuickShareClient::PacketFlatpak)
         );
 
