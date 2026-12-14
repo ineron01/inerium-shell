@@ -592,6 +592,16 @@ scrollbar slider:hover {
     border-color: @cc_primary_border;
     color: @cc_fg_bright;
 }
+.bg-stop-chip {
+    padding: 4px 6px;
+    border-radius: 9px;
+    background-color: @cc_bg;
+    border: 1px solid @cc_line;
+}
+.bg-stop-chip.selected {
+    border-color: @cc_primary;
+    background-color: @cc_primary_bg;
+}
 .nl-temp-badge {
     font-size: 11.5px;
     font-weight: 700;
