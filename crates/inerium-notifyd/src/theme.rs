@@ -39,7 +39,7 @@ window.notify-window decoration {
 
 .notify-stack {
     background: transparent;
-    padding: 4px;
+    padding: 0;
 }
 
 .notify-toast {
@@ -49,7 +49,7 @@ window.notify-window decoration {
     padding: 12px 14px;
     color: @cc_fg;
     min-width: 340px;
-    box-shadow: 0 10px 28px @cc_shadow;
+    box-shadow: none;
 }
 
 .notify-toast.urgency-low {
@@ -59,7 +59,7 @@ window.notify-window decoration {
 
 .notify-toast.urgency-critical {
     border-color: @cc_red;
-    box-shadow: 0 10px 30px @cc_red_bg;
+    box-shadow: none;
 }
 
 .notify-icon {
@@ -86,6 +86,8 @@ window.notify-window decoration {
 
 .notify-close-btn {
     background: transparent;
+    background-image: none;
+    box-shadow: none;
     border: none;
     border-radius: 8px;
     color: @cc_fg_muted;
@@ -116,6 +118,8 @@ window.notify-window decoration {
 
 .notify-action-btn {
     background-color: @cc_surface;
+    background-image: none;
+    box-shadow: none;
     border: 1px solid @cc_line;
     border-radius: 10px;
     color: @cc_fg;
