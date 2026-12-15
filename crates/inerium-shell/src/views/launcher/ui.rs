@@ -909,8 +909,8 @@ where
     let modal = gtk4::Box::new(Orientation::Vertical, 10);
     modal.add_css_class("launcher-modal");
     modal.set_size_request(modal_w, MODAL_HEIGHT);
-    modal.set_hexpand(false);
-    modal.set_vexpand(false);
+    modal.set_hexpand(true);
+    modal.set_vexpand(true);
     modal.set_halign(Align::Center);
     modal.set_valign(Align::Center);
 

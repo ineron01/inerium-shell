@@ -68,8 +68,147 @@ struct PopupAnchor {
     edge: PopupEdge,
 }
 
+fn is_launcher_view(view: &str) -> bool {
+    views::launcher::LauncherMode::parse_mode(view).is_some()
+}
+
 fn is_modal_view(view: &str) -> bool {
-    view == "power" || view.starts_with("launcher:")
+    view == "power" || is_launcher_view(view)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct MonitorGeom {
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PopupSize {
+    w: i32,
+    h: i32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PlacementKind {
+    FullscreenModal,
+    BarAnchored,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LayerPlacement {
+    kind: PlacementKind,
+    anchor_top: bool,
+    anchor_bottom: bool,
+    anchor_left: bool,
+    anchor_right: bool,
+    margin_top: i32,
+    margin_bottom: i32,
+    margin_left: i32,
+    margin_right: i32,
+    exclusive_zone: i32,
+    resizable: bool,
+    global_x: i32,
+    global_y: i32,
+}
+
+fn resolve_layer_placement(
+    view_name: &str,
+    anchor: &PopupAnchor,
+    mon: MonitorGeom,
+    cursor: (i32, i32),
+    size: PopupSize,
+    preserved_safe_zone: Option<(i32, i32)>,
+) -> LayerPlacement {
+    if is_modal_view(view_name) {
+        return LayerPlacement {
+            kind: PlacementKind::FullscreenModal,
+            anchor_top: true,
+            anchor_bottom: true,
+            anchor_left: true,
+            anchor_right: true,
+            margin_top: 0,
+            margin_bottom: 0,
+            margin_left: 0,
+            margin_right: 0,
+            exclusive_zone: -1,
+            resizable: true,
+            global_x: mon.x,
+            global_y: mon.y,
+        };
+    }
+
+    let (cx, cy) = cursor;
+    match anchor.edge {
+        PopupEdge::Top | PopupEdge::Bottom => {
+            let preserved_margin = preserved_safe_zone.map(|(sz_x, _)| sz_x - mon.x);
+            let margin_left =
+                compute_popup_margin_left(mon.w, size.w, mon.x, cx, anchor.x, preserved_margin);
+            let is_top = anchor.edge == PopupEdge::Top;
+            let win_global_y = compute_popup_global_y(mon.y, mon.h, size.h, anchor.edge);
+            LayerPlacement {
+                kind: PlacementKind::BarAnchored,
+                anchor_top: is_top,
+                anchor_bottom: !is_top,
+                anchor_left: true,
+                anchor_right: false,
+                margin_top: if is_top { 4 } else { 0 },
+                margin_bottom: if is_top { 0 } else { 4 },
+                margin_left,
+                margin_right: 0,
+                exclusive_zone: 0,
+                resizable: false,
+                global_x: mon.x + margin_left,
+                global_y: win_global_y,
+            }
+        }
+        PopupEdge::Left | PopupEdge::Right => {
+            let preserved_margin = preserved_safe_zone.map(|(_, sz_y)| sz_y - mon.y);
+            let margin_top =
+                compute_popup_margin_top(mon.h, size.h, mon.y, cy, anchor.y, preserved_margin);
+            let is_left = anchor.edge == PopupEdge::Left;
+            let win_global_x = compute_popup_global_x(mon.x, mon.w, size.w, anchor.edge);
+            LayerPlacement {
+                kind: PlacementKind::BarAnchored,
+                anchor_top: true,
+                anchor_bottom: false,
+                anchor_left: is_left,
+                anchor_right: !is_left,
+                margin_top,
+                margin_bottom: 0,
+                margin_left: if is_left { 4 } else { 0 },
+                margin_right: if is_left { 0 } else { 4 },
+                exclusive_zone: 0,
+                resizable: false,
+                global_x: win_global_x,
+                global_y: mon.y + margin_top,
+            }
+        }
+    }
+}
+
+fn parse_hyprland_monitor_geometry(mon: &Value) -> (i32, i32, i32, i32, String) {
+    let mx = mon.get("x").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+    let my = mon.get("y").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+    let scale = mon.get("scale").and_then(|v| v.as_f64()).unwrap_or(1.0).max(0.1);
+    let mut mw = (mon.get("width").and_then(|v| v.as_f64()).unwrap_or(1920.0) / scale).round() as i32;
+    let mut mh = (mon.get("height").and_then(|v| v.as_f64()).unwrap_or(1080.0) / scale).round() as i32;
+    let transform = mon.get("transform").and_then(|v| v.as_i64()).unwrap_or(0);
+    if transform % 2 != 0 {
+        std::mem::swap(&mut mw, &mut mh);
+    }
+    let name = mon.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    (mx, my, mw, mh, name)
+}
+
+fn get_focused_monitor_geometry() -> Option<(i32, i32, i32, i32, String)> {
+    let monitors = inerium_tools::ipc::hyprland::query_json::<Vec<Value>>("monitors").ok()?;
+    let focused = monitors
+        .iter()
+        .find(|m| m.get("focused").and_then(|v| v.as_bool()).unwrap_or(false))
+        .or_else(|| monitors.first())?;
+    Some(parse_hyprland_monitor_geometry(focused))
 }
 
 fn parse_popup_edge(val: &str) -> Option<PopupEdge> {
@@ -770,26 +909,21 @@ fn show_view(
     };
 
     let (cx, cy, mut mx, mut my, mut mw, mut mh, mut m_name) = get_cursor_and_monitor();
-    if let Some(ref target_mon) = active_anchor.monitor
+    if is_launcher_view(view_name) {
+        if let Some((fmx, fmy, fmw, fmh, fm_name)) = get_focused_monitor_geometry() {
+            mx = fmx;
+            my = fmy;
+            mw = fmw;
+            mh = fmh;
+            m_name = fm_name;
+        }
+    } else if let Some(ref target_mon) = active_anchor.monitor
         && target_mon != &m_name
         && let Ok(monitors) = inerium_tools::ipc::hyprland::query_json::<Vec<Value>>("monitors")
     {
         for mon in monitors {
             if mon.get("name").and_then(|v| v.as_str()) == Some(target_mon.as_str()) {
-                mx = mon.get("x").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
-                my = mon.get("y").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
-                let scale = mon.get("scale").and_then(|v| v.as_f64()).unwrap_or(1.0).max(0.1);
-                let mut w = (mon.get("width").and_then(|v| v.as_f64()).unwrap_or(1920.0) / scale)
-                    .round() as i32;
-                let mut h = (mon.get("height").and_then(|v| v.as_f64()).unwrap_or(1080.0) / scale)
-                    .round() as i32;
-                let transform = mon.get("transform").and_then(|v| v.as_i64()).unwrap_or(0);
-                if transform % 2 != 0 {
-                    std::mem::swap(&mut w, &mut h);
-                }
-                mw = w;
-                mh = h;
-                m_name = target_mon.clone();
+                (mx, my, mw, mh, m_name) = parse_hyprland_monitor_geometry(&mon);
                 break;
             }
         }
@@ -867,78 +1001,58 @@ fn show_view(
     let max_h = mh - 44;
     let effective_h = req_h.min(max_h);
 
-    let (win_global_x, win_global_y) = if is_modal_view(view_name) {
-        win.set_keyboard_mode(KeyboardMode::Exclusive);
-        win.set_exclusive_zone(-1);
-        win.set_anchor(Edge::Top, true);
-        win.set_anchor(Edge::Bottom, true);
-        win.set_anchor(Edge::Left, true);
-        win.set_anchor(Edge::Right, true);
-        win.set_child(Some(&child));
-        (mx, my)
+    let preserved_safe_zone = if preserve_position && state.is_visible {
+        state.safe_zone.as_ref().map(|sz| (sz.x, sz.y))
     } else {
-        child.set_size_request(req_w, effective_h);
-        win.set_size_request(req_w, effective_h);
-        win.set_default_size(req_w, effective_h);
-        win.set_resizable(false);
-        win.set_child(Some(&child));
-
-        win.set_keyboard_mode(KeyboardMode::OnDemand);
-        match active_anchor.edge {
-            PopupEdge::Top | PopupEdge::Bottom => {
-                let preserved_margin = if preserve_position && state.is_visible {
-                    state.safe_zone.as_ref().map(|sz| sz.x - mx)
-                } else {
-                    None
-                };
-                let margin_left = compute_popup_margin_left(
-                    mw,
-                    req_w,
-                    mx,
-                    cx,
-                    active_anchor.x,
-                    preserved_margin,
-                );
-                let is_top = active_anchor.edge == PopupEdge::Top;
-                win.set_anchor(Edge::Top, is_top);
-                win.set_anchor(Edge::Bottom, !is_top);
-                win.set_anchor(Edge::Left, true);
-                win.set_anchor(Edge::Right, false);
-                win.set_margin(Edge::Top, if is_top { 4 } else { 0 });
-                win.set_margin(Edge::Bottom, if is_top { 0 } else { 4 });
-                win.set_margin(Edge::Left, margin_left);
-                win.set_margin(Edge::Right, 0);
-                let win_global_y = compute_popup_global_y(my, mh, effective_h, active_anchor.edge);
-                (mx + margin_left, win_global_y)
-            }
-            PopupEdge::Left | PopupEdge::Right => {
-                let preserved_margin = if preserve_position && state.is_visible {
-                    state.safe_zone.as_ref().map(|sz| sz.y - my)
-                } else {
-                    None
-                };
-                let margin_top = compute_popup_margin_top(
-                    mh,
-                    effective_h,
-                    my,
-                    cy,
-                    active_anchor.y,
-                    preserved_margin,
-                );
-                let is_left = active_anchor.edge == PopupEdge::Left;
-                win.set_anchor(Edge::Left, is_left);
-                win.set_anchor(Edge::Right, !is_left);
-                win.set_anchor(Edge::Top, true);
-                win.set_anchor(Edge::Bottom, false);
-                win.set_margin(Edge::Left, if is_left { 4 } else { 0 });
-                win.set_margin(Edge::Right, if is_left { 0 } else { 4 });
-                win.set_margin(Edge::Top, margin_top);
-                win.set_margin(Edge::Bottom, 0);
-                let win_global_x = compute_popup_global_x(mx, mw, req_w, active_anchor.edge);
-                (win_global_x, my + margin_top)
-            }
-        }
+        None
     };
+    let placement = resolve_layer_placement(
+        view_name,
+        &active_anchor,
+        MonitorGeom {
+            x: mx,
+            y: my,
+            w: mw,
+            h: mh,
+        },
+        (cx, cy),
+        PopupSize {
+            w: req_w,
+            h: effective_h,
+        },
+        preserved_safe_zone,
+    );
+
+    match placement.kind {
+        PlacementKind::FullscreenModal => {
+            child.set_size_request(-1, -1);
+            win.set_size_request(-1, -1);
+            win.set_default_size(-1, -1);
+            win.set_resizable(placement.resizable);
+            win.set_keyboard_mode(KeyboardMode::Exclusive);
+            win.set_exclusive_zone(placement.exclusive_zone);
+        }
+        PlacementKind::BarAnchored => {
+            child.set_size_request(req_w, effective_h);
+            win.set_size_request(req_w, effective_h);
+            win.set_default_size(req_w, effective_h);
+            win.set_resizable(placement.resizable);
+            win.set_keyboard_mode(KeyboardMode::OnDemand);
+            win.set_exclusive_zone(placement.exclusive_zone);
+        }
+    }
+
+    win.set_anchor(Edge::Top, placement.anchor_top);
+    win.set_anchor(Edge::Bottom, placement.anchor_bottom);
+    win.set_anchor(Edge::Left, placement.anchor_left);
+    win.set_anchor(Edge::Right, placement.anchor_right);
+    win.set_margin(Edge::Top, placement.margin_top);
+    win.set_margin(Edge::Bottom, placement.margin_bottom);
+    win.set_margin(Edge::Left, placement.margin_left);
+    win.set_margin(Edge::Right, placement.margin_right);
+    win.set_child(Some(&child));
+
+    let (win_global_x, win_global_y) = (placement.global_x, placement.global_y);
 
     let pad = 65;
     let (x_min_init, x_max_init, y_min_init, y_max_init) = compute_safe_zone_bounds(
@@ -1046,6 +1160,136 @@ fn show_view(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn launcher_and_power_use_fullscreen_modal_ignoring_bar_anchors() {
+        let mon = MonitorGeom {
+            x: 1536,
+            y: 0,
+            w: 1920,
+            h: 1080,
+        };
+        let size = PopupSize { w: 620, h: 460 };
+        for mode in [
+            "launcher:drun",
+            "launcher:window",
+            "launcher:clipboard",
+            "launcher:clipboard-images",
+            "power",
+        ] {
+            for edge in [
+                PopupEdge::Top,
+                PopupEdge::Bottom,
+                PopupEdge::Left,
+                PopupEdge::Right,
+            ] {
+                let anchor = PopupAnchor {
+                    x: Some(42),
+                    y: Some(120),
+                    monitor: Some("DP-1".to_string()),
+                    edge,
+                };
+                let p = resolve_layer_placement(
+                    mode,
+                    &anchor,
+                    mon,
+                    (1600, 20),
+                    size,
+                    Some((1550, 40)),
+                );
+                assert_eq!(p.kind, PlacementKind::FullscreenModal);
+                assert!(p.anchor_top && p.anchor_bottom && p.anchor_left && p.anchor_right);
+                assert_eq!(
+                    (p.margin_top, p.margin_bottom, p.margin_left, p.margin_right),
+                    (0, 0, 0, 0)
+                );
+                assert_eq!(p.exclusive_zone, -1);
+                assert!(p.resizable);
+                assert_eq!((p.global_x, p.global_y), (1536, 0));
+            }
+        }
+    }
+
+    #[test]
+    fn switching_launcher_control_power_audio_resets_state_every_time() {
+        let mon = MonitorGeom {
+            x: 0,
+            y: 0,
+            w: 1920,
+            h: 1080,
+        };
+
+        let launcher = resolve_layer_placement(
+            "launcher:drun",
+            &PopupAnchor {
+                x: Some(100),
+                y: None,
+                monitor: None,
+                edge: PopupEdge::Top,
+            },
+            mon,
+            (100, 20),
+            PopupSize { w: 620, h: 460 },
+            None,
+        );
+        assert_eq!(launcher.kind, PlacementKind::FullscreenModal);
+        assert_eq!(launcher.exclusive_zone, -1);
+        assert!(launcher.resizable);
+
+        let control = resolve_layer_placement(
+            "control",
+            &PopupAnchor {
+                x: Some(500),
+                y: None,
+                monitor: None,
+                edge: PopupEdge::Top,
+            },
+            mon,
+            (500, 20),
+            PopupSize { w: 380, h: 500 },
+            None,
+        );
+        assert_eq!(control.kind, PlacementKind::BarAnchored);
+        assert!(control.anchor_top && !control.anchor_bottom && control.anchor_left && !control.anchor_right);
+        assert_eq!((control.margin_top, control.margin_bottom, control.margin_right), (4, 0, 0));
+        assert_eq!(control.margin_left, 500 - 190);
+        assert_eq!(control.exclusive_zone, 0);
+        assert!(!control.resizable);
+
+        let power = resolve_layer_placement(
+            "power",
+            &PopupAnchor::default(),
+            mon,
+            (960, 540),
+            PopupSize { w: 840, h: 300 },
+            None,
+        );
+        assert_eq!(power.kind, PlacementKind::FullscreenModal);
+        assert!(power.anchor_top && power.anchor_bottom && power.anchor_left && power.anchor_right);
+        assert_eq!((power.margin_top, power.margin_bottom, power.margin_left, power.margin_right), (0, 0, 0, 0));
+        assert_eq!(power.exclusive_zone, -1);
+        assert!(power.resizable);
+
+        let audio = resolve_layer_placement(
+            "audio",
+            &PopupAnchor {
+                x: None,
+                y: Some(400),
+                monitor: None,
+                edge: PopupEdge::Right,
+            },
+            mon,
+            (1900, 400),
+            PopupSize { w: 380, h: 400 },
+            None,
+        );
+        assert_eq!(audio.kind, PlacementKind::BarAnchored);
+        assert!(audio.anchor_top && !audio.anchor_bottom && !audio.anchor_left && audio.anchor_right);
+        assert_eq!((audio.margin_left, audio.margin_right, audio.margin_bottom), (0, 4, 0));
+        assert_eq!(audio.margin_top, 400 - 200);
+        assert_eq!(audio.exclusive_zone, 0);
+        assert!(!audio.resizable);
+    }
 
     #[test]
     fn parse_popup_command_handles_defaults_flags_and_invalid_tokens() {
