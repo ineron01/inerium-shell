@@ -22,7 +22,6 @@ makedepends=(
     'lld'
     'pango'
     'pkgconf'
-    'vte4'
 )
 source=("${pkgbase}-${pkgver}.tar.gz::https://github.com/ineron01/inerium-shell/archive/refs/tags/v${pkgver}.tar.gz")
 sha256sums=('SKIP')
@@ -83,7 +82,6 @@ package_inerium-shell() {
         'slurp'
         'ttf-jetbrains-mono-nerd'
         'uwsm'
-        'vte4'
         'wireplumber'
         'wl-clipboard'
         'xdg-desktop-portal-gtk'

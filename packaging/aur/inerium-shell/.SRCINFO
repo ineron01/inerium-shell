@@ -14,7 +14,6 @@ pkgbase = inerium-shell
 	makedepends = lld
 	makedepends = pango
 	makedepends = pkgconf
-	makedepends = vte4
 	source = inerium-shell-0.4.3.tar.gz::https://github.com/ineron01/inerium-shell/archive/refs/tags/v0.4.3.tar.gz
 	sha256sums = SKIP
 
@@ -59,7 +58,6 @@ pkgname = inerium-shell
 	depends = slurp
 	depends = ttf-jetbrains-mono-nerd
 	depends = uwsm
-	depends = vte4
 	depends = wireplumber
 	depends = wl-clipboard
 	depends = xdg-desktop-portal-gtk

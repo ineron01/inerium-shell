@@ -1,6 +1,6 @@
 # inerium-settings
 
-Unified GTK4 + VTE-4 settings center and first-login onboarding wizard for Inerium Shell.
+Unified GTK4 settings center and first-login onboarding wizard for Inerium Shell.
 
 ## Overview
 

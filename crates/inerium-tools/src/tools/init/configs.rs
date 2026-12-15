@@ -203,21 +203,6 @@ pub fn deploy_zone3_configs(
         render_template_if_missing(&cfg_src.join(tpl_rel), &cfg_dir.join(dst_rel), home, dry_run)?;
     }
 
-    // first-login.d scripts
-    let fl_src = root.join("first-login.d");
-    if fl_src.is_dir() && let Ok(entries) = fs::read_dir(&fl_src) {
-        for entry in entries.flatten() {
-            let p = entry.path();
-            if p.is_file() {
-                copy_if_missing(
-                    &p,
-                    &cfg_dir.join("inerium/first-login.d").join(entry.file_name()),
-                    dry_run,
-                )?;
-            }
-        }
-    }
-
     Ok(Zone3Result {
         input_created,
         monitors_created,
@@ -453,14 +438,6 @@ where
             });
         }
     }
-
-    // first-login.d scripts
-    push_filtered_dir(
-        &mut entries,
-        &root.join("first-login.d"),
-        &cfg_dir.join("inerium/first-login.d"),
-        |_| true,
-    );
 
     // Conditional addons
     for (cmd, src_rel, dst_rel) in [

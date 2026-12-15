@@ -3,7 +3,6 @@ Operation = Upgrade
 Type = Package
 Target = gtk4
 Target = gtk4-layer-shell
-Target = vte4
 
 [Action]
 Description = Checking Inerium binaries for ABI compatibility...

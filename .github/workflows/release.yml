@@ -34,7 +34,7 @@ jobs:
         run: |
           pacman -Syu --noconfirm --needed \
             git curl jq zstd tar \
-            gtk4 gtk4-layer-shell vte4 \
+            gtk4 gtk4-layer-shell \
             pango cairo gdk-pixbuf2 glib2
 
       - name: Configure git safe.directory
@@ -161,7 +161,7 @@ jobs:
         run: |
           pacman -Syu --noconfirm --needed \
             git rust pkgconf clang lld binutils zstd tar \
-            gtk4 gtk4-layer-shell vte4 \
+            gtk4 gtk4-layer-shell \
             pango cairo gdk-pixbuf2 glib2
 
       - name: Configure git safe.directory

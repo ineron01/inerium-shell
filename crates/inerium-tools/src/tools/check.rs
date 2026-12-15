@@ -1444,6 +1444,82 @@ fn cleanup_indexed_desktop_files_in(
     removed
 }
 
+fn cleanup_legacy_first_login_in(
+    fl_dir: &Path,
+    fix: bool,
+    counters: &mut CheckCounters,
+) -> usize {
+    const LEGACY_SCRIPTS: [&str; 3] = ["10-github", "20-gdrive", "30-novpn"];
+
+    if !fl_dir.exists() || fl_dir.is_symlink() || !fl_dir.is_dir() {
+        return 0;
+    }
+
+    let mut found: Vec<(String, std::path::PathBuf)> = Vec::new();
+    for name in LEGACY_SCRIPTS {
+        let path = fl_dir.join(name);
+        if (!path.exists() && !path.is_symlink()) || path.is_symlink() {
+            continue;
+        }
+        if path.is_file() {
+            found.push((name.to_string(), path));
+        }
+    }
+
+    if found.is_empty() {
+        return 0;
+    }
+
+    if !fix {
+        let names: Vec<&str> = found.iter().map(|(n, _)| n.as_str()).collect();
+        counters.warn(&format!(
+            "{}: {} (inerium check --fix)",
+            tr(
+                "Obsolete first-login.d scripts found",
+                "Найдены устаревшие скрипты first-login.d"
+            ),
+            names.join(", ")
+        ));
+        return found.len();
+    }
+
+    let mut removed = 0;
+    for (name, path) in found {
+        match fs::remove_file(&path) {
+            Ok(()) => {
+                counters.ok(&format!(
+                    "{}: {name}",
+                    tr(
+                        "Removed obsolete first-login.d script",
+                        "Удалён устаревший скрипт first-login.d"
+                    )
+                ));
+                removed += 1;
+            }
+            Err(e) => {
+                counters.warn(&format!(
+                    "{} {}: {e}",
+                    tr(
+                        "Failed to remove obsolete first-login.d script",
+                        "Не удалось удалить устаревший скрипт first-login.d"
+                    ),
+                    path.display()
+                ));
+            }
+        }
+    }
+
+    if fl_dir.is_dir()
+        && !fl_dir.is_symlink()
+        && let Ok(mut entries) = fs::read_dir(fl_dir)
+        && entries.next().is_none()
+    {
+        let _ = fs::remove_dir(fl_dir);
+    }
+
+    removed
+}
+
 pub fn run_check(fix: bool, abi_only: bool) -> i32 {
     let home = inerium_hw::sysfs::home_dir();
     let cfg_dir = inerium_hw::sysfs::config_dir();
@@ -1466,6 +1542,7 @@ pub fn run_check(fix: bool, abi_only: bool) -> i32 {
         check_shadowing(&home, fix, &mut counters);
         check_config_bridges(&cfg_dir, fix, &mut counters);
         check_systemd_units(&home, fix, &mut counters);
+        cleanup_legacy_first_login_in(&cfg_dir.join("inerium/first-login.d"), fix, &mut counters);
 
         let apps_dir = inerium_hw::sysfs::data_dir().join("applications");
         let removed_indexed = cleanup_indexed_desktop_files_in(&apps_dir, fix, &mut counters);
@@ -2014,6 +2091,75 @@ hl.bind(mainMod .. \" + W\", hl.dsp.exec_cmd(\"inerium-ctl launcher window\"))
         assert!(user_copy.exists(), "user copy must be preserved");
         assert!(plain_copy.exists(), "plain .desktop must be preserved");
         assert!(sym_copy.exists(), "symlink must never be removed");
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn test_cleanup_legacy_first_login_in() {
+        let base = std::env::temp_dir().join(format!(
+            "inerium_fl_cleanup_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        let fl_dir = base.join("first-login.d");
+        fs::create_dir_all(&fl_dir).unwrap();
+
+        let s1 = fl_dir.join("10-github");
+        let s2 = fl_dir.join("20-gdrive");
+        let s3 = fl_dir.join("30-novpn");
+        let custom = fl_dir.join("90-custom");
+        fs::write(&s1, "#!/bin/sh\n").unwrap();
+        fs::write(&s2, "#!/bin/sh\n").unwrap();
+        fs::write(&s3, "#!/bin/sh\n").unwrap();
+        fs::write(&custom, "#!/bin/sh\n").unwrap();
+
+        // Dry-run warns and leaves files untouched
+        let mut dry_counters = CheckCounters::default();
+        assert_eq!(
+            cleanup_legacy_first_login_in(&fl_dir, false, &mut dry_counters),
+            3
+        );
+        assert_eq!(dry_counters.warn, 1);
+        assert!(s1.exists() && s2.exists() && s3.exists() && custom.exists());
+
+        // Fix removes obsolete regular files, preserves custom script and non-empty dir
+        let mut fix_counters = CheckCounters::default();
+        assert_eq!(
+            cleanup_legacy_first_login_in(&fl_dir, true, &mut fix_counters),
+            3
+        );
+        assert_eq!(fix_counters.ok, 3);
+        assert!(!s1.exists() && !s2.exists() && !s3.exists());
+        assert!(custom.exists());
+        assert!(fl_dir.exists());
+
+        // Symlinked 20-gdrive is preserved; removing custom leaves empty dir which is removed
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let sym_target = base.join("target-script");
+            fs::write(&sym_target, "#!/bin/sh\n").unwrap();
+            symlink(&sym_target, &s2).unwrap();
+
+            let mut sym_counters = CheckCounters::default();
+            assert_eq!(
+                cleanup_legacy_first_login_in(&fl_dir, true, &mut sym_counters),
+                0
+            );
+            assert!(s2.is_symlink());
+            let _ = fs::remove_file(&s2);
+        }
+
+        // Now only custom remains; remove it and recreate 10-github to test empty dir removal
+        fs::remove_file(&custom).unwrap();
+        fs::write(&s1, "#!/bin/sh\n").unwrap();
+        let mut empty_counters = CheckCounters::default();
+        assert_eq!(
+            cleanup_legacy_first_login_in(&fl_dir, true, &mut empty_counters),
+            1
+        );
+        assert!(!fl_dir.exists(), "empty first-login.d dir should be removed");
 
         let _ = fs::remove_dir_all(&base);
     }

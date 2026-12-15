@@ -60,7 +60,6 @@ package_inerium-shell-bin() {
         'slurp'
         'ttf-jetbrains-mono-nerd'
         'uwsm'
-        'vte4'
         'wireplumber'
         'wl-clipboard'
         'xdg-desktop-portal-gtk'

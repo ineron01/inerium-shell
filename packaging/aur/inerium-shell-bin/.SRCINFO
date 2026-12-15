@@ -50,7 +50,6 @@ pkgname = inerium-shell-bin
 	depends = slurp
 	depends = ttf-jetbrains-mono-nerd
 	depends = uwsm
-	depends = vte4
 	depends = wireplumber
 	depends = wl-clipboard
 	depends = xdg-desktop-portal-gtk
