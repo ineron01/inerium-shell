@@ -377,11 +377,9 @@ impl Default for BarConfig {
                 "workspaces".to_string(),
                 "hwmon".to_string(),
                 "mpris".to_string(),
-                "spacer".to_string(),
             ],
             center: vec!["clock".to_string()],
             right: vec![
-                "spacer".to_string(),
                 "tray".to_string(),
                 "group/status".to_string(),
                 "group/session".to_string(),
@@ -715,12 +713,12 @@ mod tests {
         assert_eq!(def.bar.distro_icon, "auto");
         assert_eq!(
             def.left,
-            vec!["launcher", "workspaces", "hwmon", "mpris", "spacer"]
+            vec!["launcher", "workspaces", "hwmon", "mpris"]
         );
         assert_eq!(def.center, vec!["clock"]);
         assert_eq!(
             def.right,
-            vec!["spacer", "tray", "group/status", "group/session"]
+            vec!["tray", "group/status", "group/session"]
         );
         assert_eq!(
             def.groups.get("status").map(|g| g.modules.as_slice()),

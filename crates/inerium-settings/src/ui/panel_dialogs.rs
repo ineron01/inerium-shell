@@ -281,7 +281,11 @@ pub fn builtin_module_meta(id: &str, lang: Lang) -> (&'static str, &'static str)
         ),
         "spacer" => (
             "󰇘",
-            tr(lang, "Flexible empty space between modules", "Гибкий пустой разделитель между модулями"),
+            tr(
+                lang,
+                "Optional flexible space between modules",
+                "Опциональный гибкий отступ между модулями",
+            ),
         ),
         _ => ("", ""),
     }

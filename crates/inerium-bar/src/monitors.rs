@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use gdk4::prelude::*;
 use gtk4::prelude::*;
-use gtk4::{Application, ApplicationWindow, Box as GtkBox, CenterBox, Orientation};
+use gtk4::{Application, ApplicationWindow, Box as GtkBox, CenterBox, GestureClick, Orientation, PickFlags, Widget};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use inerium_tools::bar::{BarConfig, BarPosition, ResolvedOutputBar};
 
@@ -92,6 +92,7 @@ struct BarWindowSlot {
     left_box: GtkBox,
     center_box: GtkBox,
     right_box: GtkBox,
+    resolved: Rc<RefCell<ResolvedOutputBar>>,
 }
 
 type WindowCreatedCallback = Rc<dyn Fn(&BarWindowContext)>;
@@ -170,6 +171,7 @@ impl MonitorManager {
                 st.config = new_config;
                 for slot in st.windows.values() {
                     let resolved = st.config.resolve_for_output(&slot.spec.connector);
+                    *slot.resolved.borrow_mut() = resolved.clone();
                     apply_bar_geometry(
                         &slot.window,
                         &slot.root,
@@ -517,6 +519,17 @@ fn create_bar_window(
     root.set_center_widget(Some(&center_box));
     root.set_end_widget(Some(&right_box));
 
+    let resolved_cell = Rc::new(RefCell::new(resolved.clone()));
+    attach_background_click(
+        &window,
+        &root,
+        &left_box,
+        &center_box,
+        &right_box,
+        &spec.connector,
+        &resolved_cell,
+    );
+
     window.set_child(Some(&root));
 
     let ctx = BarWindowContext {
@@ -540,7 +553,73 @@ fn create_bar_window(
         left_box,
         center_box,
         right_box,
+        resolved: resolved_cell,
     }
+}
+
+fn is_empty_bar_target(
+    picked: &Widget,
+    root: &CenterBox,
+    left_box: &GtkBox,
+    center_box: &GtkBox,
+    right_box: &GtkBox,
+) -> bool {
+    picked == root.upcast_ref::<Widget>()
+        || picked == left_box.upcast_ref::<Widget>()
+        || picked == center_box.upcast_ref::<Widget>()
+        || picked == right_box.upcast_ref::<Widget>()
+}
+
+fn attach_background_click(
+    window: &ApplicationWindow,
+    root: &CenterBox,
+    left_box: &GtkBox,
+    center_box: &GtkBox,
+    right_box: &GtkBox,
+    connector: &str,
+    resolved: &Rc<RefCell<ResolvedOutputBar>>,
+) {
+    let click = GestureClick::builder().button(gdk4::BUTTON_PRIMARY).build();
+    let window_weak = window.downgrade();
+    let root_weak = root.downgrade();
+    let left_weak = left_box.downgrade();
+    let center_weak = center_box.downgrade();
+    let right_weak = right_box.downgrade();
+    let connector = connector.to_string();
+    let resolved_c = Rc::clone(resolved);
+
+    click.connect_released(move |gesture, _, x, y| {
+        let Some(root_w) = root_weak.upgrade() else {
+            return;
+        };
+        let Some(picked) = root_w.pick(x, y, PickFlags::DEFAULT) else {
+            return;
+        };
+        let (Some(left_w), Some(center_w), Some(right_w)) = (
+            left_weak.upgrade(),
+            center_weak.upgrade(),
+            right_weak.upgrade(),
+        ) else {
+            return;
+        };
+        if !is_empty_bar_target(&picked, &root_w, &left_w, &center_w, &right_w) {
+            return;
+        }
+        gesture.set_state(gtk4::EventSequenceState::Claimed);
+
+        let resolved_now = resolved_c.borrow().clone();
+        let anchor = window_weak
+            .upgrade()
+            .and_then(|win| crate::modules::click_popup_anchor(&win, &root_w, x, y, &resolved_now));
+        crate::ipc::send_popup_command_anchored_async(
+            "control",
+            anchor,
+            Some(&connector),
+            resolved_now.position,
+        );
+    });
+
+    root.add_controller(click);
 }
 
 #[cfg(test)]
