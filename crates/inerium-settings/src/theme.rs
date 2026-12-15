@@ -757,6 +757,15 @@ scale slider {
     border-color: @cc_primary_border;
     color: @cc_fg_bright;
 }
+.kbd-action-btn:disabled {
+    opacity: 0.4;
+}
+.kbd-action-btn.active {
+    background-color: @cc_primary_bg;
+    border-color: @cc_primary_border;
+    color: @cc_primary;
+    font-weight: 700;
+}
 .kbd-action-btn.btn-danger {
     background-color: @cc_red_bg;
     border-color: @cc_red_border;

@@ -8,6 +8,7 @@
     )
 )]
 
+use std::cell::RefCell;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
@@ -15,6 +16,7 @@ use std::thread;
 use gtk4::prelude::*;
 use gtk4::{Align, Button, GestureClick, Label, Orientation};
 use inerium_i18n::{tr, tr_fmt, tr_plural};
+use inerium_tools::desktop::control_center::DEFAULT_HEADER_ORDER;
 
 use super::{ControlCenterMsg, ControlCenterState};
 use crate::hw;
@@ -31,6 +33,7 @@ impl Drop for FlagGuard {
 
 pub struct HeaderWidgets {
     pub root: gtk4::Box,
+    pub right_box: gtk4::Box,
     pub battery_lbl: Label,
     pub uptime_lbl: Label,
     pub upd_btn: Button,
@@ -40,6 +43,7 @@ pub struct HeaderWidgets {
     pub idle_btn: Button,
     pub lock_btn: Button,
     pub power_btn: Button,
+    pub last_header_order: RefCell<Vec<String>>,
 }
 
 pub fn get_theme_info() -> (bool, String, String) {
@@ -206,6 +210,7 @@ pub fn build_header(
 
     let widgets = HeaderWidgets {
         root,
+        right_box,
         battery_lbl,
         uptime_lbl,
         upd_btn,
@@ -215,12 +220,46 @@ pub fn build_header(
         idle_btn,
         lock_btn,
         power_btn,
+        last_header_order: RefCell::new(Vec::new()),
     };
     sync_header(&widgets, state);
     widgets
 }
 
+fn sync_header_button_order(widgets: &HeaderWidgets, header_order: &[String]) {
+    let target_order: Vec<String> = if header_order.is_empty() {
+        DEFAULT_HEADER_ORDER
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect()
+    } else {
+        header_order.to_vec()
+    };
+
+    if *widgets.last_header_order.borrow() == target_order {
+        return;
+    }
+
+    while let Some(child) = widgets.right_box.first_child() {
+        widgets.right_box.remove(&child);
+    }
+
+    for id in &target_order {
+        match id.as_str() {
+            "quick_share" => widgets.right_box.append(&widgets.quick_share_btn),
+            "settings" => widgets.right_box.append(&widgets.settings_btn),
+            "autolock" => widgets.right_box.append(&widgets.idle_btn),
+            "lock" => widgets.right_box.append(&widgets.lock_btn),
+            "power" => widgets.right_box.append(&widgets.power_btn),
+            _ => {}
+        }
+    }
+
+    *widgets.last_header_order.borrow_mut() = target_order;
+}
+
 pub fn sync_header(widgets: &HeaderWidgets, state: &ControlCenterState) {
+    sync_header_button_order(widgets, &state.cfg.header_order);
     widgets.battery_lbl.set_label(&state.battery_line);
     widgets.uptime_lbl.set_label(&state.uptime_line);
 

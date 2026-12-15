@@ -26,7 +26,9 @@ use std::time::Duration;
 use gtk4::prelude::*;
 use gtk4::{Orientation, PolicyType};
 use inerium_i18n::tr;
-use inerium_tools::desktop::control_center::{ControlCenterConfig, load_control_center_config};
+use inerium_tools::desktop::control_center::{
+    ControlCenterConfig, load_control_center_config, pack_tile_rows,
+};
 use inerium_tools::notifications::NotifyStatus;
 
 use crate::hw;
@@ -293,8 +295,8 @@ fn compute_control_center_height(
 ) -> i32 {
     let mut h = 98;
 
-    let visible_tiles = tiles::ordered_visible_tiles(cfg, has_bluetooth).len() as i32;
-    let tile_rows = (visible_tiles + 1) / 2;
+    let visible_tiles = tiles::ordered_visible_tiles(cfg, has_bluetooth);
+    let tile_rows = pack_tile_rows(&visible_tiles, |id| cfg.tile_span(id)).len() as i32;
     h += tile_rows * 64;
 
     let slider_count = [
@@ -874,6 +876,45 @@ mod tests {
         assert_eq!(
             compute_control_center_height(&cfg, true, true, true, true, true, true, true),
             98
+        );
+    }
+
+    #[test]
+    fn height_accounts_for_2x_tile_spans_and_extra_builtin_tiles() {
+        let mut cfg = ControlCenterConfig::default();
+        cfg.set_tile_span("wifi", 2);
+        // [wifi(2x)], [bluetooth(1x), dnd(1x)], [mic(1x)] -> 3 rows instead of 2
+        assert_eq!(
+            compute_control_center_height(&cfg, true, false, false, false, false, false, false),
+            326 + 64
+        );
+
+        let mut cfg_extra = ControlCenterConfig {
+            tiles_order: vec![
+                "wifi".to_string(),
+                "bluetooth".to_string(),
+                "dnd".to_string(),
+                "mic".to_string(),
+                "notifications".to_string(),
+                "theme".to_string(),
+            ],
+            ..ControlCenterConfig::default()
+        };
+        // 6 x 1x tiles -> 3 rows
+        assert_eq!(
+            compute_control_center_height(
+                &cfg_extra, true, false, false, false, false, false, false
+            ),
+            326 + 64
+        );
+
+        cfg_extra.set_tile_span("notifications", 2);
+        // [wifi, bluetooth], [dnd, mic], [notifications(2x)], [theme] -> 4 rows
+        assert_eq!(
+            compute_control_center_height(
+                &cfg_extra, true, false, false, false, false, false, false
+            ),
+            326 + 128
         );
     }
 }

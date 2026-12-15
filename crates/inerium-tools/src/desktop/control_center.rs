@@ -15,9 +15,60 @@ static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 pub const DEFAULT_SECTIONS_ORDER: &[&str] = &["tiles", "sliders", "power"];
 pub const DEFAULT_TILES_ORDER: &[&str] = &["wifi", "bluetooth", "dnd", "mic"];
+pub const DEFAULT_HEADER_ORDER: &[&str] =
+    &["quick_share", "settings", "autolock", "lock", "power"];
+pub const EXTRA_BUILTIN_TILES: &[&str] = &[
+    "notifications",
+    "autolock",
+    "night_light",
+    "theme",
+    "quick_share",
+    "settings",
+    "lock",
+    "power",
+];
 
 fn default_true() -> bool {
     true
+}
+
+fn default_header_order() -> Vec<String> {
+    DEFAULT_HEADER_ORDER
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect()
+}
+
+/// Returns `true` if `id` is an opt-in extra built-in Control Center tile.
+pub fn is_extra_builtin_tile(id: &str) -> bool {
+    EXTRA_BUILTIN_TILES.contains(&id)
+}
+
+/// Packs tiles into a 2-column grid of rows according to each item's span (`1` or `2`).
+pub fn pack_tile_rows<T>(items: &[T], mut span_of: impl FnMut(&T) -> u8) -> Vec<Vec<&T>> {
+    let mut rows: Vec<Vec<&T>> = Vec::new();
+    let mut current_row: Vec<&T> = Vec::with_capacity(2);
+
+    for item in items {
+        let span = if span_of(item) >= 2 { 2 } else { 1 };
+        if span == 2 {
+            if !current_row.is_empty() {
+                rows.push(std::mem::replace(&mut current_row, Vec::with_capacity(2)));
+            }
+            rows.push(vec![item]);
+        } else {
+            current_row.push(item);
+            if current_row.len() >= 2 {
+                rows.push(std::mem::replace(&mut current_row, Vec::with_capacity(2)));
+            }
+        }
+    }
+
+    if !current_row.is_empty() {
+        rows.push(current_row);
+    }
+
+    rows
 }
 
 /// User-defined quick action tile in Control Center (`[custom_tiles.<id>]`).
@@ -96,7 +147,8 @@ pub fn normalize_order_list(raw: &[String], defaults: &[&str]) -> Vec<String> {
     out
 }
 
-/// Normalizes `tiles_order` against `DEFAULT_TILES_ORDER` and `custom_tiles`.
+/// Normalizes `tiles_order` against `DEFAULT_TILES_ORDER`, opt-in `EXTRA_BUILTIN_TILES`,
+/// and `custom_tiles`.
 pub fn normalize_tiles_order(
     raw: &[String],
     custom_tiles: &BTreeMap<String, CustomTileConfig>,
@@ -105,7 +157,7 @@ pub fn normalize_tiles_order(
     for item in raw {
         let trimmed = item.trim();
         let lower = trimmed.to_ascii_lowercase();
-        if DEFAULT_TILES_ORDER.iter().any(|&d| d == lower) {
+        if DEFAULT_TILES_ORDER.iter().any(|&d| d == lower) || is_extra_builtin_tile(&lower) {
             if !out.iter().any(|e| e == &lower) {
                 out.push(lower);
             }
@@ -171,9 +223,13 @@ pub struct ControlCenterConfig {
     pub show_cooler_boost: bool,
     pub show_battery_limit: bool,
 
-    // Layout ordering
+    // Layout ordering & tile spans
     pub sections_order: Vec<String>,
     pub tiles_order: Vec<String>,
+    #[serde(default = "default_header_order")]
+    pub header_order: Vec<String>,
+    #[serde(default)]
+    pub tile_spans: BTreeMap<String, u8>,
 
     // User-defined custom quick tiles
     #[serde(default)]
@@ -181,10 +237,49 @@ pub struct ControlCenterConfig {
 }
 
 impl ControlCenterConfig {
-    /// Normalizes `sections_order` and `tiles_order` against canonical defaults and `custom_tiles`.
+    /// Returns the column span (`1` or `2`) for tile `id`.
+    pub fn tile_span(&self, id: &str) -> u8 {
+        if self.tile_spans.get(id).copied().is_some_and(|s| s >= 2) {
+            2
+        } else {
+            1
+        }
+    }
+
+    /// Sets the column span for tile `id` (`>= 2` stores `2`; `<= 1` removes the entry).
+    pub fn set_tile_span(&mut self, id: &str, span: u8) {
+        if span >= 2 {
+            self.tile_spans.insert(id.to_string(), 2);
+        } else {
+            self.tile_spans.remove(id);
+        }
+    }
+
+    /// Normalizes ordering lists and `tile_spans` against canonical defaults and `custom_tiles`.
     pub fn normalized(mut self) -> Self {
         self.sections_order = normalize_order_list(&self.sections_order, DEFAULT_SECTIONS_ORDER);
+        self.header_order = normalize_order_list(&self.header_order, DEFAULT_HEADER_ORDER);
         self.tiles_order = normalize_tiles_order(&self.tiles_order, &self.custom_tiles);
+
+        let mut clean_spans = BTreeMap::new();
+        for (raw_key, &span) in &self.tile_spans {
+            if span < 2 {
+                continue;
+            }
+            let trimmed = raw_key.trim();
+            let lower = trimmed.to_ascii_lowercase();
+            let canonical = if self.tiles_order.iter().any(|k| k == &lower) {
+                Some(lower)
+            } else if self.tiles_order.iter().any(|k| k == trimmed) {
+                Some(trimmed.to_string())
+            } else {
+                None
+            };
+            if let Some(key) = canonical {
+                clean_spans.insert(key, 2);
+            }
+        }
+        self.tile_spans = clean_spans;
         self
     }
 }
@@ -212,6 +307,8 @@ impl Default for ControlCenterConfig {
             show_battery_limit: true,
             sections_order: DEFAULT_SECTIONS_ORDER.iter().map(|s| (*s).to_string()).collect(),
             tiles_order: DEFAULT_TILES_ORDER.iter().map(|s| (*s).to_string()).collect(),
+            header_order: default_header_order(),
+            tile_spans: BTreeMap::new(),
             custom_tiles: BTreeMap::new(),
         }
     }
@@ -574,5 +671,131 @@ tiles_order = ["dnd", "wifi", "mic", "bluetooth"]
         assert_eq!(loaded, cfg);
 
         let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn pack_tile_rows_handles_1x_and_2x_combinations() {
+        let empty: Vec<(&str, u8)> = Vec::new();
+        assert!(pack_tile_rows(&empty, |(_, s)| *s).is_empty());
+
+        let only_1x = [("a", 1u8), ("b", 1), ("c", 1), ("d", 1)];
+        let packed_1x: Vec<Vec<&str>> = pack_tile_rows(&only_1x, |(_, s)| *s)
+            .into_iter()
+            .map(|r| r.into_iter().map(|(id, _)| *id).collect())
+            .collect();
+        assert_eq!(packed_1x, vec![vec!["a", "b"], vec!["c", "d"]]);
+
+        let mixed = [("a", 1u8), ("b", 2), ("c", 1), ("d", 1), ("e", 2)];
+        let packed_mixed: Vec<Vec<&str>> = pack_tile_rows(&mixed, |(_, s)| *s)
+            .into_iter()
+            .map(|r| r.into_iter().map(|(id, _)| *id).collect())
+            .collect();
+        assert_eq!(
+            packed_mixed,
+            vec![vec!["a"], vec!["b"], vec!["c", "d"], vec!["e"]]
+        );
+
+        let only_2x = [("a", 2u8), ("b", 3)];
+        let packed_2x: Vec<Vec<&str>> = pack_tile_rows(&only_2x, |(_, s)| *s)
+            .into_iter()
+            .map(|r| r.into_iter().map(|(id, _)| *id).collect())
+            .collect();
+        assert_eq!(packed_2x, vec![vec!["a"], vec!["b"]]);
+    }
+
+    #[test]
+    fn normalized_preserves_extra_tiles_and_cleans_spans_and_header_order() {
+        let mut custom_tiles = BTreeMap::new();
+        custom_tiles.insert(
+            "term".to_string(),
+            CustomTileConfig {
+                label: "Terminal".to_string(),
+                icon: "󰆍".to_string(),
+                command: "kitty".to_string(),
+                enabled: true,
+            },
+        );
+
+        let mut tile_spans = BTreeMap::new();
+        tile_spans.insert("wifi".to_string(), 5);
+        tile_spans.insert("notifications".to_string(), 2);
+        tile_spans.insert("mic".to_string(), 1);
+        tile_spans.insert("theme".to_string(), 2); // not in tiles_order -> pruned
+        tile_spans.insert("custom/missing".to_string(), 2);
+        tile_spans.insert("custom/term".to_string(), 2);
+
+        let cfg = ControlCenterConfig {
+            tiles_order: vec![
+                "notifications".to_string(),
+                "wifi".to_string(),
+                "NOTIFICATIONS".to_string(),
+                "custom/term".to_string(),
+            ],
+            header_order: vec![
+                " POWER ".to_string(),
+                "bogus".to_string(),
+                "power".to_string(),
+                "settings".to_string(),
+            ],
+            tile_spans,
+            custom_tiles,
+            ..ControlCenterConfig::default()
+        }
+        .normalized();
+
+        assert_eq!(
+            cfg.tiles_order,
+            vec![
+                "notifications",
+                "wifi",
+                "custom/term",
+                "bluetooth",
+                "dnd",
+                "mic",
+            ]
+        );
+        // Other EXTRA_BUILTIN_TILES must NOT be auto-appended
+        for extra in EXTRA_BUILTIN_TILES {
+            if *extra != "notifications" {
+                assert!(!cfg.tiles_order.iter().any(|t| t == extra));
+            }
+        }
+
+        assert_eq!(
+            cfg.header_order,
+            vec!["power", "settings", "quick_share", "autolock", "lock"]
+        );
+
+        assert_eq!(cfg.tile_span("wifi"), 2);
+        assert_eq!(cfg.tile_span("notifications"), 2);
+        assert_eq!(cfg.tile_span("custom/term"), 2);
+        assert_eq!(cfg.tile_span("mic"), 1);
+        assert!(!cfg.tile_spans.contains_key("mic"));
+        assert!(!cfg.tile_spans.contains_key("theme"));
+        assert!(!cfg.tile_spans.contains_key("custom/missing"));
+    }
+
+    #[test]
+    fn old_toml_without_tile_spans_and_header_order_is_backward_compatible() {
+        let raw = r#"
+show_updates = false
+show_dnd = true
+tiles_order = ["dnd", "mic", "wifi", "bluetooth"]
+"#;
+        let mut cfg = parse_control_center_toml(raw).expect("legacy TOML should parse");
+        assert!(!cfg.show_updates);
+        assert_eq!(
+            cfg.header_order,
+            vec!["quick_share", "settings", "autolock", "lock", "power"]
+        );
+        assert!(cfg.tile_spans.is_empty());
+        assert_eq!(cfg.tile_span("dnd"), 1);
+
+        cfg.set_tile_span("dnd", 2);
+        assert_eq!(cfg.tile_span("dnd"), 2);
+        assert_eq!(cfg.tile_spans.get("dnd").copied(), Some(2));
+        cfg.set_tile_span("dnd", 1);
+        assert_eq!(cfg.tile_span("dnd"), 1);
+        assert!(!cfg.tile_spans.contains_key("dnd"));
     }
 }

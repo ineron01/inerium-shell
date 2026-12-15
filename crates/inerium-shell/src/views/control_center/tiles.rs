@@ -8,9 +8,10 @@
     )
 )]
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::process::{Command, Stdio};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use gtk4::pango::EllipsizeMode;
@@ -19,7 +20,7 @@ use gtk4::{Align, Button, Label, Orientation};
 use inerium_i18n::{Lang, tr};
 use inerium_tools::desktop::control_center::{
     ControlCenterConfig, CustomTileConfig, DEFAULT_TILES_ORDER, custom_tile_key,
-    parse_custom_tile_key,
+    is_extra_builtin_tile, pack_tile_rows, parse_custom_tile_key,
 };
 use inerium_tools::notifications::NotifyStatus;
 
@@ -48,8 +49,25 @@ pub struct TilesWidgets {
     pub mic_tile: gtk4::Box,
     pub mic_ico_lbl: Label,
     pub mic_sub_lbl: Label,
+    pub notifications_tile: gtk4::Box,
+    pub notifications_sub_lbl: Label,
+    pub autolock_tile: gtk4::Box,
+    pub autolock_ico_lbl: Label,
+    pub autolock_sub_lbl: Label,
+    pub night_light_tile: gtk4::Box,
+    pub night_light_ico_lbl: Label,
+    pub night_light_sub_lbl: Label,
+    pub night_light_enabled_state: Rc<Cell<bool>>,
+    pub theme_tile: gtk4::Box,
+    pub theme_sub_lbl: Label,
+    pub quick_share_tile: gtk4::Box,
+    pub quick_share_main: Button,
+    pub quick_share_sub_lbl: Label,
+    pub settings_tile: gtk4::Box,
+    pub lock_tile: gtk4::Box,
+    pub power_tile: gtk4::Box,
     pub custom_tiles: RefCell<HashMap<String, (CustomTileConfig, gtk4::Box)>>,
-    pub last_layout: RefCell<Vec<String>>,
+    pub last_layout: RefCell<Vec<(String, u8)>>,
 }
 
 /// Returns visible quick-tile IDs in `cfg.tiles_order` (falling back to `DEFAULT_TILES_ORDER`).
@@ -73,6 +91,7 @@ pub fn ordered_visible_tiles(cfg: &ControlCenterConfig, has_bluetooth: bool) -> 
             "bluetooth" if cfg.show_bluetooth && has_bluetooth => Some("bluetooth".to_string()),
             "dnd" if cfg.show_dnd => Some("dnd".to_string()),
             "mic" if cfg.show_mic => Some("mic".to_string()),
+            other if is_extra_builtin_tile(other) => Some(other.to_string()),
             other => parse_custom_tile_key(other).and_then(|id| {
                 cfg.custom_tiles
                     .get(id)
@@ -116,6 +135,7 @@ fn build_tile_content(
 
     let text_box = gtk4::Box::new(Orientation::Vertical, 1);
     text_box.set_valign(Align::Center);
+    text_box.set_hexpand(true);
 
     let title_lbl = Label::new(Some(title));
     title_lbl.add_css_class("cc-tile-title");
@@ -152,6 +172,26 @@ fn spawn_custom_tile_command(command: &str) {
             let _ = child.wait();
         }
     });
+}
+
+fn build_action_tile(
+    ico: &str,
+    title: &str,
+    css_classes: &[&str],
+    on_click: impl Fn() + 'static,
+) -> (gtk4::Box, Button, Label, Label) {
+    let tile = gtk4::Box::new(Orientation::Horizontal, 0);
+    tile.set_css_classes(css_classes);
+
+    let main_btn = Button::new();
+    main_btn.add_css_class("cc-tile-main");
+    main_btn.set_hexpand(true);
+    let (content, ico_lbl, sub_lbl) = build_tile_content(ico, title);
+    main_btn.set_child(Some(&content));
+    main_btn.connect_clicked(move |_| on_click());
+    tile.append(&main_btn);
+
+    (tile, main_btn, ico_lbl, sub_lbl)
 }
 
 fn build_custom_tile_widget(id: &str, tile: &CustomTileConfig) -> gtk4::Box {
@@ -302,6 +342,103 @@ pub fn build_tiles(
     }
     mic_tile.append(&mic_main);
 
+    // Extra built-in system tiles (opt-in via tiles_order)
+    let (notifications_tile, _, _, notifications_sub_lbl) = {
+        let tx_n = tx.clone();
+        build_action_tile(
+            "󰂚",
+            tr("Notifications", "Уведомления"),
+            &["cc-tile", "blue"],
+            move || {
+                let _ = tx_n.try_send(ControlCenterMsg::NavNotifications);
+            },
+        )
+    };
+
+    let (autolock_tile, _, autolock_ico_lbl, autolock_sub_lbl) = {
+        let tx_a = tx.clone();
+        build_action_tile(
+            "󰒳",
+            tr("Autolock", "Автоблокировка"),
+            &["cc-tile"],
+            move || {
+                let _ = tx_a.try_send(ControlCenterMsg::ToggleHypridle);
+            },
+        )
+    };
+
+    let night_light_enabled_state = Rc::new(Cell::new(state.night_light_enabled));
+    let (night_light_tile, _, night_light_ico_lbl, night_light_sub_lbl) = {
+        let tx_nl = tx.clone();
+        let enabled_c = Rc::clone(&night_light_enabled_state);
+        build_action_tile(
+            "󰌵",
+            tr("Night Light", "Ночной свет"),
+            &["cc-tile", "amber"],
+            move || {
+                let _ = tx_nl.try_send(ControlCenterMsg::SetNightLightEnabled(!enabled_c.get()));
+            },
+        )
+    };
+    let nl_more = Button::with_label("›");
+    nl_more.add_css_class("cc-tile-more");
+    nl_more.set_tooltip_text(Some(tr("Details", "Подробнее")));
+    {
+        let tx_nln = tx.clone();
+        nl_more.connect_clicked(move |_| {
+            let _ = tx_nln.try_send(ControlCenterMsg::NavNightLight);
+        });
+    }
+    night_light_tile.append(&nl_more);
+
+    let (theme_tile, _, _, theme_sub_lbl) = {
+        let tx_t = tx.clone();
+        build_action_tile("󰔎", tr("Theme", "Тема"), &["cc-tile", "purple"], move || {
+            let _ = tx_t.try_send(ControlCenterMsg::ToggleTheme);
+        })
+    };
+
+    let (quick_share_tile, quick_share_main, _, quick_share_sub_lbl) = {
+        let tx_qs = tx.clone();
+        build_action_tile("󰕓", "Quick Share", &["cc-tile"], move || {
+            let _ = tx_qs.try_send(ControlCenterMsg::OpenQuickShare);
+        })
+    };
+
+    let (settings_tile, _, _, settings_sub_lbl) = {
+        let tx_s = tx.clone();
+        build_action_tile(
+            "󰒓",
+            tr("Settings", "Настройки"),
+            &["cc-tile"],
+            move || {
+                let _ = tx_s.try_send(ControlCenterMsg::OpenSettings);
+            },
+        )
+    };
+    settings_sub_lbl.set_label(tr("Inerium Settings", "Настройки системы"));
+
+    let (lock_tile, _, _, lock_sub_lbl) = {
+        let tx_l = tx.clone();
+        build_action_tile("󰌾", tr("Lock", "Блокировка"), &["cc-tile"], move || {
+            let _ = tx_l.try_send(ControlCenterMsg::LockScreen);
+        })
+    };
+    lock_sub_lbl.set_label(tr("Lock screen", "Заблокировать"));
+
+    let (power_tile, _, _, power_sub_lbl) = {
+        let tx_p = tx.clone();
+        build_action_tile(
+            "⏻",
+            tr("Power", "Питание"),
+            &["cc-tile", "red"],
+            move || {
+                let _ = tx_p.try_send(ControlCenterMsg::PowerMenu);
+            },
+        )
+    };
+    power_sub_lbl.set_label(tr("Power menu", "Меню питания"));
+
     let widgets = TilesWidgets {
         root,
         rows_box,
@@ -314,6 +451,23 @@ pub fn build_tiles(
         mic_tile,
         mic_ico_lbl,
         mic_sub_lbl,
+        notifications_tile,
+        notifications_sub_lbl,
+        autolock_tile,
+        autolock_ico_lbl,
+        autolock_sub_lbl,
+        night_light_tile,
+        night_light_ico_lbl,
+        night_light_sub_lbl,
+        night_light_enabled_state,
+        theme_tile,
+        theme_sub_lbl,
+        quick_share_tile,
+        quick_share_main,
+        quick_share_sub_lbl,
+        settings_tile,
+        lock_tile,
+        power_tile,
         custom_tiles: RefCell::new(HashMap::new()),
         last_layout: RefCell::new(Vec::new()),
     };
@@ -364,13 +518,25 @@ pub fn sync_tiles(widgets: &TilesWidgets, state: &ControlCenterState) {
         }
     }
 
-    let layout_changed = custom_changed || *widgets.last_layout.borrow() != visible;
+    let layout_spec: Vec<(String, u8)> = visible
+        .iter()
+        .map(|id| (id.clone(), state.cfg.tile_span(id)))
+        .collect();
+    let layout_changed = custom_changed || *widgets.last_layout.borrow() != layout_spec;
 
     if layout_changed {
         detach_from_parent(&widgets.wifi_tile);
         detach_from_parent(&widgets.bt_tile);
         detach_from_parent(&widgets.dnd_tile);
         detach_from_parent(&widgets.mic_tile);
+        detach_from_parent(&widgets.notifications_tile);
+        detach_from_parent(&widgets.autolock_tile);
+        detach_from_parent(&widgets.night_light_tile);
+        detach_from_parent(&widgets.theme_tile);
+        detach_from_parent(&widgets.quick_share_tile);
+        detach_from_parent(&widgets.settings_tile);
+        detach_from_parent(&widgets.lock_tile);
+        detach_from_parent(&widgets.power_tile);
 
         {
             let custom_map = widgets.custom_tiles.borrow();
@@ -382,26 +548,47 @@ pub fn sync_tiles(widgets: &TilesWidgets, state: &ControlCenterState) {
                 widgets.rows_box.remove(&child);
             }
 
-            for chunk in visible.chunks(2) {
+            let rows = pack_tile_rows(&visible, |id| state.cfg.tile_span(id));
+            for row_keys in rows {
                 let row = gtk4::Box::new(Orientation::Horizontal, 8);
                 row.set_homogeneous(true);
-                for key in chunk {
+                let is_single_1x = row_keys.len() == 1
+                    && row_keys
+                        .first()
+                        .is_some_and(|key| state.cfg.tile_span(key) < 2);
+                for key in row_keys {
                     let tile = match key.as_str() {
                         "wifi" => Some(&widgets.wifi_tile),
                         "bluetooth" => Some(&widgets.bt_tile),
                         "dnd" => Some(&widgets.dnd_tile),
                         "mic" => Some(&widgets.mic_tile),
+                        "notifications" => Some(&widgets.notifications_tile),
+                        "autolock" => Some(&widgets.autolock_tile),
+                        "night_light" => Some(&widgets.night_light_tile),
+                        "theme" => Some(&widgets.theme_tile),
+                        "quick_share" => Some(&widgets.quick_share_tile),
+                        "settings" => Some(&widgets.settings_tile),
+                        "lock" => Some(&widgets.lock_tile),
+                        "power" => Some(&widgets.power_tile),
                         other => parse_custom_tile_key(other)
                             .and_then(|id| custom_map.get(id).map(|(_, w)| w)),
                     };
                     if let Some(tile) = tile {
+                        tile.set_hexpand(true);
                         row.append(tile);
                     }
+                }
+                if is_single_1x {
+                    let spacer = gtk4::Box::new(Orientation::Horizontal, 0);
+                    spacer.set_hexpand(true);
+                    spacer.set_can_focus(false);
+                    spacer.set_can_target(false);
+                    row.append(&spacer);
                 }
                 widgets.rows_box.append(&row);
             }
         }
-        *widgets.last_layout.borrow_mut() = visible.clone();
+        *widgets.last_layout.borrow_mut() = layout_spec;
     }
 
     let visible_count = visible.len();
@@ -453,6 +640,80 @@ pub fn sync_tiles(widgets: &TilesWidgets, state: &ControlCenterState) {
         tr("Muted", "Выключен")
     } else {
         tr("Active", "Включен")
+    });
+
+    // Extra built-in tiles live sync
+    let lang = Lang::get();
+    widgets.notifications_tile.set_css_classes(if state.notify_status.unread > 0 {
+        &["cc-tile", "blue", "on"]
+    } else {
+        &["cc-tile", "blue"]
+    });
+    widgets
+        .notifications_sub_lbl
+        .set_label(&format_notifications_tile_sub(&state.notify_status, lang));
+
+    widgets.autolock_tile.set_css_classes(if state.is_idle_active {
+        &["cc-tile", "on"]
+    } else {
+        &["cc-tile"]
+    });
+    widgets
+        .autolock_ico_lbl
+        .set_label(if state.is_idle_active { "󰒳" } else { "󰈈" });
+    widgets.autolock_sub_lbl.set_label(if state.is_idle_active {
+        tr("On", "Вкл")
+    } else {
+        tr("Off", "Выкл")
+    });
+
+    widgets
+        .night_light_enabled_state
+        .set(state.night_light_enabled);
+    widgets.night_light_tile.set_css_classes(if state.night_light_enabled {
+        &["cc-tile", "amber", "on"]
+    } else {
+        &["cc-tile", "amber"]
+    });
+    widgets
+        .night_light_ico_lbl
+        .set_label(if state.night_light_enabled {
+            "󰖔"
+        } else {
+            "󰌵"
+        });
+    widgets.night_light_sub_lbl.set_label(&if state.night_light_enabled {
+        format!("{}K", state.night_light_temp)
+    } else if state.night_light_schedule {
+        state.night_light_schedule_str.clone()
+    } else {
+        tr("Off", "Выкл").to_string()
+    });
+
+    widgets.theme_tile.set_css_classes(if state.is_dark_theme {
+        &["cc-tile", "purple"]
+    } else {
+        &["cc-tile", "amber", "on"]
+    });
+    let theme_mode_lbl = if state.is_dark_theme {
+        tr("Dark", "Тёмная")
+    } else {
+        tr("Light", "Светлая")
+    };
+    let theme_sub = if state.theme_name.trim().is_empty() {
+        theme_mode_lbl.to_string()
+    } else {
+        format!("{theme_mode_lbl} · {}", state.theme_name)
+    };
+    widgets.theme_sub_lbl.set_label(&theme_sub);
+
+    widgets
+        .quick_share_main
+        .set_sensitive(state.quick_share_available);
+    widgets.quick_share_sub_lbl.set_label(if state.quick_share_available {
+        tr("Send files", "Отправить файлы")
+    } else {
+        tr("Unavailable", "Недоступно")
     });
 
     widgets.rows_box.set_visible(visible_count > 0);
@@ -526,6 +787,19 @@ pub fn handle_tiles_msg(
             true
         }
         _ => false,
+    }
+}
+
+pub fn format_notifications_tile_sub(status: &NotifyStatus, lang: Lang) -> String {
+    match (status.history_enabled, status.unread > 0, status.total > 0, lang) {
+        (false, _, _, Lang::En) => "History off".to_string(),
+        (false, _, _, Lang::Ru) => "История выкл".to_string(),
+        (true, true, _, Lang::En) => format!("{} new", status.unread),
+        (true, true, _, Lang::Ru) => format!("{} нов.", status.unread),
+        (true, false, true, Lang::En) => format!("History: {}", status.total),
+        (true, false, true, Lang::Ru) => format!("История: {}", status.total),
+        (true, false, false, Lang::En) => "No new".to_string(),
+        (true, false, false, Lang::Ru) => "Нет новых".to_string(),
     }
 }
 
@@ -640,5 +914,85 @@ mod tests {
             ordered_visible_tiles(&cfg, false),
             vec!["mic", "custom/term", "wifi"]
         );
+    }
+
+    #[test]
+    fn ordered_visible_tiles_includes_opt_in_extra_builtin_tiles() {
+        let cfg = ControlCenterConfig {
+            tiles_order: vec![
+                "notifications".to_string(),
+                "wifi".to_string(),
+                "night_light".to_string(),
+                "theme".to_string(),
+                "bluetooth".to_string(),
+                "dnd".to_string(),
+                "mic".to_string(),
+            ],
+            show_dnd: false,
+            ..ControlCenterConfig::default()
+        };
+
+        assert_eq!(
+            ordered_visible_tiles(&cfg, true),
+            vec![
+                "notifications",
+                "wifi",
+                "night_light",
+                "theme",
+                "bluetooth",
+                "mic",
+            ]
+        );
+    }
+
+    #[test]
+    fn format_notifications_tile_sub_covers_all_states() {
+        let hist_off = NotifyStatus {
+            dnd: false,
+            unread: 2,
+            total: 5,
+            history_enabled: false,
+        };
+        assert_eq!(
+            format_notifications_tile_sub(&hist_off, Lang::En),
+            "History off"
+        );
+        assert_eq!(
+            format_notifications_tile_sub(&hist_off, Lang::Ru),
+            "История выкл"
+        );
+
+        let unread = NotifyStatus {
+            dnd: false,
+            unread: 4,
+            total: 10,
+            history_enabled: true,
+        };
+        assert_eq!(format_notifications_tile_sub(&unread, Lang::En), "4 new");
+        assert_eq!(format_notifications_tile_sub(&unread, Lang::Ru), "4 нов.");
+
+        let history = NotifyStatus {
+            dnd: false,
+            unread: 0,
+            total: 6,
+            history_enabled: true,
+        };
+        assert_eq!(
+            format_notifications_tile_sub(&history, Lang::En),
+            "History: 6"
+        );
+        assert_eq!(
+            format_notifications_tile_sub(&history, Lang::Ru),
+            "История: 6"
+        );
+
+        let empty = NotifyStatus {
+            dnd: false,
+            unread: 0,
+            total: 0,
+            history_enabled: true,
+        };
+        assert_eq!(format_notifications_tile_sub(&empty, Lang::En), "No new");
+        assert_eq!(format_notifications_tile_sub(&empty, Lang::Ru), "Нет новых");
     }
 }

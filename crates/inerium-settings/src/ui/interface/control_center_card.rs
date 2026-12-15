@@ -18,9 +18,9 @@ use gtk4::{
     WidgetPaintable, Window, gdk, gio, glib,
 };
 use inerium_tools::desktop::control_center::{
-    ControlCenterConfig, CustomTileConfig, custom_tile_key, load_control_center_config,
-    normalize_tiles_order, parse_custom_tile_key, sanitize_custom_tile_id,
-    save_control_center_config, send_reload_config,
+    ControlCenterConfig, CustomTileConfig, EXTRA_BUILTIN_TILES, custom_tile_key,
+    is_extra_builtin_tile, load_control_center_config, normalize_tiles_order, pack_tile_rows,
+    parse_custom_tile_key, sanitize_custom_tile_id, save_control_center_config, send_reload_config,
 };
 
 use crate::i18n::{Lang, tr};
@@ -28,8 +28,8 @@ use crate::ui::StatusCallback;
 
 type ConfigGetter = fn(&ControlCenterConfig) -> bool;
 type ConfigSetter = fn(&mut ControlCenterConfig, bool);
-type HeaderBindings = Rc<RefCell<Vec<(glib::WeakRef<Switch>, ConfigGetter)>>>;
 
+#[derive(Clone, Copy)]
 struct FieldSpec {
     en: &'static str,
     ru: &'static str,
@@ -37,44 +37,59 @@ struct FieldSpec {
     setter: ConfigSetter,
 }
 
-const HEADER_FIELDS: &[FieldSpec] = &[
-    FieldSpec {
-        en: "Updates indicator",
-        ru: "Индикатор обновлений",
-        getter: |c| c.show_updates,
-        setter: |c, v| c.show_updates = v,
-    },
-    FieldSpec {
-        en: "Quick Share button",
-        ru: "Кнопка Quick Share",
-        getter: |c| c.show_quick_share,
-        setter: |c, v| c.show_quick_share = v,
-    },
-    FieldSpec {
-        en: "Settings & theme button",
-        ru: "Кнопка настроек и темы",
-        getter: |c| c.show_settings,
-        setter: |c, v| c.show_settings = v,
-    },
-    FieldSpec {
-        en: "Autolock toggle",
-        ru: "Кнопка автоблокировки",
-        getter: |c| c.show_autolock,
-        setter: |c, v| c.show_autolock = v,
-    },
-    FieldSpec {
-        en: "Lock screen",
-        ru: "Блокировка экрана",
-        getter: |c| c.show_lock,
-        setter: |c, v| c.show_lock = v,
-    },
-    FieldSpec {
-        en: "Power menu",
-        ru: "Меню питания",
-        getter: |c| c.show_power,
-        setter: |c, v| c.show_power = v,
-    },
-];
+const UPDATES_FIELD: FieldSpec = FieldSpec {
+    en: "Updates indicator",
+    ru: "Индикатор обновлений",
+    getter: |c| c.show_updates,
+    setter: |c, v| c.show_updates = v,
+};
+
+fn header_button_spec(id: &str) -> Option<FieldSpec> {
+    match id {
+        "quick_share" => Some(FieldSpec {
+            en: "Quick Share button",
+            ru: "Кнопка Quick Share",
+            getter: |c| c.show_quick_share,
+            setter: |c, v| c.show_quick_share = v,
+        }),
+        "settings" => Some(FieldSpec {
+            en: "Settings & theme button",
+            ru: "Кнопка настроек и темы",
+            getter: |c| c.show_settings,
+            setter: |c, v| c.show_settings = v,
+        }),
+        "autolock" => Some(FieldSpec {
+            en: "Autolock toggle",
+            ru: "Кнопка автоблокировки",
+            getter: |c| c.show_autolock,
+            setter: |c, v| c.show_autolock = v,
+        }),
+        "lock" => Some(FieldSpec {
+            en: "Lock screen",
+            ru: "Блокировка экрана",
+            getter: |c| c.show_lock,
+            setter: |c, v| c.show_lock = v,
+        }),
+        "power" => Some(FieldSpec {
+            en: "Power menu",
+            ru: "Меню питания",
+            getter: |c| c.show_power,
+            setter: |c, v| c.show_power = v,
+        }),
+        _ => None,
+    }
+}
+
+fn header_button_icon(id: &str) -> &'static str {
+    match id {
+        "quick_share" => "󰕓",
+        "settings" => "󰒓",
+        "autolock" => "󰒳",
+        "lock" => "󰌾",
+        "power" => "⏻",
+        _ => "•",
+    }
+}
 
 const SLIDER_DISPLAY_FIELDS: &[FieldSpec] = &[
     FieldSpec {
@@ -242,13 +257,52 @@ pub fn upsert_custom_tile(
     Ok(id)
 }
 
-/// Removes a custom quick tile from `cfg.custom_tiles` and `cfg.tiles_order`.
+/// Removes a custom quick tile from `cfg.custom_tiles`, `cfg.tiles_order`, and `cfg.tile_spans`.
 pub fn delete_custom_tile(cfg: &mut ControlCenterConfig, id: &str) -> bool {
     let removed = cfg.custom_tiles.remove(id).is_some();
     let key = custom_tile_key(id);
     let before = cfg.tiles_order.len();
     cfg.tiles_order.retain(|item| item != &key);
-    removed || cfg.tiles_order.len() != before
+    let span_removed = cfg.tile_spans.remove(&key).is_some();
+    removed || span_removed || cfg.tiles_order.len() != before
+}
+
+/// Moves a header button at `idx` earlier (`move_earlier = true`) or later (`false`).
+pub fn move_header_item(order: &mut [String], idx: usize, move_earlier: bool) -> bool {
+    if move_earlier {
+        if idx == 0 || idx >= order.len() {
+            return false;
+        }
+        order.swap(idx - 1, idx);
+        true
+    } else {
+        if idx + 1 >= order.len() {
+            return false;
+        }
+        order.swap(idx, idx + 1);
+        true
+    }
+}
+
+/// Adds an opt-in extra built-in tile ID to `cfg.tiles_order` if not already present.
+pub fn add_extra_builtin_tile(cfg: &mut ControlCenterConfig, id: &str) -> bool {
+    if !is_extra_builtin_tile(id) || cfg.tiles_order.iter().any(|existing| existing == id) {
+        return false;
+    }
+    cfg.tiles_order.push(id.to_string());
+    cfg.tiles_order = normalize_tiles_order(&cfg.tiles_order, &cfg.custom_tiles);
+    true
+}
+
+/// Removes an opt-in extra built-in tile ID from `cfg.tiles_order` and `cfg.tile_spans`.
+pub fn remove_extra_builtin_tile(cfg: &mut ControlCenterConfig, id: &str) -> bool {
+    if !is_extra_builtin_tile(id) {
+        return false;
+    }
+    let before = cfg.tiles_order.len();
+    cfg.tiles_order.retain(|item| item != id);
+    let span_removed = cfg.tile_spans.remove(id).is_some();
+    span_removed || cfg.tiles_order.len() != before
 }
 
 fn builtin_tile_icon(id: &str) -> &'static str {
@@ -257,7 +311,29 @@ fn builtin_tile_icon(id: &str) -> &'static str {
         "bluetooth" => "󰂯",
         "dnd" => "󰂛",
         "mic" => "󰍬",
+        "notifications" => "󰂚",
+        "autolock" => "󰒳",
+        "night_light" => "󰖔",
+        "theme" => "󰔎",
+        "quick_share" => "󰕓",
+        "settings" => "󰒓",
+        "lock" => "󰌾",
+        "power" => "⏻",
         _ => "󰆍",
+    }
+}
+
+fn extra_tile_label(id: &str) -> Option<(&'static str, &'static str)> {
+    match id {
+        "notifications" => Some(("Notifications", "Уведомления")),
+        "autolock" => Some(("Autolock", "Автоблокировка")),
+        "night_light" => Some(("Night Light", "Ночной свет")),
+        "theme" => Some(("Theme", "Тема")),
+        "quick_share" => Some(("Quick Share", "Quick Share")),
+        "settings" => Some(("Settings", "Настройки")),
+        "lock" => Some(("Lock", "Блокировка")),
+        "power" => Some(("Power", "Питание")),
+        _ => None,
     }
 }
 
@@ -324,7 +400,8 @@ struct CardCtx {
     in_flight: Rc<Cell<bool>>,
     active_drag: Rc<Cell<ActiveDrag>>,
     status_cb: StatusCallback,
-    header_bindings: HeaderBindings,
+    updates_switch: glib::WeakRef<Switch>,
+    header_buttons_box: glib::WeakRef<Box>,
     preview_box: glib::WeakRef<Box>,
     sections_box: glib::WeakRef<Box>,
     lang: Lang,
@@ -375,17 +452,112 @@ fn enqueue_save(ctx: &CardCtx, cfg: ControlCenterConfig) {
     });
 }
 
-fn sync_header_switches(ctx: &CardCtx, cfg: &ControlCenterConfig, set_sensitive: Option<bool>) {
+fn rebuild_header_buttons(ctx: &CardCtx, cfg: &ControlCenterConfig, sensitive: bool) {
+    let Some(header_buttons_box) = ctx.header_buttons_box.upgrade() else {
+        return;
+    };
+    clear_box_children(&header_buttons_box);
+
     ctx.syncing.set(true);
-    for (sw_weak, getter) in ctx.header_bindings.borrow().iter() {
-        if let Some(sw) = sw_weak.upgrade() {
-            sw.set_active(getter(cfg));
-            if let Some(sens) = set_sensitive {
-                sw.set_sensitive(sens);
-            }
+    let total = cfg.header_order.len();
+    for (idx, id) in cfg.header_order.iter().enumerate() {
+        let Some(spec) = header_button_spec(id) else {
+            continue;
+        };
+
+        let row = Box::new(Orientation::Horizontal, 6);
+
+        let ico_lbl = Label::new(Some(header_button_icon(id)));
+        ico_lbl.add_css_class("card-meta");
+        ico_lbl.set_valign(Align::Center);
+        row.append(&ico_lbl);
+
+        let lbl = Label::new(Some(tr(ctx.lang, spec.en, spec.ru)));
+        lbl.add_css_class("card-meta");
+        lbl.set_xalign(0.0);
+        lbl.set_hexpand(true);
+        lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+        row.append(&lbl);
+
+        let up_btn = Button::with_label("↑");
+        up_btn.add_css_class("kbd-action-btn");
+        up_btn.set_valign(Align::Center);
+        up_btn.set_sensitive(sensitive && idx > 0);
+        up_btn.set_tooltip_text(Some(tr(
+            ctx.lang,
+            "Move earlier",
+            "Переместить левее / выше",
+        )));
+        {
+            let ctx_c = ctx.clone();
+            up_btn.connect_clicked(move |_| {
+                if ctx_c.syncing.get() || !ctx_c.loaded.get() {
+                    return;
+                }
+                let snapshot = {
+                    let mut st = ctx_c.state.borrow_mut();
+                    if !move_header_item(&mut st.header_order, idx, true) {
+                        return;
+                    }
+                    st.clone()
+                };
+                rebuild_header_buttons(&ctx_c, &snapshot, true);
+                render_preview(&ctx_c, &snapshot);
+                enqueue_save(&ctx_c, snapshot);
+            });
         }
+        row.append(&up_btn);
+
+        let down_btn = Button::with_label("↓");
+        down_btn.add_css_class("kbd-action-btn");
+        down_btn.set_valign(Align::Center);
+        down_btn.set_sensitive(sensitive && idx + 1 < total);
+        down_btn.set_tooltip_text(Some(tr(
+            ctx.lang,
+            "Move later",
+            "Переместить правее / ниже",
+        )));
+        {
+            let ctx_c = ctx.clone();
+            down_btn.connect_clicked(move |_| {
+                if ctx_c.syncing.get() || !ctx_c.loaded.get() {
+                    return;
+                }
+                let snapshot = {
+                    let mut st = ctx_c.state.borrow_mut();
+                    if !move_header_item(&mut st.header_order, idx, false) {
+                        return;
+                    }
+                    st.clone()
+                };
+                rebuild_header_buttons(&ctx_c, &snapshot, true);
+                render_preview(&ctx_c, &snapshot);
+                enqueue_save(&ctx_c, snapshot);
+            });
+        }
+        row.append(&down_btn);
+
+        let sw = Switch::builder()
+            .active((spec.getter)(cfg))
+            .valign(Align::Center)
+            .sensitive(sensitive)
+            .build();
+        attach_switch_handler(ctx, &sw, spec.setter);
+        row.append(&sw);
+
+        header_buttons_box.append(&row);
     }
     ctx.syncing.set(false);
+}
+
+fn sync_header_controls(ctx: &CardCtx, cfg: &ControlCenterConfig, sensitive: bool) {
+    ctx.syncing.set(true);
+    if let Some(sw) = ctx.updates_switch.upgrade() {
+        sw.set_active(cfg.show_updates);
+        sw.set_sensitive(sensitive);
+    }
+    ctx.syncing.set(false);
+    rebuild_header_buttons(ctx, cfg, sensitive);
 }
 
 fn render_preview(ctx: &CardCtx, cfg: &ControlCenterConfig) {
@@ -404,16 +576,23 @@ fn render_preview(ctx: &CardCtx, cfg: &ControlCenterConfig) {
     preview_box.append(&title);
 
     // Header summary
-    let header_items: Vec<&str> = HEADER_FIELDS
-        .iter()
-        .filter(|f| (f.getter)(cfg))
-        .map(|f| tr(ctx.lang, f.en, f.ru))
-        .collect();
+    let mut header_items: Vec<&str> = Vec::new();
+    if cfg.show_updates {
+        header_items.push(tr(ctx.lang, UPDATES_FIELD.en, UPDATES_FIELD.ru));
+    }
+    for id in &cfg.header_order {
+        if let Some(spec) = header_button_spec(id)
+            && (spec.getter)(cfg)
+        {
+            header_items.push(tr(ctx.lang, spec.en, spec.ru));
+        }
+    }
+    let total_header_items = 1 + cfg.header_order.len();
     let header_line = Label::new(Some(&format!(
         "{} ({}/{}): {}",
         tr(ctx.lang, "Header", "Шапка"),
         header_items.len(),
-        HEADER_FIELDS.len(),
+        total_header_items,
         if header_items.is_empty() {
             tr(ctx.lang, "hidden", "скрыта").to_string()
         } else {
@@ -429,13 +608,20 @@ fn render_preview(ctx: &CardCtx, cfg: &ControlCenterConfig) {
     for section_id in &cfg.sections_order {
         match section_id.as_str() {
             "tiles" => {
-                let visible_tiles: Vec<String> = cfg
+                let visible_tiles: Vec<(String, u8)> = cfg
                     .tiles_order
                     .iter()
                     .filter_map(|id| {
+                        let span = cfg.tile_span(id);
                         if let Some(spec) = tile_spec(id) {
                             return (spec.getter)(cfg)
-                                .then(|| tr(ctx.lang, spec.en, spec.ru).to_string());
+                                .then(|| (tr(ctx.lang, spec.en, spec.ru).to_string(), span));
+                        }
+                        if let Some((en, ru)) = extra_tile_label(id) {
+                            return Some((
+                                format!("{} {}", builtin_tile_icon(id), tr(ctx.lang, en, ru)),
+                                span,
+                            ));
                         }
                         let cid = parse_custom_tile_key(id)?;
                         let tile = cfg.custom_tiles.get(cid)?;
@@ -445,11 +631,12 @@ fn render_preview(ctx: &CardCtx, cfg: &ControlCenterConfig) {
                         let ico = tile.icon.trim();
                         let lbl = tile.label.trim();
                         let text = if lbl.is_empty() { cid } else { lbl };
-                        Some(if ico.is_empty() {
+                        let formatted = if ico.is_empty() {
                             text.to_string()
                         } else {
                             format!("{ico} {text}")
-                        })
+                        };
+                        Some((formatted, span))
                     })
                     .collect();
 
@@ -463,16 +650,23 @@ fn render_preview(ctx: &CardCtx, cfg: &ControlCenterConfig) {
                     muted.set_xalign(0.0);
                     preview_box.append(&muted);
                 } else {
-                    for chunk in visible_tiles.chunks(2) {
+                    for row_items in pack_tile_rows(&visible_tiles, |(_, span)| *span) {
                         let row = Box::new(Orientation::Horizontal, 6);
                         row.set_homogeneous(true);
-                        for name in chunk {
+                        let is_single_1x = row_items.len() == 1
+                            && row_items.first().is_some_and(|(_, span)| *span < 2);
+                        for (name, _) in row_items {
                             let badge = Label::new(Some(name));
                             badge.add_css_class("kbd-badge");
                             badge.set_hexpand(true);
                             badge.set_xalign(0.5);
                             badge.set_ellipsize(gtk4::pango::EllipsizeMode::End);
                             row.append(&badge);
+                        }
+                        if is_single_1x {
+                            let spacer = Box::new(Orientation::Horizontal, 0);
+                            spacer.set_hexpand(true);
+                            row.append(&spacer);
                         }
                         preview_box.append(&row);
                     }
@@ -971,6 +1165,44 @@ fn attach_tile_dnd(ctx: &CardCtx, cell: &Box, tile_id: &str, sensitive: bool) {
     cell.add_controller(drop_target);
 }
 
+fn make_span_toggle_button(
+    ctx: &CardCtx,
+    cfg: &ControlCenterConfig,
+    tile_id: &str,
+    sensitive: bool,
+) -> Button {
+    let span = cfg.tile_span(tile_id);
+    let span_btn = Button::with_label(if span >= 2 { "2×" } else { "1×" });
+    span_btn.add_css_class("kbd-action-btn");
+    if span >= 2 {
+        span_btn.add_css_class("active");
+    }
+    span_btn.set_valign(Align::Center);
+    span_btn.set_sensitive(sensitive);
+    span_btn.set_tooltip_text(Some(tr(
+        ctx.lang,
+        "Toggle tile width (1× / 2×)",
+        "Ширина плитки (1× / 2×)",
+    )));
+    {
+        let ctx_c = ctx.clone();
+        let id_owned = tile_id.to_string();
+        span_btn.connect_clicked(move |_| {
+            if ctx_c.syncing.get() || !ctx_c.loaded.get() {
+                return;
+            }
+            let snapshot = {
+                let mut st = ctx_c.state.borrow_mut();
+                let next = if st.tile_span(&id_owned) >= 2 { 1 } else { 2 };
+                st.set_tile_span(&id_owned, next);
+                st.clone()
+            };
+            refresh_ui_and_save(&ctx_c, snapshot);
+        });
+    }
+    span_btn
+}
+
 fn build_tile_cell(
     ctx: &CardCtx,
     cfg: &ControlCenterConfig,
@@ -1003,6 +1235,8 @@ fn build_tile_cell(
         name_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
         cell.append(&name_lbl);
 
+        cell.append(&make_span_toggle_button(ctx, cfg, tile_id, sensitive));
+
         let sw = Switch::builder()
             .active(enabled)
             .valign(Align::Center)
@@ -1031,6 +1265,45 @@ fn build_tile_cell(
             glib::Propagation::Proceed
         });
         cell.append(&sw);
+    } else if let Some((en, ru)) = extra_tile_label(tile_id) {
+        let ico_lbl = Label::new(Some(builtin_tile_icon(tile_id)));
+        ico_lbl.add_css_class("card-meta");
+        ico_lbl.set_valign(Align::Center);
+        cell.append(&ico_lbl);
+
+        let name_lbl = Label::new(Some(tr(ctx.lang, en, ru)));
+        name_lbl.add_css_class("card-meta");
+        name_lbl.set_xalign(0.0);
+        name_lbl.set_hexpand(true);
+        name_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+        cell.append(&name_lbl);
+
+        cell.append(&make_span_toggle_button(ctx, cfg, tile_id, sensitive));
+
+        let del_btn = Button::with_label("✕");
+        del_btn.add_css_class("kbd-action-btn");
+        del_btn.add_css_class("panel-dnd-remove");
+        del_btn.set_valign(Align::Center);
+        del_btn.set_sensitive(sensitive);
+        del_btn.set_tooltip_text(Some(tr(ctx.lang, "Remove tile", "Убрать плитку")));
+        {
+            let ctx_c = ctx.clone();
+            let id_owned = tile_id.to_string();
+            del_btn.connect_clicked(move |_| {
+                if ctx_c.syncing.get() || !ctx_c.loaded.get() {
+                    return;
+                }
+                let snapshot = {
+                    let mut st = ctx_c.state.borrow_mut();
+                    if !remove_extra_builtin_tile(&mut st, &id_owned) {
+                        return;
+                    }
+                    st.clone()
+                };
+                refresh_ui_and_save(&ctx_c, snapshot);
+            });
+        }
+        cell.append(&del_btn);
     } else {
         let custom_id = parse_custom_tile_key(tile_id)?;
         let tile = cfg.custom_tiles.get(custom_id)?;
@@ -1060,6 +1333,8 @@ fn build_tile_cell(
         if !tile.command.trim().is_empty() {
             cell.set_tooltip_text(Some(tile.command.trim()));
         }
+
+        cell.append(&make_span_toggle_button(ctx, cfg, tile_id, sensitive));
 
         let edit_btn = Button::with_label("󰏫");
         edit_btn.add_css_class("kbd-action-btn");
@@ -1200,26 +1475,85 @@ fn rebuild_sections(ctx: &CardCtx, cfg: &ControlCenterConfig, sensitive: bool) {
         match section_id.as_str() {
             "tiles" => {
                 let grid_rows = Box::new(Orientation::Vertical, 6);
-                let mut cells: Vec<Box> = cfg
+                let cells: Vec<(String, Box)> = cfg
                     .tiles_order
                     .iter()
-                    .filter_map(|tile_id| build_tile_cell(ctx, cfg, tile_id, sensitive))
+                    .filter_map(|tile_id| {
+                        build_tile_cell(ctx, cfg, tile_id, sensitive)
+                            .map(|cell| (tile_id.clone(), cell))
+                    })
                     .collect();
 
-                for chunk in cells.chunks_mut(2) {
+                for row_items in pack_tile_rows(&cells, |(id, _)| cfg.tile_span(id)) {
                     let row = Box::new(Orientation::Horizontal, 6);
                     row.set_homogeneous(true);
-                    let count = chunk.len();
-                    for cell in chunk.iter() {
+                    let is_single_1x = row_items.len() == 1
+                        && row_items
+                            .first()
+                            .is_some_and(|(id, _)| cfg.tile_span(id) < 2);
+                    for (_, cell) in row_items {
+                        cell.set_hexpand(true);
                         row.append(cell);
                     }
-                    if count == 1 {
+                    if is_single_1x {
                         let spacer = Box::new(Orientation::Horizontal, 0);
+                        spacer.set_hexpand(true);
                         row.append(&spacer);
                     }
                     grid_rows.append(&row);
                 }
                 sub.append(&grid_rows);
+
+                let missing_extra: Vec<&str> = EXTRA_BUILTIN_TILES
+                    .iter()
+                    .copied()
+                    .filter(|id| !cfg.tiles_order.iter().any(|t| t == id))
+                    .collect();
+                if !missing_extra.is_empty() {
+                    let cat_lbl = Label::new(Some(tr(
+                        ctx.lang,
+                        "System Tiles",
+                        "Системные плитки",
+                    )));
+                    cat_lbl.add_css_class("card-muted");
+                    cat_lbl.set_xalign(0.0);
+                    cat_lbl.set_margin_top(4);
+                    sub.append(&cat_lbl);
+
+                    let catalog_flow = FlowBox::builder()
+                        .selection_mode(SelectionMode::None)
+                        .row_spacing(6)
+                        .column_spacing(6)
+                        .homogeneous(false)
+                        .build();
+                    for id in missing_extra {
+                        let Some((en, ru)) = extra_tile_label(id) else {
+                            continue;
+                        };
+                        let add_btn = Button::with_label(&format!(
+                            "+ {}",
+                            tr(ctx.lang, en, ru)
+                        ));
+                        add_btn.add_css_class("kbd-action-btn");
+                        add_btn.set_sensitive(sensitive);
+                        let ctx_c = ctx.clone();
+                        add_btn.connect_clicked(move |_| {
+                            if ctx_c.syncing.get() || !ctx_c.loaded.get() {
+                                return;
+                            }
+                            let snapshot = {
+                                let mut st = ctx_c.state.borrow_mut();
+                                if !add_extra_builtin_tile(&mut st, id) {
+                                    return;
+                                }
+                                st.clone()
+                            };
+                            refresh_ui_and_save(&ctx_c, snapshot);
+                        });
+                        catalog_flow.insert(&add_btn, -1);
+                    }
+                    sub.append(&catalog_flow);
+                }
             }
             "sliders" => {
                 for spec in SLIDER_DISPLAY_FIELDS {
@@ -1316,7 +1650,15 @@ pub fn build_control_center_card(status_cb: &StatusCallback, lang: Lang) -> Box 
     header_lbl.set_xalign(0.0);
     header_sub.append(&header_lbl);
 
-    let header_bindings: HeaderBindings = Rc::new(RefCell::new(Vec::new()));
+    let updates_sw = super::input_overrides::make_switch_row(
+        &header_sub,
+        tr(lang, UPDATES_FIELD.en, UPDATES_FIELD.ru),
+        initial_cfg.show_updates,
+    );
+    updates_sw.set_sensitive(false);
+
+    let header_buttons_box = Box::new(Orientation::Vertical, 6);
+    header_sub.append(&header_buttons_box);
 
     // 3. Reorderable sections container
     let sections_box = Box::new(Orientation::Vertical, 10);
@@ -1329,25 +1671,18 @@ pub fn build_control_center_card(status_cb: &StatusCallback, lang: Lang) -> Box 
         in_flight: Rc::clone(&in_flight),
         active_drag: Rc::new(Cell::new(ActiveDrag::None)),
         status_cb: status_cb.clone(),
-        header_bindings: Rc::clone(&header_bindings),
+        updates_switch: updates_sw.downgrade(),
+        header_buttons_box: header_buttons_box.downgrade(),
         preview_box: preview_box.downgrade(),
         sections_box: sections_box.downgrade(),
         lang,
     };
 
-    for spec in HEADER_FIELDS {
-        let sw = super::input_overrides::make_switch_row(
-            &header_sub,
-            tr(lang, spec.en, spec.ru),
-            (spec.getter)(&initial_cfg),
-        );
-        sw.set_sensitive(false);
-        header_bindings.borrow_mut().push((sw.downgrade(), spec.getter));
-        attach_switch_handler(&ctx, &sw, spec.setter);
-    }
+    attach_switch_handler(&ctx, &updates_sw, UPDATES_FIELD.setter);
     body.append(&header_sub);
     body.append(&sections_box);
 
+    sync_header_controls(&ctx, &initial_cfg, false);
     render_preview(&ctx, &initial_cfg);
     rebuild_sections(&ctx, &initial_cfg, false);
 
@@ -1388,7 +1723,7 @@ pub fn build_control_center_card(status_cb: &StatusCallback, lang: Lang) -> Box 
             }
             let fresh = ControlCenterConfig::default();
             *ctx_c.state.borrow_mut() = fresh.clone();
-            sync_header_switches(&ctx_c, &fresh, None);
+            sync_header_controls(&ctx_c, &fresh, true);
             rebuild_sections(&ctx_c, &fresh, true);
             render_preview(&ctx_c, &fresh);
             enqueue_save(&ctx_c, fresh);
@@ -1415,7 +1750,7 @@ pub fn build_control_center_card(status_cb: &StatusCallback, lang: Lang) -> Box 
                 return;
             }
             *ctx_c.state.borrow_mut() = cfg.clone();
-            sync_header_switches(&ctx_c, &cfg, Some(true));
+            sync_header_controls(&ctx_c, &cfg, true);
             rebuild_sections(&ctx_c, &cfg, true);
             render_preview(&ctx_c, &cfg);
             if let Some(btn) = reset_weak.upgrade() {
@@ -1547,5 +1882,33 @@ mod tests {
         assert!(!cfg.custom_tiles.contains_key("terminal"));
         assert!(!cfg.tiles_order.contains(&"custom/terminal".to_string()));
         assert!(!delete_custom_tile(&mut cfg, "terminal"));
+    }
+
+    #[test]
+    fn extra_tiles_and_header_move_helpers_behave_cleanly() {
+        let mut cfg = ControlCenterConfig::default();
+        assert!(add_extra_builtin_tile(&mut cfg, "notifications"));
+        assert!(!add_extra_builtin_tile(&mut cfg, "notifications"));
+        assert!(!add_extra_builtin_tile(&mut cfg, "unknown_tile"));
+        assert!(cfg.tiles_order.contains(&"notifications".to_string()));
+
+        cfg.set_tile_span("notifications", 2);
+        assert_eq!(cfg.tile_span("notifications"), 2);
+        assert!(remove_extra_builtin_tile(&mut cfg, "notifications"));
+        assert!(!cfg.tiles_order.contains(&"notifications".to_string()));
+        assert_eq!(cfg.tile_span("notifications"), 1);
+        assert!(!remove_extra_builtin_tile(&mut cfg, "wifi"));
+
+        let mut order = vec![
+            "quick_share".to_string(),
+            "settings".to_string(),
+            "autolock".to_string(),
+        ];
+        assert!(!move_header_item(&mut order, 0, true));
+        assert!(!move_header_item(&mut order, 2, false));
+        assert!(move_header_item(&mut order, 1, true));
+        assert_eq!(order, vec!["settings", "quick_share", "autolock"]);
+        assert!(move_header_item(&mut order, 1, false));
+        assert_eq!(order, vec!["settings", "autolock", "quick_share"]);
     }
 }
