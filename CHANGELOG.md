@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.5] - 2026-12-15
+
+### Added
+- **Inerium Bar Background Click (`inerium-bar`)**: Clicking an empty background area of `inerium-bar` now opens Control Center in both horizontal and vertical orientations without requiring a `spacer` module.
+- **Notification Center Entry Points (`inerium-shell`, `inerium-bar`)**: Added a `›` details button and live unread/history subtitle on the Control Center DND tile, plus right-click on the `inerium-bar` `dnd` module to open the Notification Center.
+- **Flexible Control Center Layout (`inerium-tools`, `inerium-shell`, `inerium-settings`)**: Added `1× / 2×` tile width spans (`tile_spans`), an opt-in catalog of built-in system tiles (`notifications`, `autolock`, `night_light`, `theme`, `quick_share`, `settings`, `lock`, `power`), and configurable header button ordering (`header_order`).
+
+### Changed
+- **Panel Editor View Mode (`inerium-settings`)**: Added an independent "Vertical / Horizontal" view toggle (defaulting to "Vertical") in the Panel module editor without changing the actual bar edge position.
+- **Default Bar Layout (`inerium-tools`)**: Removed `spacer` from the default `bar.toml` layout while keeping it supported as an optional flexible spacer for backward compatibility.
+
+### Fixed
+- **Layout-Independent Keybind Capture (`inerium-settings`)**: Keybind recording now resolves the physical `keycode` to a canonical Latin keysym when a Cyrillic or other non-Latin layout is active, ignoring layout-switch keys.
+- **Panel Editor Scrollbar (`inerium-settings`)**: Disabled `overlay_scrolling` in the Panel module editor so the scrollbar no longer overlaps module chips.
+- **Vertical Bar Typography & Alignment (`inerium-bar`)**: Centered the clock and text/percentage modules in `Left`/`Right` vertical bars with compact vertical typography and symmetric padding.
+
 ## [0.4.4] - 2026-12-15
 
 ### Added
