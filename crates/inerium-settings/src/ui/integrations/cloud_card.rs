@@ -758,6 +758,7 @@ fn build_webdav_add_section(
         tr(lang, "Custom WebDAV", "Другой WebDAV"),
     ]);
     let provider_dd = DropDown::new(Some(providers), gtk4::Expression::NONE);
+    provider_dd.add_css_class("setup-dropdown");
     form.append(&provider_dd);
 
     let name_entry = Entry::new();
@@ -955,7 +956,6 @@ fn build_webdav_add_section(
 pub fn build_cloud_section(status_cb: StatusCallback, lang: Lang) -> (Box, Rc<dyn Fn()>) {
     let card = Box::new(Orientation::Vertical, 10);
     card.add_css_class("setup-card");
-    card.set_visible(false);
 
     let title = Label::new(Some(tr(lang, "Cloud Storage", "Облачные диски")));
     title.add_css_class("card-title");
@@ -979,7 +979,6 @@ pub fn build_cloud_section(status_cb: StatusCallback, lang: Lang) -> (Box, Rc<dy
     let refresh_slot: RefreshSlot = Rc::new(RefCell::new(None));
     let oauth_pid: ActivePidSlot = Arc::new(Mutex::new(None));
 
-    let card_weak = card.downgrade();
     let content_weak = content_box.downgrade();
 
     let refresh: Rc<dyn Fn()> = {
@@ -993,7 +992,6 @@ pub fn build_cloud_section(status_cb: StatusCallback, lang: Lang) -> (Box, Rc<dy
             generation_c.set(next_gen);
 
             let gen_bg = generation_c.clone();
-            let card_w = card_weak.clone();
             let content_w = content_weak.clone();
             let scb = status_cb_c.clone();
             let rslot = refresh_slot_c.clone();
@@ -1006,19 +1004,25 @@ pub fn build_cloud_section(status_cb: StatusCallback, lang: Lang) -> (Box, Rc<dy
                 if gen_bg.get() != next_gen {
                     return;
                 }
-                let Some(card_el) = card_w.upgrade() else {
-                    return;
-                };
-                card_el.set_visible(snap.rclone_installed);
-                if !snap.rclone_installed {
-                    return;
-                }
                 let Some(container) = content_w.upgrade() else {
                     return;
                 };
 
                 while let Some(ch) = container.first_child() {
                     container.remove(&ch);
+                }
+
+                if !snap.rclone_installed {
+                    let hint = Label::new(Some(tr(
+                        lang,
+                        "rclone is not installed. Install \"Cloud Storage (rclone)\" in the Modules card above to configure cloud mounts.",
+                        "rclone не установлен. Установите модуль «Облачные диски (rclone)» в карточке модулей выше, чтобы настроить монтирование.",
+                    )));
+                    hint.add_css_class("card-muted");
+                    hint.set_wrap(true);
+                    hint.set_xalign(0.0);
+                    container.append(&hint);
+                    return;
                 }
 
                 let gdrive_box = build_gdrive_subcard(&snap, &scb, &rslot, &opid, lang);

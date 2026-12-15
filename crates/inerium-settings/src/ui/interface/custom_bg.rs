@@ -423,7 +423,7 @@ pub fn build_custom_bg_card(
     stops_lbl.set_hexpand(true);
     stops_header.append(&stops_lbl);
 
-    let add_stop_btn = Button::with_label(tr(lang, "+ Add", "+ Добавить"));
+    let add_stop_btn = Button::with_label(tr(lang, "+ Add stop", "+ Точка"));
     add_stop_btn.add_css_class("flat-btn");
     stops_header.append(&add_stop_btn);
     stops_section.append(&stops_header);

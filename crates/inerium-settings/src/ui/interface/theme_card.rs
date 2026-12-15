@@ -502,16 +502,12 @@ pub fn build_theme_card(status_cb: &StatusCallback, lang: Lang) -> Box {
         });
     });
 
-    let theme_actions = gtk4::FlowBox::new();
-    theme_actions.set_selection_mode(gtk4::SelectionMode::None);
-    theme_actions.set_min_children_per_line(2);
-    theme_actions.set_max_children_per_line(4);
-    theme_actions.set_row_spacing(6);
-    theme_actions.set_column_spacing(6);
-    theme_actions.insert(&new_theme_btn, -1);
-    theme_actions.insert(&edit_theme_btn, -1);
-    theme_actions.insert(&watch_toggle_btn, -1);
-    theme_actions.insert(&open_theme_btn, -1);
+    let theme_actions = Box::new(Orientation::Horizontal, 8);
+    theme_actions.set_halign(gtk4::Align::Start);
+    theme_actions.append(&new_theme_btn);
+    theme_actions.append(&edit_theme_btn);
+    theme_actions.append(&watch_toggle_btn);
+    theme_actions.append(&open_theme_btn);
 
     theme_head.append(&theme_info);
     theme_head.append(&theme_actions);

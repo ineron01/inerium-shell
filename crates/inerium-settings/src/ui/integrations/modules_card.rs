@@ -632,11 +632,13 @@ fn build_quick_share_subcard(
         None => tr(lang, "Not installed", "Не установлен").to_string(),
     };
     let badge = Label::new(Some(&status_text));
+    badge.add_css_class("pill");
     badge.add_css_class(if snapshot.quick_share_client.is_some() {
-        "card-badge"
+        "pill-ok"
     } else {
-        "card-muted"
+        "pill-deferred"
     });
+    badge.set_valign(Align::Center);
     header.append(&badge);
     sub.append(&header);
 

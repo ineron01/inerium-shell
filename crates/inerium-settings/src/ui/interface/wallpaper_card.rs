@@ -91,6 +91,7 @@ pub fn build_wallpaper_card(
     wall_sub.add_css_class("card-muted");
     wall_sub.set_xalign(0.0);
     wall_sub.set_wrap(true);
+    wall_sub.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
     wall_info.append(&wall_sub);
     wall_head.append(&wall_info);
 

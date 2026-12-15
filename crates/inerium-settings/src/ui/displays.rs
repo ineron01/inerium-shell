@@ -274,15 +274,12 @@ pub fn build_displays_tab(
     mon_card.append(&mon_head);
 
     // Layout preset bar
-    let preset_row = FlowBox::new();
-    preset_row.set_selection_mode(SelectionMode::None);
-    preset_row.set_min_children_per_line(1);
-    preset_row.set_max_children_per_line(5);
-    preset_row.set_row_spacing(6);
-    preset_row.set_column_spacing(6);
+    let preset_row = Box::new(Orientation::Horizontal, 6);
+    preset_row.set_halign(Align::Start);
+    preset_row.set_valign(Align::Center);
     let preset_lbl = Label::new(Some(tr(lang, "Layout:", "Расположение:")));
     preset_lbl.add_css_class("card-meta");
-    preset_row.insert(&preset_lbl, -1);
+    preset_row.append(&preset_lbl);
 
     let btn_auto = Button::with_label(tr(lang, "Auto", "Авто"));
     let btn_htop = Button::with_label(tr(lang, "Side by side (top)", "Рядом (верх)"));
@@ -293,7 +290,7 @@ pub fn build_displays_tab(
         if managed_overlay {
             b.set_sensitive(false);
         }
-        preset_row.insert(b, -1);
+        preset_row.append(b);
     }
     mon_card.append(&preset_row);
 

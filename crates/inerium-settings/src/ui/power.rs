@@ -57,6 +57,8 @@ pub fn build_power_card(
     )));
     sub.add_css_class("card-muted");
     sub.set_xalign(0.0);
+    sub.set_wrap(true);
+    sub.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
     title_box.append(&sub);
     card.append(&title_box);
 
@@ -619,6 +621,7 @@ pub fn build_power_tab(
     )));
     cooling_sub.add_css_class("card-muted");
     cooling_sub.set_xalign(0.0);
+    cooling_sub.set_wrap(true);
     cooling_title_box.append(&cooling_sub);
     cooling_card.append(&cooling_title_box);
 

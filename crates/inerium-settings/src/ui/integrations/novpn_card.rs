@@ -589,6 +589,7 @@ pub fn build_novpn_section(status_cb: StatusCallback, lang: Lang) -> (Box, Rc<dy
                                 Some(StringList::new(&dd_items)),
                                 gtk4::Expression::NONE,
                             );
+                            browser_dd.add_css_class("setup-dropdown");
                             browser_dd.set_hexpand(true);
                             browser_row.append(&browser_dd);
                             slot.append(&browser_row);
