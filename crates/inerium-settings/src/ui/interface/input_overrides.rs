@@ -52,9 +52,7 @@ pub fn build_input_overrides_card(
     ovr_title_box.append(&ovr_sub);
     ovr_head.append(&ovr_title_box);
 
-    let open_binds_btn = Button::builder()
-        .label(tr(lang, "󰌌 Keybinds", "󰌌 Хоткеи"))
-        .build();
+    let open_binds_btn = crate::ui::icon_button("󰌌", tr(lang, "Keybinds", "Хоткеи"));
     open_binds_btn.add_css_class("flat-btn");
     open_binds_btn.set_halign(Align::Start);
     open_binds_btn.set_tooltip_text(Some(tr(
@@ -384,7 +382,7 @@ pub fn build_input_overrides_card(
     ovr_actions.set_max_children_per_line(2);
     ovr_actions.set_row_spacing(8);
     ovr_actions.set_column_spacing(8);
-    let ovr_save_btn = Button::with_label(tr(lang, "󰄬 Save & Apply", "󰄬 Сохранить и применить"));
+    let ovr_save_btn = crate::ui::icon_button("󰄬", tr(lang, "Save & Apply", "Сохранить и применить"));
     ovr_save_btn.add_css_class("btn-primary");
     ovr_save_btn.set_sensitive(false);
     ovr_actions.insert(&ovr_save_btn, -1);

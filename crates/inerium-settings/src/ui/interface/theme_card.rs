@@ -150,10 +150,12 @@ pub fn build_theme_card(status_cb: &StatusCallback, lang: Lang) -> Box {
     let watch_poll_id: Rc<RefCell<Option<glib::SourceId>>> = Rc::new(RefCell::new(None));
     let is_applying = Rc::new(Cell::new(false));
 
-    let watch_toggle_btn = gtk4::ToggleButton::builder()
-        .label(tr(lang, "󰈈 Live Watch", "󰈈 Авто-просмотр"))
-        .tooltip_text(tr(lang, "Hot-reload theme on every Ctrl+S save", "Автоматически применять тему при сохранении файла (Ctrl+S)"))
-        .build();
+    let watch_toggle_btn = crate::ui::icon_toggle_button("󰈈", tr(lang, "Live Watch", "Авто-просмотр"));
+    watch_toggle_btn.set_tooltip_text(Some(tr(
+        lang,
+        "Hot-reload theme on every Ctrl+S save",
+        "Автоматически применять тему при сохранении файла (Ctrl+S)",
+    )));
     watch_toggle_btn.add_css_class("flat-btn");
 
     let themes_flow = gtk4::FlowBox::new();
@@ -324,10 +326,12 @@ pub fn build_theme_card(status_cb: &StatusCallback, lang: Lang) -> Box {
         });
     }
 
-    let new_theme_btn = Button::builder()
-        .label(tr(lang, "󰐕 New", "󰐕 Новая"))
-        .tooltip_text(tr(lang, "Create a new custom theme", "Создать шаблон новой темы"))
-        .build();
+    let new_theme_btn = crate::ui::icon_button("󰐕", tr(lang, "New", "Новая"));
+    new_theme_btn.set_tooltip_text(Some(tr(
+        lang,
+        "Create a new custom theme",
+        "Создать шаблон новой темы",
+    )));
     new_theme_btn.add_css_class("flat-btn");
     {
         let flow_c = themes_flow.clone();
@@ -409,10 +413,12 @@ pub fn build_theme_card(status_cb: &StatusCallback, lang: Lang) -> Box {
         });
     }
 
-    let edit_theme_btn = Button::builder()
-        .label(tr(lang, "󰏫 Edit", "󰏫 Изменить"))
-        .tooltip_text(tr(lang, "Open current theme file in editor", "Открыть файл текущей темы в текстовом редакторе"))
-        .build();
+    let edit_theme_btn = crate::ui::icon_button("󰏫", tr(lang, "Edit", "Изменить"));
+    edit_theme_btn.set_tooltip_text(Some(tr(
+        lang,
+        "Open current theme file in editor",
+        "Открыть файл текущей темы в текстовом редакторе",
+    )));
     edit_theme_btn.add_css_class("flat-btn");
     {
         let sel_id_c = selected_theme.clone();
@@ -487,10 +493,12 @@ pub fn build_theme_card(status_cb: &StatusCallback, lang: Lang) -> Box {
         });
     }
 
-    let open_theme_btn = Button::builder()
-        .label(tr(lang, "󰉋 Folder", "󰉋 Папка тем"))
-        .tooltip_text(tr(lang, "Open ~/.config/inerium/themes", "Открыть папку ~/.config/inerium/themes"))
-        .build();
+    let open_theme_btn = crate::ui::icon_button("󰉋", tr(lang, "Folder", "Папка тем"));
+    open_theme_btn.set_tooltip_text(Some(tr(
+        lang,
+        "Open ~/.config/inerium/themes",
+        "Открыть папку ~/.config/inerium/themes",
+    )));
     open_theme_btn.add_css_class("flat-btn");
     open_theme_btn.connect_clicked(|_| {
         let path = inerium_theme::get_user_themes_dir();

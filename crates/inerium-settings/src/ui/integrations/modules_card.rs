@@ -396,7 +396,7 @@ fn append_command_row(
 
     let btn_row = Box::new(Orientation::Horizontal, 8);
 
-    let copy_btn = Button::with_label(tr(lang, "📋 Copy", "📋 Копировать"));
+    let copy_btn = crate::ui::icon_button("📋", tr(lang, "Copy", "Копировать"));
     copy_btn.add_css_class("btn-secondary");
     {
         let cmd_c = cmd.to_string();
@@ -408,7 +408,7 @@ fn append_command_row(
     btn_row.append(&copy_btn);
 
     if allow_terminal {
-        let term_btn = Button::with_label(tr(lang, "󰆍 Terminal", "󰆍 В терминал"));
+        let term_btn = crate::ui::icon_button("󰆍", tr(lang, "Terminal", "В терминал"));
         term_btn.add_css_class("btn-primary");
         let cmd_c = cmd.to_string();
         let title_c = term_title.to_string();

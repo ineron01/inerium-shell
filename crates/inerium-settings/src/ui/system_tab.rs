@@ -182,11 +182,11 @@ pub fn build_system_tab(
         upd_actions.set_max_children_per_line(2);
         upd_actions.set_row_spacing(8);
         upd_actions.set_column_spacing(8);
-        let recheck_btn = Button::with_label(tr(lang, "󰑐 Recheck", "󰑐 Проверить"));
+        let recheck_btn = crate::ui::icon_button("󰑐", tr(lang, "Recheck", "Проверить"));
         recheck_btn.add_css_class("btn-secondary");
         upd_actions.insert(&recheck_btn, -1);
 
-        let upgrade_btn = Button::with_label(tr(lang, "󰚰 Update System", "󰚰 Обновить систему"));
+        let upgrade_btn = crate::ui::icon_button("󰚰", tr(lang, "Update System", "Обновить систему"));
         upgrade_btn.add_css_class("btn-primary");
         upd_actions.insert(&upgrade_btn, -1);
         upd_card.append(&upd_actions);
@@ -311,15 +311,18 @@ pub fn build_system_tab(
     health_actions.set_max_children_per_line(2);
     health_actions.set_row_spacing(8);
     health_actions.set_column_spacing(8);
-    let check_btn = Button::with_label(tr(lang, "󰁨 Run check", "󰁨 Диагностика"));
+    let check_btn = crate::ui::icon_button("󰁨", tr(lang, "Run check", "Диагностика"));
     check_btn.add_css_class("btn-secondary");
     health_actions.insert(&check_btn, -1);
 
-    let fix_btn = Button::with_label(tr(
-        lang,
-        "󰁪 Fix issues (check --fix)",
-        "󰁪 Исправить (check --fix)",
-    ));
+    let fix_btn = crate::ui::icon_button(
+        "󰁪",
+        tr(
+            lang,
+            "Fix issues (check --fix)",
+            "Исправить (check --fix)",
+        ),
+    );
     fix_btn.add_css_class("btn-primary");
     health_actions.insert(&fix_btn, -1);
     health_card.append(&health_actions);
@@ -467,11 +470,11 @@ fn build_sync_assets_card(
     actions.set_row_spacing(8);
     actions.set_column_spacing(8);
 
-    let dry_btn = Button::with_label(tr(lang, "󰈈 Preview (Dry-run)", "󰈈 Проверить (Dry-run)"));
+    let dry_btn = crate::ui::icon_button("󰈈", tr(lang, "Preview (Dry-run)", "Проверить (Dry-run)"));
     dry_btn.add_css_class("btn-secondary");
     actions.insert(&dry_btn, -1);
 
-    let sync_btn = Button::with_label(tr(lang, "󰚰 Update Configs & Assets", "󰚰 Обновить конфиги и ассеты"));
+    let sync_btn = crate::ui::icon_button("󰚰", tr(lang, "Update Configs & Assets", "Обновить конфиги и ассеты"));
     sync_btn.add_css_class("btn-primary");
     actions.insert(&sync_btn, -1);
     card.append(&actions);
@@ -667,7 +670,7 @@ fn build_default_apps_card(
     card.append(&editor_row);
 
     let actions = Box::new(Orientation::Horizontal, 8);
-    let apply_btn = Button::with_label(tr(lang, "󰄬 Apply", "󰄬 Применить"));
+    let apply_btn = crate::ui::icon_button("󰄬", tr(lang, "Apply", "Применить"));
     apply_btn.add_css_class("btn-primary");
     apply_btn.set_sensitive(false);
     actions.append(&apply_btn);

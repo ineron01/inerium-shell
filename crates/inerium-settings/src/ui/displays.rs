@@ -238,11 +238,11 @@ pub fn build_displays_tab(
     let mon_actions = Box::new(Orientation::Horizontal, 6);
     mon_actions.set_halign(Align::Start);
 
-    let refresh_btn = Button::with_label(tr(lang, "󰑐 Refresh", "󰑐 Обновить"));
+    let refresh_btn = crate::ui::icon_button("󰑐", tr(lang, "Refresh", "Обновить"));
     refresh_btn.add_css_class("btn-secondary");
     mon_actions.append(&refresh_btn);
 
-    let open_cfg_btn = Button::with_label(tr(lang, "󰏫 Open config", "󰏫 Конфиг"));
+    let open_cfg_btn = crate::ui::icon_button("󰏫", tr(lang, "Open config", "Конфиг"));
     open_cfg_btn.add_css_class("btn-secondary");
     open_cfg_btn.set_tooltip_text(Some(tr(
         lang,
@@ -310,7 +310,7 @@ pub fn build_displays_tab(
 
     // Bottom action row for monitors
     let action_row = Box::new(Orientation::Horizontal, 8);
-    let save_btn = Button::with_label(tr(lang, "󰄬 Save & Apply", "󰄬 Сохранить и применить"));
+    let save_btn = crate::ui::icon_button("󰄬", tr(lang, "Save & Apply", "Сохранить и применить"));
     save_btn.add_css_class("btn-primary");
     if managed_overlay {
         save_btn.set_sensitive(false);

@@ -15,7 +15,7 @@ use std::rc::Rc;
 use gtk4::pango::EllipsizeMode;
 use gtk4::prelude::*;
 use gtk4::{
-    Align, Box, Button, Label, Orientation, PolicyType, ScrolledWindow, SearchEntry, glib,
+    Align, Box, Label, Orientation, PolicyType, ScrolledWindow, SearchEntry, glib,
 };
 use serde::Deserialize;
 
@@ -279,15 +279,11 @@ pub fn build_keybinds_card(paths: &SetupPaths, status_cb: &StatusCallback, lang:
     let head_actions = Box::new(Orientation::Horizontal, 6);
     head_actions.set_halign(Align::Start);
 
-    let refresh_btn = Button::builder()
-        .label(tr(lang, "󰑐 Refresh", "󰑐 Обновить"))
-        .build();
+    let refresh_btn = crate::ui::icon_button("󰑐", tr(lang, "Refresh", "Обновить"));
     refresh_btn.add_css_class("flat-btn");
     head_actions.append(&refresh_btn);
 
-    let open_btn = Button::builder()
-        .label(tr(lang, "󰌌 Open keybinds.lua", "󰌌 Открыть keybinds.lua"))
-        .build();
+    let open_btn = crate::ui::icon_button("󰌌", tr(lang, "Open keybinds.lua", "Открыть keybinds.lua"));
     open_btn.add_css_class("flat-btn");
     head_actions.append(&open_btn);
 

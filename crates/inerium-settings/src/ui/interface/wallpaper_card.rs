@@ -112,10 +112,12 @@ pub fn build_wallpaper_card(
     )));
     wall_actions.append(&monitor_dd);
 
-    let open_wall_btn = Button::builder()
-        .label(tr(lang, "󰉋 Folder", "󰉋 Папка обоев"))
-        .tooltip_text(tr(lang, "Open wallpapers directory", "Открыть папку с обоями"))
-        .build();
+    let open_wall_btn = crate::ui::icon_button("󰉋", tr(lang, "Folder", "Папка обоев"));
+    open_wall_btn.set_tooltip_text(Some(tr(
+        lang,
+        "Open wallpapers directory",
+        "Открыть папку с обоями",
+    )));
     open_wall_btn.add_css_class("flat-btn");
     {
         let status_cb_open = status_cb.clone();

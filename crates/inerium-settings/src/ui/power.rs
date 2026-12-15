@@ -185,7 +185,7 @@ pub fn build_power_card(
     actions.set_max_children_per_line(2);
     actions.set_row_spacing(8);
     actions.set_column_spacing(8);
-    let save_btn = Button::with_label(tr(lang, "󰄬 Save & Apply", "󰄬 Сохранить и применить"));
+    let save_btn = crate::ui::icon_button("󰄬", tr(lang, "Save & Apply", "Сохранить и применить"));
     save_btn.add_css_class("btn-primary");
     actions.insert(&save_btn, -1);
 

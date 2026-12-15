@@ -3,7 +3,7 @@ pub mod modules_card;
 pub mod novpn_card;
 
 use gtk4::prelude::*;
-use gtk4::{Align, Box, Button, Label, Orientation, PolicyType, ScrolledWindow};
+use gtk4::{Align, Box, Label, Orientation, PolicyType, ScrolledWindow};
 
 use crate::i18n::{Lang, tr};
 use crate::model::SetupPaths;
@@ -46,7 +46,7 @@ pub fn build_integrations_tab(
     let head_actions = Box::new(Orientation::Horizontal, 6);
     head_actions.set_halign(Align::Start);
 
-    let recheck_btn = Button::with_label(tr(lang, "󰑐 Recheck", "󰑐 Проверить снова"));
+    let recheck_btn = crate::ui::icon_button("󰑐", tr(lang, "Recheck", "Проверить снова"));
     recheck_btn.add_css_class("btn-secondary");
     head_actions.append(&recheck_btn);
     head_card.append(&head_actions);

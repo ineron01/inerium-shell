@@ -147,7 +147,7 @@ pub fn build_cursor_fonts_card(
     add_pack_btn.add_css_class("flat-btn");
     cursor_hdr.append(&add_pack_btn);
 
-    let folder_btn = Button::with_label(tr(lang, "󰉋 Folder", "󰉋 Папка"));
+    let folder_btn = crate::ui::icon_button("󰉋", tr(lang, "Folder", "Папка"));
     folder_btn.add_css_class("flat-btn");
     cursor_hdr.append(&folder_btn);
     cursor_sub.append(&cursor_hdr);

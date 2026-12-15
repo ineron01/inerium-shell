@@ -193,15 +193,61 @@ type RebuildFn = Rc<dyn Fn(Lang, InitialStatus)>;
 type RebuildCb = Rc<RefCell<Option<RebuildFn>>>;
 pub(crate) type RebuildWeakCb = Weak<RefCell<Option<RebuildFn>>>;
 
-fn make_sidebar_btn(text: &str) -> Button {
+fn build_icon_label_box(icon: &str, text: &str) -> Box {
+    let row = Box::new(Orientation::Horizontal, 6);
+    row.set_halign(Align::Center);
+    row.set_valign(Align::Center);
+
+    let icon_lbl = Label::new(Some(icon));
+    icon_lbl.add_css_class("btn-icon");
+    icon_lbl.set_valign(Align::Center);
+
+    let text_lbl = Label::new(Some(text));
+    text_lbl.add_css_class("btn-text");
+    text_lbl.set_valign(Align::Center);
+
+    row.append(&icon_lbl);
+    row.append(&text_lbl);
+    row
+}
+
+pub fn icon_button(icon: &str, text: &str) -> Button {
+    let btn = Button::new();
+    btn.set_child(Some(&build_icon_label_box(icon, text)));
+    btn
+}
+
+#[allow(dead_code)]
+pub fn icon_toggle_button(icon: &str, text: &str) -> gtk4::ToggleButton {
+    let btn = gtk4::ToggleButton::new();
+    btn.set_child(Some(&build_icon_label_box(icon, text)));
+    btn
+}
+
+#[allow(dead_code)]
+pub fn set_icon_button(btn: &impl IsA<Button>, icon: &str, text: &str) {
+    btn.set_child(Some(&build_icon_label_box(icon, text)));
+}
+
+fn make_sidebar_btn(icon: &str, text: &str) -> Button {
     let btn = Button::new();
     btn.add_css_class("sidebar-btn");
     btn.set_tooltip_text(Some(text));
-    let lbl = Label::new(Some(text));
-    lbl.set_xalign(0.0);
-    lbl.set_hexpand(true);
-    lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-    btn.set_child(Some(&lbl));
+
+    let row = Box::new(Orientation::Horizontal, 8);
+    let icon_lbl = Label::new(Some(icon));
+    icon_lbl.add_css_class("sidebar-icon");
+    icon_lbl.set_width_chars(2);
+    icon_lbl.set_xalign(0.5);
+
+    let text_lbl = Label::new(Some(text));
+    text_lbl.set_xalign(0.0);
+    text_lbl.set_hexpand(true);
+    text_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+
+    row.append(&icon_lbl);
+    row.append(&text_lbl);
+    btn.set_child(Some(&row));
     btn
 }
 
@@ -280,15 +326,13 @@ fn build_shell(
     sidebar.set_vexpand(true);
     sidebar.set_hexpand(false);
 
-    let tab_displays_btn = make_sidebar_btn(tr(lang, "󰍹  Displays", "󰍹  Мониторы"));
-    let tab_appearance_btn = make_sidebar_btn(tr(lang, "󰸉  Appearance", "󰸉  Оформление"));
-    let tab_panel_btn = make_sidebar_btn(tr(lang, "󰕮  Panel", "󰕮  Панель"));
-    let tab_input_btn = make_sidebar_btn(tr(lang, "󰌌  Input & Keybinds", "󰌌  Ввод и хоткеи"));
-    let tab_power_btn = make_sidebar_btn(tr(lang, "󰁹  Power & Hardware", "󰁹  Питание и железо"));
-
-    let tab_modules_btn = make_sidebar_btn(tr(lang, "󰌆  Modules", "󰌆  Модули"));
-
-    let tab_system_btn = make_sidebar_btn(tr(lang, "󰒓  System", "󰒓  Система"));
+    let tab_displays_btn = make_sidebar_btn("󰍹", tr(lang, "Displays", "Мониторы"));
+    let tab_appearance_btn = make_sidebar_btn("󰸉", tr(lang, "Appearance", "Оформление"));
+    let tab_panel_btn = make_sidebar_btn("󰕮", tr(lang, "Panel", "Панель"));
+    let tab_input_btn = make_sidebar_btn("󰌌", tr(lang, "Input & Keybinds", "Ввод и хоткеи"));
+    let tab_power_btn = make_sidebar_btn("󰁹", tr(lang, "Power & Hardware", "Питание и железо"));
+    let tab_modules_btn = make_sidebar_btn("󰌆", tr(lang, "Modules", "Модули"));
+    let tab_system_btn = make_sidebar_btn("󰒓", tr(lang, "System", "Система"));
 
     for b in [
         &tab_displays_btn,
