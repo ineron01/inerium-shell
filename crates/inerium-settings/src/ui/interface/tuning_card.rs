@@ -26,7 +26,6 @@ use inerium_theme::{
 
 use crate::i18n::{Lang, tr};
 use crate::ui::StatusCallback;
-use crate::ui::color_picker::{IneriumColorPicker, WeakColorPicker, format_hex};
 
 static HYPRCTL_TX: OnceLock<mpsc::Sender<AppearanceConfig>> = OnceLock::new();
 
@@ -104,23 +103,9 @@ fn round_opacity(val: f64, min: f64, max: f64) -> f32 {
     ((val.clamp(min, max) * 100.0).round() / 100.0) as f32
 }
 
-fn color_str_to_rgb(s: &str) -> (u8, u8, u8) {
-    let rgba = inerium_theme::Rgba::parse(s);
-    (rgba.0, rgba.1, rgba.2)
-}
-
-fn load_current_theme_secondary() -> (String, String) {
-    let theme_id = inerium_theme::get_current_theme_id();
-    let theme = inerium_theme::load_theme_by_id(&theme_id)
-        .unwrap_or_else(|_| inerium_theme::get_fallback_theme(true));
-    let secondary = theme.palette.get_border_active_secondary().to_string();
-    (theme_id, secondary)
-}
-
 fn merge_tuning_into_config(
     base: &AppearanceConfig,
     tuning: &AppearanceConfig,
-    border_secondary_update: Option<(&str, Option<&str>)>,
 ) -> AppearanceConfig {
     let mut merged = base.clone();
     merged.gaps_in = tuning.gaps_in;
@@ -134,27 +119,12 @@ fn merge_tuning_into_config(
     merged.inactive_opacity = tuning.inactive_opacity;
     merged.border_gradient = tuning.border_gradient;
     merged.border_gradient_angle = tuning.border_gradient_angle;
-    if let Some((tid, val)) = border_secondary_update {
-        match val {
-            Some(hex) => {
-                merged
-                    .border_secondary_overrides
-                    .insert(tid.to_string(), hex.to_string());
-            }
-            None => {
-                merged.border_secondary_overrides.remove(tid);
-            }
-        }
-    }
     merged
 }
 
-fn save_appearance_files(
-    tuning: &AppearanceConfig,
-    border_secondary_update: Option<(&str, Option<&str>)>,
-) -> Result<AppearanceConfig, String> {
+fn save_appearance_files(tuning: &AppearanceConfig) -> Result<AppearanceConfig, String> {
     let disk = inerium_theme::load_appearance_config();
-    let merged = merge_tuning_into_config(&disk, tuning, border_secondary_update);
+    let merged = merge_tuning_into_config(&disk, tuning);
     inerium_theme::save_appearance_config(&merged)?;
     inerium_theme::write_appearance_lua(&merged)?;
     inerium_theme::write_appearance_css(&merged)?;
@@ -175,7 +145,7 @@ fn schedule_save_config(
     let source_id = glib::timeout_add_local_once(Duration::from_millis(250), move || {
         *slot_clear.borrow_mut() = None;
         glib::MainContext::default().spawn_local(async move {
-            let res = gio::spawn_blocking(move || save_appearance_files(&cfg, None).map(|_| ())).await;
+            let res = gio::spawn_blocking(move || save_appearance_files(&cfg).map(|_| ())).await;
             match res {
                 Ok(Ok(())) => {}
                 Ok(Err(e)) => status_cb.error(&format!(
@@ -216,33 +186,10 @@ struct TuningRefs {
     border_angle_row: glib::WeakRef<Box>,
     border_angle_scale: glib::WeakRef<Scale>,
     border_angle_val: glib::WeakRef<Label>,
-    border_secondary_row: glib::WeakRef<Box>,
-    border_secondary_picker: WeakColorPicker,
-    border_secondary_reset: glib::WeakRef<Button>,
-}
-
-fn sync_border_secondary_ui(
-    cfg: &AppearanceConfig,
-    theme_id: &str,
-    fallback_secondary: &str,
-    refs: &TuningRefs,
-) {
-    let override_hex = cfg.border_secondary_overrides.get(theme_id);
-    let active_color = override_hex.map(String::as_str).unwrap_or(fallback_secondary);
-    let rgb = color_str_to_rgb(active_color);
-
-    if let Some(picker) = refs.border_secondary_picker.upgrade() {
-        picker.set_rgb(rgb);
-    }
-    if let Some(reset_btn) = refs.border_secondary_reset.upgrade() {
-        reset_btn.set_sensitive(override_hex.is_some());
-    }
 }
 
 fn apply_geometry_to_ui(
     cfg: &AppearanceConfig,
-    theme_id: &str,
-    fallback_secondary: &str,
     refs: &TuningRefs,
     syncing: &Cell<bool>,
 ) {
@@ -312,10 +259,6 @@ fn apply_geometry_to_ui(
     if let Some(l) = refs.border_angle_val.upgrade() {
         l.set_text(&format!("{}°", cfg.border_gradient_angle));
     }
-    if let Some(row) = refs.border_secondary_row.upgrade() {
-        row.set_sensitive(cfg.border_gradient);
-    }
-    sync_border_secondary_ui(cfg, theme_id, fallback_secondary, refs);
     syncing.set(false);
 }
 
@@ -350,12 +293,8 @@ pub fn build_tuning_card(status_cb: &StatusCallback, lang: Lang) -> Box {
     card.add_css_class("setup-card");
 
     let state = Rc::new(RefCell::new(AppearanceConfig::default()));
-    let current_theme_id = Rc::new(RefCell::new(String::new()));
-    let fallback_secondary = Rc::new(RefCell::new("#727169".to_string()));
     let syncing = Rc::new(Cell::new(true));
     let save_timer: Rc<RefCell<Option<glib::SourceId>>> = Rc::new(RefCell::new(None));
-    let theme_generation = Rc::new(Cell::new(0u64));
-    let color_apply_generation = Rc::new(Cell::new(0u64));
 
     // Header
     let header = Box::new(Orientation::Horizontal, 8);
@@ -440,28 +379,6 @@ pub fn build_tuning_card(status_cb: &StatusCallback, lang: Lang) -> Box {
     let (border_angle_row, border_angle_scale, border_angle_val) =
         build_slider_row(tr(lang, "Gradient angle", "Угол градиента"), 0.0, 360.0, 5.0);
 
-    let border_secondary_row = Box::new(Orientation::Horizontal, 10);
-    border_secondary_row.set_valign(Align::Center);
-    let border_secondary_lbl = Label::new(Some(tr(
-        lang,
-        "Secondary border color",
-        "Второй цвет рамки",
-    )));
-    border_secondary_lbl.add_css_class("card-meta");
-    border_secondary_lbl.set_xalign(0.0);
-    border_secondary_lbl.set_hexpand(true);
-
-    let border_secondary_picker = IneriumColorPicker::new((0x72, 0x71, 0x69));
-
-    let border_secondary_reset = Button::with_label(tr(lang, "Reset", "Сбросить"));
-    border_secondary_reset.add_css_class("flat-btn");
-    border_secondary_reset.set_valign(Align::Center);
-    border_secondary_reset.set_sensitive(false);
-
-    border_secondary_row.append(&border_secondary_lbl);
-    border_secondary_row.append(border_secondary_picker.widget());
-    border_secondary_row.append(&border_secondary_reset);
-
     card.append(&gaps_in_row);
     card.append(&gaps_out_row);
     card.append(&border_row);
@@ -474,7 +391,6 @@ pub fn build_tuning_card(status_cb: &StatusCallback, lang: Lang) -> Box {
     card.append(&opacity_hint);
     card.append(&border_grad_row);
     card.append(&border_angle_row);
-    card.append(&border_secondary_row);
 
     let refs = TuningRefs {
         gaps_in_scale: gaps_in_scale.downgrade(),
@@ -498,9 +414,6 @@ pub fn build_tuning_card(status_cb: &StatusCallback, lang: Lang) -> Box {
         border_angle_row: border_angle_row.downgrade(),
         border_angle_scale: border_angle_scale.downgrade(),
         border_angle_val: border_angle_val.downgrade(),
-        border_secondary_row: border_secondary_row.downgrade(),
-        border_secondary_picker: border_secondary_picker.downgrade(),
-        border_secondary_reset: border_secondary_reset.downgrade(),
     };
 
     // Destroy cleanup for debounce timer: flush any pending geometry save asynchronously.
@@ -513,7 +426,7 @@ pub fn build_tuning_card(status_cb: &StatusCallback, lang: Lang) -> Box {
             let hold = gio::Application::default().map(|a| a.hold());
             glib::MainContext::default().spawn_local(async move {
                 let _hold = hold;
-                let _ = gio::spawn_blocking(move || save_appearance_files(&cfg, None)).await;
+                let _ = gio::spawn_blocking(move || save_appearance_files(&cfg)).await;
             });
         }
     });
@@ -522,73 +435,17 @@ pub fn build_tuning_card(status_cb: &StatusCallback, lang: Lang) -> Box {
     {
         let card_weak = card.downgrade();
         let state_c = Rc::clone(&state);
-        let theme_id_c = Rc::clone(&current_theme_id);
-        let fallback_c = Rc::clone(&fallback_secondary);
         let syncing_c = Rc::clone(&syncing);
-        let gen_c = Rc::clone(&theme_generation);
-        let my_gen = gen_c.get().wrapping_add(1);
-        gen_c.set(my_gen);
         let refs_c = refs.clone();
         glib::MainContext::default().spawn_local(async move {
-            let Ok((cfg, (tid, sec))) = gio::spawn_blocking(|| {
-                (
-                    inerium_theme::load_appearance_config(),
-                    load_current_theme_secondary(),
-                )
-            })
-            .await
-            else {
+            let Ok(cfg) = gio::spawn_blocking(inerium_theme::load_appearance_config).await else {
                 return;
             };
-            if card_weak.upgrade().is_none() || gen_c.get() != my_gen {
+            if card_weak.upgrade().is_none() {
                 return;
             }
             *state_c.borrow_mut() = cfg.clone();
-            *theme_id_c.borrow_mut() = tid.clone();
-            *fallback_c.borrow_mut() = sec.clone();
-            apply_geometry_to_ui(&cfg, &tid, &sec, &refs_c, &syncing_c);
-        });
-    }
-
-    // Sync secondary border color when active theme changes
-    {
-        let card_weak = card.downgrade();
-        let state_c = Rc::clone(&state);
-        let theme_id_c = Rc::clone(&current_theme_id);
-        let fallback_c = Rc::clone(&fallback_secondary);
-        let syncing_c = Rc::clone(&syncing);
-        let gen_c = Rc::clone(&theme_generation);
-        let refs_c = refs.clone();
-        crate::theme::add_theme_listener(move || {
-            if card_weak.upgrade().is_none() {
-                return false;
-            }
-            let card_inner = card_weak.clone();
-            let state_inner = Rc::clone(&state_c);
-            let theme_id_inner = Rc::clone(&theme_id_c);
-            let fallback_inner = Rc::clone(&fallback_c);
-            let syncing_inner = Rc::clone(&syncing_c);
-            let gen_inner = Rc::clone(&gen_c);
-            let refs_inner = refs_c.clone();
-            let my_gen = gen_inner.get().wrapping_add(1);
-            gen_inner.set(my_gen);
-
-            glib::MainContext::default().spawn_local(async move {
-                let Ok((tid, sec)) = gio::spawn_blocking(load_current_theme_secondary).await
-                else {
-                    return;
-                };
-                if card_inner.upgrade().is_none() || gen_inner.get() != my_gen {
-                    return;
-                }
-                *theme_id_inner.borrow_mut() = tid.clone();
-                *fallback_inner.borrow_mut() = sec.clone();
-                let cfg_snapshot = state_inner.borrow().clone();
-                syncing_inner.set(true);
-                sync_border_secondary_ui(&cfg_snapshot, &tid, &sec, &refs_inner);
-                syncing_inner.set(false);
-            });
-            true
+            apply_geometry_to_ui(&cfg, &refs_c, &syncing_c);
         });
     }
 
@@ -702,13 +559,9 @@ pub fn build_tuning_card(status_cb: &StatusCallback, lang: Lang) -> Box {
         let syncing_c = Rc::clone(&syncing);
         let timer_c = Rc::clone(&save_timer);
         let angle_row_weak = border_angle_row.downgrade();
-        let sec_row_weak = border_secondary_row.downgrade();
         let status_c = status_cb.clone();
         border_grad_sw.connect_state_set(move |_, active| {
             if let Some(row) = angle_row_weak.upgrade() {
-                row.set_sensitive(active);
-            }
-            if let Some(row) = sec_row_weak.upgrade() {
                 row.set_sensitive(active);
             }
             if !syncing_c.get() {
@@ -749,128 +602,21 @@ pub fn build_tuning_card(status_cb: &StatusCallback, lang: Lang) -> Box {
         });
     }
 
-    // Shared async applier for secondary border color changes
-    let apply_secondary_color = {
-        let card_weak = card.downgrade();
-        let state_c = Rc::clone(&state);
-        let theme_id_c = Rc::clone(&current_theme_id);
-        let fallback_c = Rc::clone(&fallback_secondary);
-        let syncing_c = Rc::clone(&syncing);
-        let timer_c = Rc::clone(&save_timer);
-        let gen_c = Rc::clone(&color_apply_generation);
-        let refs_c = refs.clone();
-        let status_c = status_cb.clone();
-
-        move |new_hex: Option<String>| {
-            if syncing_c.get() {
-                return;
-            }
-            if let Some(id) = timer_c.borrow_mut().take() {
-                id.remove();
-            }
-            let tid = theme_id_c.borrow().clone();
-            if tid.is_empty() {
-                return;
-            }
-
-            let cfg_snapshot = {
-                let mut st = state_c.borrow_mut();
-                match new_hex.as_ref() {
-                    Some(hex) => {
-                        st.border_secondary_overrides
-                            .insert(tid.clone(), hex.clone());
-                    }
-                    None => {
-                        st.border_secondary_overrides.remove(&tid);
-                    }
-                }
-                st.clone()
-            };
-
-            let fallback = fallback_c.borrow().clone();
-            syncing_c.set(true);
-            sync_border_secondary_ui(&cfg_snapshot, &tid, &fallback, &refs_c);
-            syncing_c.set(false);
-
-            let my_gen = gen_c.get().wrapping_add(1);
-            gen_c.set(my_gen);
-            let card_inner = card_weak.clone();
-            let gen_inner = Rc::clone(&gen_c);
-            let status_inner = status_c.clone();
-
-            glib::MainContext::default().spawn_local(async move {
-                let cfg_bg = cfg_snapshot.clone();
-                let tid_bg = tid.clone();
-                let new_hex_bg = new_hex;
-                let res = gio::spawn_blocking(move || {
-                    let merged =
-                        save_appearance_files(&cfg_bg, Some((&tid_bg, new_hex_bg.as_deref())))?;
-                    inerium_theme::set_theme_by_id(&tid_bg)?;
-                    inerium_theme::write_appearance_lua(&merged)
-                })
-                .await;
-
-                if card_inner.upgrade().is_none() || gen_inner.get() != my_gen {
-                    return;
-                }
-
-                match res {
-                    Ok(Ok(())) => {
-                        send_hyprctl_live(cfg_snapshot);
-                        crate::theme::reload_theme();
-                    }
-                    Ok(Err(e)) => status_inner.error(&format!(
-                        "{}: {e}",
-                        tr(
-                            lang,
-                            "Failed to apply border color",
-                            "Ошибка применения цвета рамки"
-                        )
-                    )),
-                    Err(e) => status_inner.error(&format!("Task error: {e:?}")),
-                }
-            });
-        }
-    };
-
-    // Secondary border color picker
-    {
-        let apply_c = apply_secondary_color.clone();
-        border_secondary_picker.connect_committed(move |rgb| {
-            let hex = format_hex(rgb);
-            apply_c(Some(hex));
-        });
-    }
-
-    // Secondary border color reset button
-    {
-        let apply_c = apply_secondary_color;
-        border_secondary_reset.connect_clicked(move |_| {
-            apply_c(None);
-        });
-    }
-
     // Reset geometry button
     {
         let card_weak = card.downgrade();
         let state_c = Rc::clone(&state);
-        let theme_id_c = Rc::clone(&current_theme_id);
-        let fallback_c = Rc::clone(&fallback_secondary);
         let syncing_c = Rc::clone(&syncing);
         let timer_c = Rc::clone(&save_timer);
-        let refs_c = refs.clone();
+        let refs_c = refs;
         let status_c = status_cb.clone();
         reset_geom_btn.connect_clicked(move |_| {
             if let Some(id) = timer_c.borrow_mut().take() {
                 id.remove();
             }
-            let tid = theme_id_c.borrow().clone();
-            let fallback = fallback_c.borrow().clone();
-            let (cfg_snapshot, had_secondary_override) = {
+            let cfg_snapshot = {
                 let mut st = state_c.borrow_mut();
-                let had_override = !tid.is_empty()
-                    && st.border_secondary_overrides.contains_key(&tid);
-                let mut fresh = AppearanceConfig {
+                let fresh = AppearanceConfig {
                     accent_overrides: st.accent_overrides.clone(),
                     border_secondary_overrides: st.border_secondary_overrides.clone(),
                     font_ui: st.font_ui.clone(),
@@ -882,41 +628,22 @@ pub fn build_tuning_card(status_cb: &StatusCallback, lang: Lang) -> Box {
                     border_gradient_angle: DEFAULT_BORDER_GRADIENT_ANGLE,
                     ..Default::default()
                 };
-                if !tid.is_empty() {
-                    fresh.border_secondary_overrides.remove(&tid);
-                }
                 *st = fresh.clone();
-                (fresh, had_override)
+                fresh
             };
-            apply_geometry_to_ui(&cfg_snapshot, &tid, &fallback, &refs_c, &syncing_c);
+            apply_geometry_to_ui(&cfg_snapshot, &refs_c, &syncing_c);
             send_hyprctl_live(cfg_snapshot.clone());
             let card_inner = card_weak.clone();
             let status_inner = status_c.clone();
             glib::MainContext::default().spawn_local(async move {
                 let cfg_bg = cfg_snapshot.clone();
-                let tid_bg = tid.clone();
-                let res = gio::spawn_blocking(move || {
-                    let border_update = if tid_bg.is_empty() {
-                        None
-                    } else {
-                        Some((tid_bg.as_str(), None))
-                    };
-                    let merged = save_appearance_files(&cfg_bg, border_update)?;
-                    if had_secondary_override && !tid_bg.is_empty() {
-                        inerium_theme::set_theme_by_id(&tid_bg)?;
-                        inerium_theme::write_appearance_lua(&merged)?;
-                    }
-                    Ok::<(), String>(())
-                })
-                .await;
+                let res = gio::spawn_blocking(move || save_appearance_files(&cfg_bg).map(|_| ()))
+                    .await;
                 if card_inner.upgrade().is_none() {
                     return;
                 }
                 match res {
                     Ok(Ok(())) => {
-                        if had_secondary_override {
-                            crate::theme::reload_theme();
-                        }
                         status_inner.ok(tr(
                             lang,
                             "Window geometry reset to defaults",
@@ -953,15 +680,6 @@ mod tests {
     }
 
     #[test]
-    fn color_roundtrip_between_hex_and_rgb() {
-        let rgb = color_str_to_rgb("#7fb4ca");
-        assert_eq!(format_hex(rgb), "#7fb4ca");
-
-        let rgb_func = color_str_to_rgb("rgba(18, 34, 51, 0.8)");
-        assert_eq!(format_hex(rgb_func), "#122233");
-    }
-
-    #[test]
     fn merge_tuning_into_config_preserves_other_cards_overrides() {
         let mut base = AppearanceConfig {
             font_ui: Some("Inter".to_string()),
@@ -991,7 +709,7 @@ mod tests {
             ..Default::default()
         };
 
-        let merged_geom = merge_tuning_into_config(&base, &tuning, None);
+        let merged_geom = merge_tuning_into_config(&base, &tuning);
         assert_eq!(merged_geom.gaps_in, 8);
         assert_eq!(merged_geom.border_gradient_angle, 135);
         assert!(!merged_geom.border_gradient);
@@ -1014,39 +732,5 @@ mod tests {
             merged_geom.border_secondary_overrides.get("nord").map(String::as_str),
             Some("#88c0d0")
         );
-
-        let merged_set = merge_tuning_into_config(
-            &merged_geom,
-            &tuning,
-            Some(("kanagawa-dragon", Some("#ff00aa"))),
-        );
-        assert_eq!(
-            merged_set
-                .border_secondary_overrides
-                .get("kanagawa-dragon")
-                .map(String::as_str),
-            Some("#ff00aa")
-        );
-        assert_eq!(
-            merged_set
-                .border_secondary_overrides
-                .get("nord")
-                .map(String::as_str),
-            Some("#88c0d0")
-        );
-
-        let merged_reset =
-            merge_tuning_into_config(&merged_set, &tuning, Some(("kanagawa-dragon", None)));
-        assert!(!merged_reset
-            .border_secondary_overrides
-            .contains_key("kanagawa-dragon"));
-        assert_eq!(
-            merged_reset
-                .border_secondary_overrides
-                .get("nord")
-                .map(String::as_str),
-            Some("#88c0d0")
-        );
-        assert_eq!(merged_reset.font_ui.as_deref(), Some("Inter"));
     }
 }

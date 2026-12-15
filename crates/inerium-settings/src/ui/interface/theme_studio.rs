@@ -39,6 +39,7 @@ pub enum StudioColorField {
     TextMuted,
     BorderSubtle,
     BorderActive,
+    BorderActiveSecondary,
     AccentPrimary,
     AccentGreen,
     AccentBlue,
@@ -60,6 +61,7 @@ impl StudioColorField {
             Self::TextMuted => tr(lang, "Muted text", "Приглушённый"),
             Self::BorderSubtle => tr(lang, "Subtle border", "Рамка"),
             Self::BorderActive => tr(lang, "Active border", "Активная рамка"),
+            Self::BorderActiveSecondary => tr(lang, "Secondary border", "Вторая рамка"),
             Self::AccentPrimary => tr(lang, "Primary", "Основной"),
             Self::AccentGreen => tr(lang, "Green", "Зелёный"),
             Self::AccentBlue => tr(lang, "Blue", "Синий"),
@@ -71,7 +73,10 @@ impl StudioColorField {
     }
 
     fn is_accent_override_sensitive(self) -> bool {
-        matches!(self, Self::AccentPrimary | Self::BorderActive)
+        matches!(
+            self,
+            Self::AccentPrimary | Self::BorderActive | Self::BorderActiveSecondary
+        )
     }
 }
 
@@ -87,6 +92,9 @@ pub fn read_field_rgb(palette: &Palette, field: StudioColorField) -> (u8, u8, u8
         StudioColorField::TextMuted => Rgba::parse(&palette.get_text_muted()),
         StudioColorField::BorderSubtle => Rgba::parse(&palette.border_subtle),
         StudioColorField::BorderActive => Rgba::parse(&palette.border_active),
+        StudioColorField::BorderActiveSecondary => {
+            Rgba::parse(palette.get_border_active_secondary())
+        }
         StudioColorField::AccentPrimary => Rgba::parse(palette.get_primary()),
         StudioColorField::AccentGreen => Rgba::parse(&palette.accent_green),
         StudioColorField::AccentBlue => Rgba::parse(&palette.accent_blue),
@@ -127,6 +135,9 @@ pub fn apply_field_rgb(palette: &mut Palette, field: StudioColorField, rgb: (u8,
         }
         StudioColorField::BorderActive => {
             palette.border_active = format_hex(rgb);
+        }
+        StudioColorField::BorderActiveSecondary => {
+            palette.border_active_secondary = Some(format_hex(rgb));
         }
         StudioColorField::AccentPrimary => {
             palette.accent_primary = Some(format_hex(rgb));
@@ -231,7 +242,9 @@ fn load_current_theme_and_presets() -> (ThemeConfig, Vec<(u8, u8, u8)>) {
 
 fn clear_theme_accent_override(theme_id: &str) -> Result<(), String> {
     let mut app_cfg = inerium_theme::load_appearance_config();
-    if app_cfg.accent_overrides.remove(theme_id).is_some() {
+    let removed_accent = app_cfg.accent_overrides.remove(theme_id).is_some();
+    let removed_secondary = app_cfg.border_secondary_overrides.remove(theme_id).is_some();
+    if removed_accent || removed_secondary {
         inerium_theme::save_appearance_config(&app_cfg)?;
     }
     Ok(())
@@ -358,7 +371,7 @@ pub fn build_theme_studio(
         syncing: false,
     }));
 
-    let mut pickers_list: Vec<(StudioColorField, WeakColorPicker)> = Vec::with_capacity(16);
+    let mut pickers_list: Vec<(StudioColorField, WeakColorPicker)> = Vec::with_capacity(17);
 
     let surfaces_card = build_group_subcard(
         tr(lang, "Surfaces", "Поверхности"),
@@ -382,6 +395,7 @@ pub fn build_theme_studio(
             StudioColorField::TextMuted,
             StudioColorField::BorderSubtle,
             StudioColorField::BorderActive,
+            StudioColorField::BorderActiveSecondary,
         ],
         &state,
         &mut pickers_list,
@@ -781,6 +795,20 @@ mod tests {
         assert_eq!(
             read_field_rgb(&theme.palette, StudioColorField::AccentBlue),
             (0x25, 0x63, 0xeb)
+        );
+
+        apply_field_rgb(
+            &mut theme.palette,
+            StudioColorField::BorderActiveSecondary,
+            (0xaa, 0xbb, 0xcc),
+        );
+        assert_eq!(
+            theme.palette.border_active_secondary.as_deref(),
+            Some("#aabbcc")
+        );
+        assert_eq!(
+            read_field_rgb(&theme.palette, StudioColorField::BorderActiveSecondary),
+            (0xaa, 0xbb, 0xcc)
         );
     }
 

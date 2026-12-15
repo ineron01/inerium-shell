@@ -625,7 +625,17 @@ fn show_or_update_osd(payload: views::osd::OsdPayload) {
     });
 }
 
+fn is_supported_popup_view(view: &str) -> bool {
+    matches!(
+        view,
+        "control" | "audio" | "bluetooth" | "network" | "media" | "notifications" | "power"
+    ) || views::launcher::LauncherMode::parse_mode(view).is_some()
+}
+
 fn handle_command(cmd: &str) {
+    if cmd.trim().is_empty() {
+        return;
+    }
     let parts: Vec<&str> = cmd.split_whitespace().collect();
     let target = parts.first().copied().unwrap_or("control").to_lowercase();
 
@@ -717,6 +727,10 @@ fn handle_command(cmd: &str) {
     }
 
     let (target, anchor) = parse_popup_command(cmd);
+    if !is_supported_popup_view(&target) {
+        log_debug!("ignoring unknown popup command: '{cmd}'");
+        return;
+    }
 
     let should_hide = STATE.with(|s| {
         let state = s.borrow();
@@ -1119,6 +1133,29 @@ mod tests {
                 }
             )
         );
+    }
+
+    #[test]
+    fn supported_popup_view_accepts_known_views_and_rejects_unknown() {
+        for view in [
+            "control",
+            "audio",
+            "bluetooth",
+            "network",
+            "media",
+            "notifications",
+            "power",
+            "launcher:drun",
+            "launcher:window",
+            "launcher:clipboard",
+            "launcher:clipboard-images",
+        ] {
+            assert!(is_supported_popup_view(view), "expected {view} to be supported");
+        }
+
+        for bad in ["", "unknown", "reload-future", "launcher", "osd", "close"] {
+            assert!(!is_supported_popup_view(bad), "expected {bad} to be rejected");
+        }
     }
 
     #[test]

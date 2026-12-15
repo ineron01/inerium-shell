@@ -976,6 +976,7 @@ impl IneriumColorPicker {
             .push(Rc::new(f));
     }
 
+    #[allow(dead_code)]
     pub fn connect_committed(&self, f: impl Fn((u8, u8, u8)) + 'static) {
         self.inner
             .callbacks
