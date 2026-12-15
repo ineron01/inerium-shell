@@ -120,6 +120,7 @@ Optional split packages:
 
 - **[Hotkeys, Gestures & Inerium Bar Tutorial](docs/keybindings.md)** ([Русская версия](docs/keybindings.ru.md)) — Complete guide for system navigation, window tiling, shortcuts, touchpad gestures, and Inerium Bar interactive features.
 - **[Optional Modules & Add-ons Guide](docs/addons.md)** ([Русская версия](docs/addons.ru.md)) — Detailed documentation for MSI Cooling (`msi-ec` DKMS + fan regulator), and noVPN split-tunneling.
+- **[Local Dev Mode Guide](docs/dev-mode.md)** — Switch between installed packages and freshly built workspace binaries/assets (`scripts/dev-mode.sh`, `idev`).
 
 ---
 
