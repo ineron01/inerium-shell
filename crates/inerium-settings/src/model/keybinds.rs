@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 use std::fs;
 
 use serde::{Deserialize, Serialize};
@@ -208,7 +206,7 @@ fn split_top_level_commas(s: &str) -> Vec<&str> {
 
     if let Some(tail) = s.get(start..) {
         let trimmed = tail.trim();
-        if !trimmed.is_empty() || !parts.is_empty() {
+        if !trimmed.is_empty() {
             parts.push(trimmed);
         }
     }
@@ -585,7 +583,12 @@ pub fn fallback_bind_description(
     combo: &str,
     lang: Lang,
 ) -> Option<&'static str> {
-    let dsp = dispatcher.trim().to_ascii_lowercase();
+    let dsp_lower = dispatcher.trim().to_ascii_lowercase();
+    let dsp = dsp_lower
+        .strip_prefix("hl.dispatcher(")
+        .and_then(|s| s.strip_suffix(')'))
+        .map(str::trim)
+        .unwrap_or(dsp_lower.as_str());
     let canon = canonical_combo_key(combo);
 
     match canon.as_str() {
@@ -646,7 +649,7 @@ pub fn fallback_bind_description(
         _ => {}
     }
 
-    match dsp.as_str() {
+    match dsp {
         "close" | "killactive" => Some(match lang {
             Lang::En => "Close window",
             Lang::Ru => "Закрыть окно",
@@ -974,5 +977,47 @@ hl.bind(mainMod .. " + Return", hl.dsp.exec_cmd(launchPrefix .. TERMINAL), { des
         assert!(!empty_lua.contains("hl.bind"));
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parse_keybinds_lua_handles_trailing_commas_in_multiline_calls_and_tables() {
+        let sample = r#"
+local mainMod = "SUPER"
+hl.bind(
+    mainMod .. " + K",
+    hl.dsp.exec_cmd("kitty"),
+    {
+        locked = true,
+        description = "Launch kitty",
+    },
+)
+"#;
+        let parsed = parse_keybinds_lua(sample);
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].combo, "SUPER + K");
+        assert_eq!(parsed[0].action_lua, "hl.dsp.exec_cmd(\"kitty\")");
+        assert_eq!(parsed[0].description, "Launch kitty");
+        assert!(parsed[0].locked);
+        assert!(!parsed[0].repeating);
+    }
+
+    #[test]
+    fn fallback_bind_description_unwraps_hl_dispatcher() {
+        assert_eq!(
+            fallback_bind_description("HL.Dispatcher(close)", "", "SUPER + Q", Lang::En),
+            Some("Close window")
+        );
+        assert_eq!(
+            fallback_bind_description("HL.Dispatcher(close)", "", "SUPER + Q", Lang::Ru),
+            Some("Закрыть окно")
+        );
+        assert_eq!(
+            fallback_bind_description("HL.Dispatcher(fullscreen)", "", "SUPER + F", Lang::En),
+            Some("Fullscreen")
+        );
+        assert_eq!(
+            fallback_bind_description("HL.Dispatcher(fullscreen)", "", "SUPER + F", Lang::Ru),
+            Some("На весь экран")
+        );
     }
 }

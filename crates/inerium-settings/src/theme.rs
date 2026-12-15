@@ -714,6 +714,59 @@ scale slider {
     font-size: 10px;
     font-weight: 600;
 }
+.kbd-badge-modified {
+    background-color: @cc_amber_bg;
+    border-color: @cc_amber_border;
+    color: @cc_amber;
+}
+.kbd-badge-custom {
+    background-color: @cc_primary_bg;
+    border-color: @cc_primary_border;
+    color: @cc_primary;
+}
+.kbd-capture-recording {
+    background-image: none;
+    background-color: @cc_primary_bg;
+    border-color: @cc_primary;
+    color: @cc_fg_bright;
+}
+.kbd-conflict-warn {
+    padding: 6px 10px;
+    border-radius: 8px;
+    background-color: @cc_amber_bg;
+    border: 1px solid @cc_amber_border;
+    color: @cc_amber;
+    font-size: 11px;
+    font-weight: 600;
+}
+.kbd-action-btn {
+    min-width: 24px;
+    min-height: 24px;
+    padding: 2px 6px;
+    border-radius: 6px;
+    border: 1px solid @cc_line;
+    background-image: none;
+    background-color: @cc_bg;
+    box-shadow: none;
+    color: @cc_fg;
+    font-size: 11px;
+}
+.kbd-action-btn:hover {
+    background-image: none;
+    background-color: @cc_surface_hover;
+    border-color: @cc_primary_border;
+    color: @cc_fg_bright;
+}
+.kbd-action-btn.btn-danger {
+    background-color: @cc_red_bg;
+    border-color: @cc_red_border;
+    color: @cc_red;
+}
+.kbd-action-btn.btn-danger:hover {
+    background-color: @cc_red;
+    border-color: @cc_red_border;
+    color: @cc_fg_on_accent;
+}
 
 /* Panel Tab */
 .panel-warn-banner {

@@ -72,12 +72,10 @@ impl SetupPaths {
         self.hypr_dir().join("config/keybinds.lua")
     }
 
-    #[allow(dead_code)]
     pub fn keybinds_overrides_json_path(&self) -> PathBuf {
         self.config_home.join("inerium/keybinds_overrides.json")
     }
 
-    #[allow(dead_code)]
     pub fn keybinds_overrides_lua_path(&self) -> PathBuf {
         self.config_home.join("hypr/config/keybinds_overrides.lua")
     }
