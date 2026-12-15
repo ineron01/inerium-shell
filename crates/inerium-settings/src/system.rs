@@ -37,6 +37,11 @@ pub fn hyprctl_reload() -> Result<(), String> {
     Ok(())
 }
 
+#[allow(dead_code)]
+pub fn reload_hyprland() -> Result<(), String> {
+    hyprctl_reload()
+}
+
 pub fn parse_live_inputs_json(text: &str) -> InputOverrides {
     let mut cfg = InputOverrides::default();
     let get_bool_or_int = |val: &serde_json::Value| -> Option<bool> {

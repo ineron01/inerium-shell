@@ -1,6 +1,7 @@
 pub mod apps;
 pub mod cursor_fonts;
 pub mod hardware;
+pub mod keybinds;
 pub mod locale;
 pub mod monitors;
 
@@ -11,6 +12,7 @@ use std::path::{Path, PathBuf};
 pub use apps::*;
 pub use cursor_fonts::*;
 pub use hardware::*;
+pub use keybinds::*;
 pub use locale::*;
 pub use monitors::*;
 
@@ -68,6 +70,16 @@ impl SetupPaths {
 
     pub fn keybinds_lua_path(&self) -> PathBuf {
         self.hypr_dir().join("config/keybinds.lua")
+    }
+
+    #[allow(dead_code)]
+    pub fn keybinds_overrides_json_path(&self) -> PathBuf {
+        self.config_home.join("inerium/keybinds_overrides.json")
+    }
+
+    #[allow(dead_code)]
+    pub fn keybinds_overrides_lua_path(&self) -> PathBuf {
+        self.config_home.join("hypr/config/keybinds_overrides.lua")
     }
 
     pub fn variables_lua_path(&self) -> PathBuf {
@@ -181,20 +193,6 @@ pub fn atomic_write(path: &Path, content: &str) -> Result<(), String> {
         return Err(format!("Failed renaming to {}: {e}", path.display()));
     }
     Ok(())
-}
-
-pub(crate) fn escape_lua_string(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for ch in s.chars() {
-        match ch {
-            '\\' => out.push_str("\\\\"),
-            '"' => out.push_str("\\\""),
-            '\n' => out.push_str("\\n"),
-            '\r' => {}
-            c => out.push(c),
-        }
-    }
-    out
 }
 
 fn strip_lua_comment(line: &str) -> &str {
