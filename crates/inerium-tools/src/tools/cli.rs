@@ -25,7 +25,7 @@ pub(super) fn is_repo_root(path: &Path) -> bool {
 
 pub(super) fn find_repo_dir() -> Option<PathBuf> {
     for var in ["INERIUM_SHELL_DIR", "INERIUM_DESKTOP_DIR"] {
-        if let Ok(val) = env::var(var) {
+        if let Some(val) = env::var_os(var).filter(|v| !v.is_empty()) {
             let p = PathBuf::from(val);
             if is_repo_root(&p) {
                 return Some(p);
@@ -43,6 +43,10 @@ pub(super) fn find_repo_dir() -> Option<PathBuf> {
         home.join("Repos/inerium-shell"),
     ];
     candidates.into_iter().find(|p| is_repo_root(p))
+}
+
+fn is_dev_env_value(val: Option<&str>) -> bool {
+    matches!(val, Some(v) if !v.is_empty() && v != "0")
 }
 
 pub fn resolve_canonical_distro_id(input: &str) -> Option<&'static str> {
@@ -293,7 +297,7 @@ fn cmd_update(args: &[String]) {
     );
 
     if repo_dir.join(".git").is_dir() {
-        let is_dev = env::var_os("INERIUM_DEV").is_some()
+        let is_dev = is_dev_env_value(env::var("INERIUM_DEV").ok().as_deref())
             || repo_dir.to_string_lossy().contains("/Repos/inerium")
             || Command::new("git")
                 .args(["-C", &repo_dir.to_string_lossy(), "status", "--porcelain"])
@@ -461,5 +465,14 @@ mod tests {
         assert!(!is_repo_root(&cargo_only));
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn test_is_dev_env_value() {
+        assert!(!is_dev_env_value(None));
+        assert!(!is_dev_env_value(Some("")));
+        assert!(!is_dev_env_value(Some("0")));
+        assert!(is_dev_env_value(Some("1")));
+        assert!(is_dev_env_value(Some("true")));
     }
 }

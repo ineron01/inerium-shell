@@ -59,6 +59,7 @@ fn print_help() {
     println!("    osd <subcommand> [args]    Show OSD / adjust volume or brightness");
     println!("    quick-share [files...]     Launch Quick Share client (Packet / RQuickShare)");
     println!("    screenshot-meta <path> [name] [dt]  Register screenshot metadata & rotate cache");
+    println!("    --list-tools               Print all multicall tool names and exit");
     println!();
     println!("AVAILABLE TOOLS:");
     for tool in TOOLS {
@@ -100,6 +101,14 @@ fn main() {
     match subcmd.as_str() {
         "-h" | "--help" | "help" => {
             print_help();
+        }
+        "--list-tools" => {
+            for tool in TOOLS {
+                println!("{tool}");
+            }
+            if !TOOLS.contains(&"set-wallpaper") {
+                println!("set-wallpaper");
+            }
         }
         "launcher" => {
             if let Err(e) = inerium_tools::tools::launcher::run_launcher(&args[2..]) {

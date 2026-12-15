@@ -74,7 +74,7 @@ const USER_UNITS_MASK: &[&str] = &[
 /// Resolves the root directory containing `config/`, `themes/`, and assets:
 /// `$INERIUM_SHELL_DIR` -> dev repository root -> `/usr/share/inerium-shell`.
 pub fn resolve_asset_root() -> Option<PathBuf> {
-    if let Ok(val) = env::var("INERIUM_SHELL_DIR") {
+    if let Some(val) = env::var_os("INERIUM_SHELL_DIR").filter(|v| !v.is_empty()) {
         let p = PathBuf::from(val);
         if p.join("config").is_dir() {
             return Some(p);
