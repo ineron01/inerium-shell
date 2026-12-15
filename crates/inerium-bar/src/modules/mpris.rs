@@ -623,6 +623,11 @@ impl MprisController {
             Orientation::Horizontal
         };
         let content = GtkBox::new(content_orientation, 6);
+        if vertical {
+            content.set_halign(gtk4::Align::Center);
+            icon_lbl.set_halign(gtk4::Align::Center);
+            icon_lbl.set_xalign(0.5);
+        }
         content.append(&icon_lbl);
         content.append(&title_lbl);
         btn.set_child(Some(&content));

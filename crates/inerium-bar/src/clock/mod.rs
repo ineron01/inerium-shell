@@ -192,6 +192,9 @@ impl ClockController {
             .focusable(false)
             .build();
         if vertical {
+            label.set_hexpand(true);
+            label.set_halign(Align::Center);
+            label.set_xalign(0.5);
             label.set_justify(gtk4::Justification::Center);
         }
         container.append(&label);

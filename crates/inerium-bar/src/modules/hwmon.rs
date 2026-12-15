@@ -431,11 +431,13 @@ impl HwmonController {
         let ram_val = Label::new(None);
 
         if vertical {
-            temp_lbl.set_justify(gtk4::Justification::Center);
-            cpu_prefix.set_justify(gtk4::Justification::Center);
-            cpu_val.set_justify(gtk4::Justification::Center);
-            ram_prefix.set_justify(gtk4::Justification::Center);
-            ram_val.set_justify(gtk4::Justification::Center);
+            root_box.set_halign(gtk4::Align::Center);
+            details_box.set_halign(gtk4::Align::Center);
+            for lbl in [&temp_lbl, &cpu_prefix, &cpu_val, &ram_prefix, &ram_val] {
+                lbl.set_halign(gtk4::Align::Center);
+                lbl.set_xalign(0.5);
+                lbl.set_justify(gtk4::Justification::Center);
+            }
         }
 
         details_box.append(&cpu_prefix);

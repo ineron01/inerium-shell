@@ -192,6 +192,9 @@ impl NotificationsController {
         let vertical = ctx.resolved.position.is_vertical();
         let lbl = Label::new(None);
         if vertical {
+            lbl.set_hexpand(true);
+            lbl.set_halign(gtk4::Align::Center);
+            lbl.set_xalign(0.5);
             lbl.set_justify(gtk4::Justification::Center);
         }
 

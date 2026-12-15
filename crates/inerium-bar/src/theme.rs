@@ -890,18 +890,19 @@ window.calendar-backdrop decoration {
 }
 
 .bar-window.vertical .bar-item {
-    padding: 6px 0;
-    margin: 0 2px;
+    min-width: 0;
+    padding: 5px 3px;
+    margin: 1px 2px;
 }
 
 .bar-window.vertical .group-status .bar-item {
-    padding: 5px 0;
+    padding: 5px 3px;
 }
 
 .bar-window.vertical .bar-island.launcher-btn {
     margin-left: 2px;
     margin-top: 0;
-    padding: 6px 2px;
+    padding: 6px 3px;
 }
 
 .bar-window.vertical .launcher-btn,
@@ -919,11 +920,24 @@ window.calendar-backdrop decoration {
 .bar-window.vertical .bar-island.dnd-btn,
 .bar-window.vertical .bar-island.control-btn,
 .bar-window.vertical .bar-island.power-btn {
-    padding: 5px 2px;
+    min-width: 0;
+    padding: 5px 3px;
+}
+
+.bar-window.vertical .audio-btn,
+.bar-window.vertical .battery-btn,
+.bar-window.vertical .hwmon-btn,
+.bar-window.vertical .layout-btn,
+.bar-window.vertical .notifications-btn,
+.bar-window.vertical .bluetooth-btn,
+.bar-window.vertical .custom-btn {
+    font-size: 10.5px;
 }
 
 .bar-window.vertical .clock-btn {
-    padding: 6px 2px;
+    min-width: 0;
+    padding: 6px 3px;
+    font-size: 11px;
 }
 
 .bar-window.vertical .workspaces-island {
@@ -958,3 +972,27 @@ window.calendar-backdrop decoration {
     margin: 0 2px;
 }
 "#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bar_css_rules_include_vertical_typography_and_padding() {
+        assert!(BAR_CSS_RULES.contains(".bar-window.vertical .clock-btn"));
+        assert!(BAR_CSS_RULES.contains("font-size: 11px;"));
+        assert!(BAR_CSS_RULES.contains("font-size: 10.5px;"));
+        assert!(BAR_CSS_RULES.contains(".bar-window.vertical .bar-item {\n    min-width: 0;\n    padding: 5px 3px;\n    margin: 1px 2px;\n}"));
+        assert!(BAR_CSS_RULES.contains(".bar-window.vertical .audio-btn"));
+        assert!(BAR_CSS_RULES.contains(".bar-window.vertical .battery-btn"));
+        assert!(BAR_CSS_RULES.contains(".bar-window.vertical .hwmon-btn"));
+        assert!(BAR_CSS_RULES.contains(".bar-window.vertical .layout-btn"));
+    }
+
+    #[test]
+    fn get_theme_css_includes_base_vars_and_vertical_rules() {
+        let dark = get_theme_css(ThemeMode::Dark);
+        assert!(dark.contains(".bar-window.vertical .clock-btn"));
+        assert!(dark.contains("window.bar-window"));
+    }
+}
