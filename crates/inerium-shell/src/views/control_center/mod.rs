@@ -27,6 +27,7 @@ use gtk4::prelude::*;
 use gtk4::{Orientation, PolicyType};
 use inerium_i18n::tr;
 use inerium_tools::desktop::control_center::{ControlCenterConfig, load_control_center_config};
+use inerium_tools::notifications::NotifyStatus;
 
 use crate::hw;
 
@@ -38,7 +39,7 @@ struct CliStateSnapshot {
     wifi_sub: String,
     has_bluetooth: bool,
     is_bt: bool,
-    is_dnd: bool,
+    notify_status: NotifyStatus,
     is_mic_muted: bool,
     is_idle_active: bool,
     volume: u32,
@@ -63,7 +64,10 @@ fn query_cli_state_snapshot() -> CliStateSnapshot {
     } else {
         false
     };
-    let is_dnd = hw::is_dnd_active();
+    let notify_status = inerium_tools::notifications::get_status().unwrap_or_else(|_| NotifyStatus {
+        dnd: hw::is_dnd_active(),
+        ..NotifyStatus::default()
+    });
     let is_mic_muted = hw::is_mic_muted();
     let is_idle_active = hw::is_hypridle_active();
     let (volume, volume_muted) = hw::get_sink_volume_state().unwrap_or((75, false));
@@ -75,7 +79,7 @@ fn query_cli_state_snapshot() -> CliStateSnapshot {
         wifi_sub,
         has_bluetooth,
         is_bt,
-        is_dnd,
+        notify_status,
         is_mic_muted,
         is_idle_active,
         volume,
@@ -118,7 +122,7 @@ pub(super) fn update_cached_wifi(is_wifi: bool, wifi_sub: String) {
 pub(super) fn update_cached_dnd(is_dnd: bool) {
     let mut g = LAST_CLI_STATE.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(ref mut snap) = *g {
-        snap.is_dnd = is_dnd;
+        snap.notify_status.dnd = is_dnd;
     }
 }
 
@@ -174,6 +178,7 @@ pub struct ControlCenterState {
     pub has_bluetooth: bool,
     pub is_bt: bool,
     pub is_dnd: bool,
+    pub notify_status: NotifyStatus,
     pub is_mic_muted: bool,
     pub is_idle_active: bool,
     pub is_dark_theme: bool,
@@ -221,7 +226,7 @@ pub enum ControlCenterMsg {
         initial_bt: bool,
         is_bt: bool,
         initial_dnd: bool,
-        is_dnd: bool,
+        notify_status: NotifyStatus,
         initial_mic_muted: bool,
         is_mic_muted: bool,
         initial_idle_active: bool,
@@ -256,6 +261,7 @@ pub enum ControlCenterMsg {
     NavNetwork,
     NavBluetooth,
     NavAudio,
+    NavNotifications,
 
     // Sliders
     ToggleVolumeMute,
@@ -370,7 +376,7 @@ where
         is_wifi,
         wifi_sub,
         is_bt,
-        is_dnd,
+        notify_status,
         is_mic_muted,
         is_idle_active,
         volume,
@@ -384,7 +390,7 @@ where
                 snap.is_wifi,
                 snap.wifi_sub.clone(),
                 snap.is_bt,
-                snap.is_dnd,
+                snap.notify_status.clone(),
                 snap.is_mic_muted,
                 snap.is_idle_active,
                 snap.volume,
@@ -397,7 +403,7 @@ where
                 false,
                 tr("Disabled", "Выключен").to_string(),
                 false,
-                false,
+                NotifyStatus::default(),
                 false,
                 true,
                 75,
@@ -405,6 +411,7 @@ where
             )
         }
     };
+    let is_dnd = notify_status.dnd;
 
     let has_ppd = cached_has_ppd
         .unwrap_or_else(|| std::path::Path::new("/usr/bin/powerprofilesctl").is_file());
@@ -454,6 +461,7 @@ where
         has_bluetooth,
         is_bt,
         is_dnd,
+        notify_status,
         is_mic_muted,
         is_idle_active,
         is_dark_theme,
@@ -562,7 +570,7 @@ where
                 initial_bt: is_bt,
                 is_bt: snap.is_bt,
                 initial_dnd: is_dnd,
-                is_dnd: snap.is_dnd,
+                notify_status: snap.notify_status,
                 initial_mic_muted: is_mic_muted,
                 is_mic_muted: snap.is_mic_muted,
                 initial_idle_active: is_idle_active,
@@ -616,7 +624,7 @@ where
                         initial_bt,
                         is_bt,
                         initial_dnd,
-                        is_dnd,
+                        notify_status,
                         initial_mic_muted,
                         is_mic_muted,
                         initial_idle_active,
@@ -637,8 +645,12 @@ where
                             state.is_bt = is_bt;
                         }
                         if state.is_dnd == initial_dnd {
-                            state.is_dnd = is_dnd;
+                            state.is_dnd = notify_status.dnd;
                         }
+                        state.notify_status = NotifyStatus {
+                            dnd: state.is_dnd,
+                            ..notify_status
+                        };
                         if state.is_mic_muted == initial_mic_muted {
                             state.is_mic_muted = is_mic_muted;
                         }

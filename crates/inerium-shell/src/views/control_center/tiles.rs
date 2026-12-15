@@ -16,11 +16,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use gtk4::pango::EllipsizeMode;
 use gtk4::prelude::*;
 use gtk4::{Align, Button, Label, Orientation};
-use inerium_i18n::tr;
+use inerium_i18n::{Lang, tr};
 use inerium_tools::desktop::control_center::{
     ControlCenterConfig, CustomTileConfig, DEFAULT_TILES_ORDER, custom_tile_key,
     parse_custom_tile_key,
 };
+use inerium_tools::notifications::NotifyStatus;
 
 use super::{ControlCenterMsg, ControlCenterState};
 use crate::hw;
@@ -268,6 +269,20 @@ pub fn build_tiles(
     }
     dnd_tile.append(&dnd_main);
 
+    let dnd_more = Button::with_label("›");
+    dnd_more.add_css_class("cc-tile-more");
+    dnd_more.set_tooltip_text(Some(tr(
+        "Open notification history",
+        "Открыть историю уведомлений",
+    )));
+    {
+        let tx_dn = tx.clone();
+        dnd_more.connect_clicked(move |_| {
+            let _ = tx_dn.try_send(ControlCenterMsg::NavNotifications);
+        });
+    }
+    dnd_tile.append(&dnd_more);
+
     // Tile 4: Mic
     let mic_tile = gtk4::Box::new(Orientation::Horizontal, 0);
     mic_tile.add_css_class("cc-tile");
@@ -421,11 +436,9 @@ pub fn sync_tiles(widgets: &TilesWidgets, state: &ControlCenterState) {
     } else {
         &["cc-tile", "amber"]
     });
-    widgets.dnd_sub_lbl.set_label(if state.is_dnd {
-        tr("Notifications hidden", "Уведомления скрыты")
-    } else {
-        tr("Off", "Выключено")
-    });
+    widgets
+        .dnd_sub_lbl
+        .set_label(&format_dnd_tile_sub(&state.notify_status, Lang::get()));
 
     widgets.mic_tile.set_visible(mic_vis);
     widgets.mic_tile.set_css_classes(if state.is_mic_muted {
@@ -485,6 +498,7 @@ pub fn handle_tiles_msg(
         }
         ControlCenterMsg::ToggleDnd => {
             state.is_dnd = !state.is_dnd;
+            state.notify_status.dnd = state.is_dnd;
             super::update_cached_dnd(state.is_dnd);
             hw::toggle_dnd();
             true
@@ -507,13 +521,80 @@ pub fn handle_tiles_msg(
             (state.nav_cb)("audio");
             true
         }
+        ControlCenterMsg::NavNotifications => {
+            (state.nav_cb)("notifications");
+            true
+        }
         _ => false,
+    }
+}
+
+pub fn format_dnd_tile_sub(status: &NotifyStatus, lang: Lang) -> String {
+    match (status.dnd, status.unread > 0, status.total > 0, lang) {
+        (true, true, _, Lang::En) => format!("On · {} new", status.unread),
+        (true, true, _, Lang::Ru) => format!("Вкл · {} нов.", status.unread),
+        (true, false, _, Lang::En) => "On".to_string(),
+        (true, false, _, Lang::Ru) => "Вкл".to_string(),
+        (false, true, _, Lang::En) => format!("{} new", status.unread),
+        (false, true, _, Lang::Ru) => format!("{} нов.", status.unread),
+        (false, false, true, Lang::En) => format!("History: {}", status.total),
+        (false, false, true, Lang::Ru) => format!("История: {}", status.total),
+        (false, false, false, Lang::En) => "Off".to_string(),
+        (false, false, false, Lang::Ru) => "Выкл".to_string(),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn format_dnd_tile_sub_covers_all_combinations() {
+        let on_unread = NotifyStatus {
+            dnd: true,
+            unread: 3,
+            total: 5,
+            history_enabled: true,
+        };
+        assert_eq!(format_dnd_tile_sub(&on_unread, Lang::En), "On · 3 new");
+        assert_eq!(format_dnd_tile_sub(&on_unread, Lang::Ru), "Вкл · 3 нов.");
+
+        let on_clean = NotifyStatus {
+            dnd: true,
+            unread: 0,
+            total: 4,
+            history_enabled: true,
+        };
+        assert_eq!(format_dnd_tile_sub(&on_clean, Lang::En), "On");
+        assert_eq!(format_dnd_tile_sub(&on_clean, Lang::Ru), "Вкл");
+
+        let off_unread = NotifyStatus {
+            dnd: false,
+            unread: 2,
+            total: 7,
+            history_enabled: true,
+        };
+        assert_eq!(format_dnd_tile_sub(&off_unread, Lang::En), "2 new");
+        assert_eq!(format_dnd_tile_sub(&off_unread, Lang::Ru), "2 нов.");
+
+        let off_history = NotifyStatus {
+            dnd: false,
+            unread: 0,
+            total: 12,
+            history_enabled: true,
+        };
+        assert_eq!(format_dnd_tile_sub(&off_history, Lang::En), "History: 12");
+        assert_eq!(format_dnd_tile_sub(&off_history, Lang::Ru), "История: 12");
+
+        let off_empty = NotifyStatus {
+            dnd: false,
+            unread: 0,
+            total: 0,
+            history_enabled: true,
+        };
+        assert_eq!(format_dnd_tile_sub(&off_empty, Lang::En), "Off");
+        assert_eq!(format_dnd_tile_sub(&off_empty, Lang::Ru), "Выкл");
+    }
 
     #[test]
     fn ordered_visible_tiles_respects_order_hardware_and_custom_tiles() {

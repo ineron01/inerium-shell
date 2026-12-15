@@ -295,16 +295,16 @@ fn apply_dnd_state(inner: &Rc<RefCell<DndInner>>, active: bool) {
 fn dnd_tooltip(active: bool, lang: Lang) -> &'static str {
     match (active, lang) {
         (true, Lang::En) => {
-            "Notifications: Disabled (Do Not Disturb)\nLMB / RMB: Enable notifications"
+            "Notifications: Disabled (Do Not Disturb)\nLMB: Toggle DND · RMB: Notification Center"
         }
         (true, Lang::Ru) => {
-            "Уведомления: выключены (Не беспокоить)\nЛКМ / ПКМ: Включить уведомления"
+            "Уведомления: выключены (Не беспокоить)\nЛКМ: Не беспокоить · ПКМ: Центр уведомлений"
         }
         (false, Lang::En) => {
-            "Notifications: Enabled\nLMB / RMB: Disable notifications (Do Not Disturb)"
+            "Notifications: Enabled\nLMB: Toggle DND · RMB: Notification Center"
         }
         (false, Lang::Ru) => {
-            "Уведомления: включены\nЛКМ / ПКМ: Выключить уведомления (Не беспокоить)"
+            "Уведомления: включены\nЛКМ: Не беспокоить · ПКМ: Центр уведомлений"
         }
     }
 }
@@ -722,15 +722,27 @@ impl BarModules {
         });
 
         let rmb_cmd = mod_cfg.and_then(|c| c.on_click_right);
-        let dnd_for_rmb = Rc::downgrade(&self.dnd);
+        let win_rmb = ctx.window.downgrade();
+        let btn_rmb = btn.downgrade();
+        let conn_rmb = ctx.connector.clone();
+        let resolved_rmb = ctx.resolved.clone();
         let rmb = GestureClick::builder().button(3).build();
         rmb.connect_released(move |gesture, _, _, _| {
             gesture.set_state(gtk4::EventSequenceState::Claimed);
             if let Some(ref cmd) = rmb_cmd {
                 ipc::spawn_shell_action(cmd);
-            } else if let Some(dnd) = dnd_for_rmb.upgrade() {
-                dnd.trigger_toggle();
+                return;
             }
+            let anchor = win_rmb
+                .upgrade()
+                .zip(btn_rmb.upgrade())
+                .and_then(|(w, b)| widget_popup_anchor(&w, &b, &resolved_rmb));
+            ipc::send_popup_command_anchored_async(
+                "notifications",
+                anchor,
+                Some(&conn_rmb),
+                resolved_rmb.position,
+            );
         });
         btn.add_controller(rmb);
 

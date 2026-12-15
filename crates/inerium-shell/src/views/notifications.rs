@@ -491,8 +491,8 @@ fn rebuild_list(widgets: &ViewWidgets, state: &NotifState, tx: &async_channel::S
         widgets.list_box.append(&build_empty_state(
             "󰂛",
             tr(
-                "Notification history is disabled in Settings",
-                "История уведомлений отключена в настройках",
+                "Notification history is disabled in Settings (Panel → Notifications)",
+                "История уведомлений отключена в настройках (Панель → Уведомления)",
             ),
         ));
         return;

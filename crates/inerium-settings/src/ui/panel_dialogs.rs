@@ -263,13 +263,17 @@ pub fn builtin_module_meta(id: &str, lang: Lang) -> (&'static str, &'static str)
             "󰂚",
             tr(
                 lang,
-                "Notification Center and Do Not Disturb",
-                "Центр уведомлений и режим «Не беспокоить»",
+                "Bell with unread badge · LMB: Notification Center, RMB: DND",
+                "Колокольчик с бейджем · ЛКМ: центр уведомлений, ПКМ: Не беспокоить",
             ),
         ),
         "dnd" => (
             "󰂚",
-            tr(lang, "Do Not Disturb notifications toggle", "Режим «Не беспокоить» для уведомлений"),
+            tr(
+                lang,
+                "Quick Do Not Disturb toggle · RMB: Notification Center",
+                "Переключатель «Не беспокоить» · ПКМ: центр уведомлений",
+            ),
         ),
         "control" => (
             "",
