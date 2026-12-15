@@ -304,6 +304,8 @@ struct UiRefs {
     spacing_scale: glib::WeakRef<Scale>,
     spacing_val: glib::WeakRef<Label>,
     outputs_hint: glib::WeakRef<Label>,
+    editor_vert_btn: glib::WeakRef<Button>,
+    editor_horiz_btn: glib::WeakRef<Button>,
     bar_strip: glib::WeakRef<Box>,
     left_zone: ZoneUiRefs,
     center_zone: ZoneUiRefs,
@@ -326,6 +328,7 @@ impl UiRefs {
 #[derive(Clone)]
 struct SharedCtx {
     state: Rc<RefCell<BarConfig>>,
+    editor_vertical: Rc<Cell<bool>>,
     syncing: Rc<Cell<bool>>,
     loaded: Rc<Cell<bool>>,
     pending_save: Rc<RefCell<Option<BarConfig>>>,
@@ -530,7 +533,7 @@ fn build_module_chip(
     item_id: &str,
     sensitive: bool,
 ) -> Box {
-    let vertical = cfg.bar.position.is_vertical();
+    let vertical = ctx.editor_vertical.get();
     let chip = Box::new(Orientation::Horizontal, 5);
     chip.add_css_class("panel-dnd-chip");
     if item_id == "spacer" {
@@ -632,16 +635,17 @@ fn build_module_chip(
 fn sync_zone(ctx: &SharedCtx, zone: ZoneKind, cfg: &BarConfig, sensitive: bool) {
     let zrefs = ctx.refs.zone_refs(zone);
     let current = zone.items(cfg);
-    let is_vertical = cfg.bar.position.is_vertical();
+    let bar_vertical = cfg.bar.position.is_vertical();
+    let editor_vertical = ctx.editor_vertical.get();
 
     if let Some(lbl) = zrefs.title_lbl.upgrade() {
-        lbl.set_text(zone.title(ctx.lang, is_vertical));
+        lbl.set_text(zone.title(ctx.lang, bar_vertical));
     }
     if let Some(count) = zrefs.count_lbl.upgrade() {
         count.set_text(&current.len().to_string());
     }
     if let Some(scroll) = zrefs.chips_scroll.upgrade() {
-        if is_vertical {
+        if editor_vertical {
             scroll.set_policy(PolicyType::Never, PolicyType::Never);
             scroll.set_propagate_natural_width(true);
         } else {
@@ -651,12 +655,12 @@ fn sync_zone(ctx: &SharedCtx, zone: ZoneKind, cfg: &BarConfig, sensitive: bool) 
     }
 
     if let Some(chips_box) = zrefs.chips_box.upgrade() {
-        chips_box.set_orientation(if is_vertical {
+        chips_box.set_orientation(if editor_vertical {
             Orientation::Vertical
         } else {
             Orientation::Horizontal
         });
-        chips_box.set_valign(if is_vertical {
+        chips_box.set_valign(if editor_vertical {
             Align::Fill
         } else {
             Align::Center
@@ -789,14 +793,30 @@ fn sync_all_ui(ctx: &SharedCtx, cfg: &BarConfig, sensitive: Option<bool>) {
         hint.set_visible(!cfg.outputs.is_empty());
     }
 
+    let editor_vertical = ctx.editor_vertical.get();
+    if let Some(btn) = ctx.refs.editor_vert_btn.upgrade() {
+        if editor_vertical {
+            btn.add_css_class("active");
+        } else {
+            btn.remove_css_class("active");
+        }
+    }
+    if let Some(btn) = ctx.refs.editor_horiz_btn.upgrade() {
+        if !editor_vertical {
+            btn.add_css_class("active");
+        } else {
+            btn.remove_css_class("active");
+        }
+    }
+
     if let Some(strip) = ctx.refs.bar_strip.upgrade() {
-        strip.set_orientation(if is_vertical {
+        strip.set_orientation(if editor_vertical {
             Orientation::Vertical
         } else {
             Orientation::Horizontal
         });
-        strip.set_homogeneous(!is_vertical);
-        if is_vertical {
+        strip.set_homogeneous(!editor_vertical);
+        if editor_vertical {
             strip.add_css_class("panel-dnd-bar-vertical");
         } else {
             strip.remove_css_class("panel-dnd-bar-vertical");
@@ -895,15 +915,16 @@ fn build_zone_panel(parent: &Box, zone: ZoneKind, lang: Lang) -> ZoneUiRefs {
     zone_box.append(&header);
 
     let chips_scroll = ScrolledWindow::builder()
-        .hscrollbar_policy(PolicyType::Automatic)
+        .hscrollbar_policy(PolicyType::Never)
         .vscrollbar_policy(PolicyType::Never)
+        .overlay_scrolling(false)
         .propagate_natural_height(true)
-        .propagate_natural_width(false)
+        .propagate_natural_width(true)
         .hexpand(true)
         .build();
 
-    let chips_box = Box::new(Orientation::Horizontal, 6);
-    chips_box.set_valign(Align::Center);
+    let chips_box = Box::new(Orientation::Vertical, 6);
+    chips_box.set_valign(Align::Fill);
     chips_scroll.set_child(Some(&chips_box));
     zone_box.append(&chips_scroll);
 
@@ -1167,10 +1188,24 @@ pub fn build_panel_tab(status_cb: StatusCallback, lang: Lang) -> ScrolledWindow 
     let zones_card = Box::new(Orientation::Vertical, 10);
     zones_card.add_css_class("setup-card");
 
+    let zones_header = Box::new(Orientation::Horizontal, 10);
     let zones_title = Label::new(Some(tr(lang, "Modules by Zone", "Модули по зонам")));
     zones_title.add_css_class("card-title");
     zones_title.set_xalign(0.0);
-    zones_card.append(&zones_title);
+    zones_title.set_hexpand(true);
+    zones_header.append(&zones_title);
+
+    let view_seg = Box::new(Orientation::Horizontal, 4);
+    view_seg.add_css_class("seg-group");
+    let editor_vert_btn = Button::with_label(tr(lang, "Vertical", "Вертикально"));
+    editor_vert_btn.add_css_class("seg-btn");
+    editor_vert_btn.add_css_class("active");
+    let editor_horiz_btn = Button::with_label(tr(lang, "Horizontal", "Горизонтально"));
+    editor_horiz_btn.add_css_class("seg-btn");
+    view_seg.append(&editor_vert_btn);
+    view_seg.append(&editor_horiz_btn);
+    zones_header.append(&view_seg);
+    zones_card.append(&zones_header);
 
     let zones_hint = Label::new(Some(tr(
         lang,
@@ -1182,9 +1217,10 @@ pub fn build_panel_tab(status_cb: StatusCallback, lang: Lang) -> ScrolledWindow 
     zones_hint.set_wrap(true);
     zones_card.append(&zones_hint);
 
-    let bar_strip = Box::new(Orientation::Horizontal, 8);
+    let bar_strip = Box::new(Orientation::Vertical, 8);
     bar_strip.add_css_class("panel-dnd-bar");
-    bar_strip.set_homogeneous(true);
+    bar_strip.add_css_class("panel-dnd-bar-vertical");
+    bar_strip.set_homogeneous(false);
 
     let left_zone = build_zone_panel(&bar_strip, ZoneKind::Left, lang);
     let center_zone = build_zone_panel(&bar_strip, ZoneKind::Center, lang);
@@ -1270,6 +1306,8 @@ pub fn build_panel_tab(status_cb: StatusCallback, lang: Lang) -> ScrolledWindow 
         spacing_scale: spacing_scale.downgrade(),
         spacing_val: spacing_val.downgrade(),
         outputs_hint: outputs_hint.downgrade(),
+        editor_vert_btn: editor_vert_btn.downgrade(),
+        editor_horiz_btn: editor_horiz_btn.downgrade(),
         bar_strip: bar_strip.downgrade(),
         left_zone,
         center_zone,
@@ -1281,6 +1319,7 @@ pub fn build_panel_tab(status_cb: StatusCallback, lang: Lang) -> ScrolledWindow 
 
     let ctx = SharedCtx {
         state: Rc::new(RefCell::new(BarConfig::default())),
+        editor_vertical: Rc::new(Cell::new(true)),
         syncing: Rc::new(Cell::new(true)),
         loaded: Rc::new(Cell::new(false)),
         pending_save: Rc::new(RefCell::new(None)),
@@ -1296,6 +1335,51 @@ pub fn build_panel_tab(status_cb: StatusCallback, lang: Lang) -> ScrolledWindow 
     connect_position_btn(&bottom_btn, BarPosition::Bottom, &ctx);
     connect_position_btn(&left_btn, BarPosition::Left, &ctx);
     connect_position_btn(&right_btn, BarPosition::Right, &ctx);
+
+    // Editor view mode segmented button handlers (UI-only, does not alter bar config)
+    for (btn, target_vertical) in [(&editor_vert_btn, true), (&editor_horiz_btn, false)] {
+        let ctx_c = ctx.clone();
+        btn.connect_clicked(move |_| {
+            if ctx_c.editor_vertical.get() == target_vertical {
+                return;
+            }
+            ctx_c.editor_vertical.set(target_vertical);
+            let snapshot = ctx_c.state.borrow().clone();
+            let sensitive = ctx_c.loaded.get();
+            ctx_c.syncing.set(true);
+            if let Some(b) = ctx_c.refs.editor_vert_btn.upgrade() {
+                if target_vertical {
+                    b.add_css_class("active");
+                } else {
+                    b.remove_css_class("active");
+                }
+            }
+            if let Some(b) = ctx_c.refs.editor_horiz_btn.upgrade() {
+                if !target_vertical {
+                    b.add_css_class("active");
+                } else {
+                    b.remove_css_class("active");
+                }
+            }
+            if let Some(strip) = ctx_c.refs.bar_strip.upgrade() {
+                strip.set_orientation(if target_vertical {
+                    Orientation::Vertical
+                } else {
+                    Orientation::Horizontal
+                });
+                strip.set_homogeneous(!target_vertical);
+                if target_vertical {
+                    strip.add_css_class("panel-dnd-bar-vertical");
+                } else {
+                    strip.remove_css_class("panel-dnd-bar-vertical");
+                }
+            }
+            sync_zone(&ctx_c, ZoneKind::Left, &snapshot, sensitive);
+            sync_zone(&ctx_c, ZoneKind::Center, &snapshot, sensitive);
+            sync_zone(&ctx_c, ZoneKind::Right, &snapshot, sensitive);
+            ctx_c.syncing.set(false);
+        });
+    }
 
     // Distro icon dropdown handler
     {
