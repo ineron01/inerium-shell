@@ -7,6 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.4] - 2026-12-15
+
+### Added
+- **Native GTK4 Launcher & Askpass (`inerium-shell`)**: Replaced `rofi` with a built-in Layer-Shell launcher (`inerium-ctl launcher <drun|window|clipboard|clipboard-images>`) supporting XDG desktop indexing, layout-aware QWERTY/ЙЦУКЕН search, window switching, clipboard text/image history thumbnails, `novpn <app>` split-tunnel launching, and a standalone `inerium-askpass` password prompt using `zeroize`.
+- **Native D-Bus Notification Daemon (`inerium-notifyd`)**: Replaced `mako` with a standalone GTK4 Layer-Shell notification daemon (`org.freedesktop.Notifications`, `/run/user/<uid>/inerium-notifyd.sock`), Control Center Notification Center view, critical-notification DND bypass, `notifications.toml` history settings, and an `inerium-bar` notifications module with unread counter and DND toggle.
+- **Unified Design System & Color Studios**: Standardized Inter / JetBrainsMono typography, switches, scrollbars, and `appearance.css` across `inerium-bar`, `inerium-shell`, `inerium-settings`, `inerium-polkit`, `inerium-greeter`, and `inerium-notifyd`; added theme palette swatch previews, async `hyprpicker` eyedropper, HEX color Drag-and-Drop, Palette Studio (including secondary border color and active border gradient controls), and a multi-stop Background Studio with interactive canvas dragging and dithering.
+- **Visual Drag-and-Drop Editors (`inerium-settings`)**: Added a visual 3-zone Drag-and-Drop Panel editor (supporting horizontal and vertical 4-edge bars) and a 2-column Control Center editor with custom quick action tiles (`[custom_tiles.<id>]`).
+- **GUI Keybind Override & Custom Shortcut Editor (`inerium-settings`)**: Added visual keybind editing and custom shortcut management backed by Zone C `~/.config/hypr/config/keybinds_overrides.lua`.
+- **Vertical Bar, Per-App Audio Mixer, Cursors & Fonts, Quick Share**: Added `Left`/`Right` vertical bar rendering and popup anchoring in `inerium-bar`/`inerium-shell`, per-application `sink-inputs` mixer in the Audio popup, Cursor & Font manager in Appearance, and Quick Share integration (`inerium-ctl quick-share`, header tile, and optional Dolphin KIO service menu).
+
+### Changed
+- **Shared Hardware Layer (`inerium-hw`)**: Extracted shared synchronous audio, network, rfkill, AC, and backlight helpers into `inerium-hw`, migrating `inerium-shell`, `inerium-bar`, and `inerium-tools` onto the common crate.
+- **3-Zone Configs, Tools & Modules Tab**: Reorganized 3-zone config deployment (`inerium sync` / `inerium sync-assets`, read-only system themes + `~/.config/inerium/generated/`), replaced Python metadata helpers in `hypr-screenshot` with `inerium-ctl screenshot-meta`, migrated `inerium-polkit` from `relm4` to pure `gtk4-rs`, hardened `msi-fan-regulator` lid-closed thermal protection, and reorganized the Modules tab (`noVPN`, `Cloud Storage` via `rclone`, `MSI Cooling`, `Quick Share`) with unified `.pill` badges and `icon_button` layout.
+
+### Fixed
+- **Inerium Bar & Themes**: Fixed Hyprland named/special workspace handling and IPC error logging in `inerium-bar`, removed display temperature overrides, fixed `dracula` and `inerium-greeter` CSS, and restored live geometry evaluation (`hyprctl eval`) and per-theme accents.
+- **IPC & Daemon Safety**: Rejected unknown or empty commands on `inerium-popups.sock` instead of opening Control Center, and preserved font/cursor/accent overrides during read-modify-write saves in `inerium-settings`.
+- **Inerium Settings Polish**: Fixed `GtkScale` wheel-scroll guarding, wallpaper `overlay_scrolling`, card layouts, text wrapping, dropdown styling, and Cloud Storage empty-state hints.
+
+### Removed
+- **Obsolete Components & Dependencies**: Removed the `inerium-camera` crate/package and `gstreamer` dependencies, dead Waybar providers (`PidRegistry`, `SelfPipe`), `relm4`, the legacy `first-login.d` step runner (`10-github`, `20-gdrive`, `30-novpn`), `rofi`/`mako` dependencies, and the `vte4` dependency.
+
+### Upgrade & Migration Notes
+- Remove the obsolete `inerium-camera-bin` package if installed: `sudo pacman -Rns inerium-camera-bin`.
+- Sync Zone 1 configs (`inerium sync-assets` or **Settings → System → Update Configs & Assets**) so `~/.config/hypr/hyprland.lua` loads `config.keybinds_overrides` and `generated/{colors,appearance}.lua`.
+- Run `inerium check --fix` to clean up obsolete bundled `first-login.d` scripts (`10-github`, `20-gdrive`, `30-novpn`).
+
 ## [0.4.3] - 2026-12-09
 
 ### Added
