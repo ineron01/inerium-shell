@@ -27,7 +27,7 @@ use crate::i18n::{Lang, tr};
 use crate::model::{
     CustomKeybind, KeybindOverride, KeybindOverridesConfig, ParsedDefaultBind, SetupPaths,
     canonical_combo_key, fallback_bind_description, gdk_event_to_hypr_combo,
-    load_keybinds_overrides, parse_keybinds_lua, save_keybinds_overrides,
+    load_keybinds_overrides, parse_keybinds_lua, resolve_hardware_key, save_keybinds_overrides,
 };
 use crate::system::hyprctl_reload;
 use crate::ui::StatusCallback;
@@ -1123,7 +1123,7 @@ fn open_keybind_modal(parent_anchor: &Box, mode: ModalMode, ctx: &KeybindsCtx) {
 
         let key_ctrl = EventControllerKey::new();
         key_ctrl.set_propagation_phase(PropagationPhase::Capture);
-        key_ctrl.connect_key_pressed(move |_, key, _, state| {
+        key_ctrl.connect_key_pressed(move |controller, key, keycode, state| {
             let mods_active = state.intersects(
                 gdk::ModifierType::SUPER_MASK
                     | gdk::ModifierType::CONTROL_MASK
@@ -1149,7 +1149,13 @@ fn open_keybind_modal(parent_anchor: &Box, mode: ModalMode, ctx: &KeybindsCtx) {
                 return glib::Propagation::Stop;
             }
 
-            if let Some(new_combo) = gdk_event_to_hypr_combo(state, key) {
+            let display = controller
+                .widget()
+                .map(|w| w.display())
+                .or_else(gdk::Display::default);
+            let effective_key = resolve_hardware_key(display.as_ref(), keycode, key);
+
+            if let Some(new_combo) = gdk_event_to_hypr_combo(state, effective_key) {
                 *captured_combo.borrow_mut() = new_combo.clone();
                 if let Some(pill) = pill_weak.upgrade() {
                     pill.set_text(&format_combo_display(&new_combo));

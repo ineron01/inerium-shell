@@ -515,7 +515,12 @@ fn is_standalone_modifier_key(key: &str) -> bool {
             | "Shift_R"
             | "ISO_Level3_Shift"
             | "ISO_Level5_Shift"
+            | "ISO_Next_Group"
+            | "ISO_Prev_Group"
+            | "ISO_First_Group"
+            | "ISO_Last_Group"
             | "Mode_switch"
+            | "Arabic_switch"
             | "Caps_Lock"
             | "Num_Lock"
             | "Scroll_Lock"
@@ -568,7 +573,88 @@ pub fn build_hypr_combo(
     Some(parts.join(" + "))
 }
 
+fn is_non_character_key(key: gdk4::Key) -> bool {
+    key.to_unicode()
+        .is_none_or(|c| c.is_control() || c == ' ')
+        || key.name().is_some_and(|n| n.starts_with("KP_"))
+}
+
+/// Resolves a layout-independent canonical `gdk4::Key` from `(group, level, key)`
+/// keymap entries, preserving non-character/functional/media `fallback_key`s.
+pub fn resolve_canonical_key_from_entries(
+    entries: &[(i32, i32, gdk4::Key)],
+    fallback_key: gdk4::Key,
+) -> gdk4::Key {
+    if is_non_character_key(fallback_key) {
+        return fallback_key;
+    }
+
+    let ascii_level0 = |&&(group, level, key): &&(i32, i32, gdk4::Key)| {
+        level == 0
+            && group >= 0
+            && key.to_unicode().is_some_and(|c| c.is_ascii_graphic())
+    };
+
+    if let Some(&(_, _, key)) = entries
+        .iter()
+        .filter(ascii_level0)
+        .find(|&&(group, _, _)| group == 0)
+    {
+        return key;
+    }
+
+    if let Some(&(_, _, key)) = entries
+        .iter()
+        .filter(ascii_level0)
+        .min_by_key(|&&(group, _, _)| group)
+    {
+        return key;
+    }
+
+    if let Some(&(_, _, key)) = entries
+        .iter()
+        .find(|&&(group, level, _)| group == 0 && level == 0)
+    {
+        return key;
+    }
+
+    fallback_key
+}
+
+/// Resolves a hardware `keycode` to a canonical `gdk4::Key` using `display.map_keycode`.
+pub fn resolve_hardware_key(
+    display: Option<&gdk4::Display>,
+    keycode: u32,
+    fallback_key: gdk4::Key,
+) -> gdk4::Key {
+    use gdk4::prelude::DisplayExtManual;
+
+    let Some(display) = display else {
+        return fallback_key;
+    };
+    let Some(mapped) = display.map_keycode(keycode) else {
+        return fallback_key;
+    };
+    let entries: Vec<(i32, i32, gdk4::Key)> = mapped
+        .into_iter()
+        .map(|(km, key)| (km.group(), km.level(), key))
+        .collect();
+    resolve_canonical_key_from_entries(&entries, fallback_key)
+}
+
 pub fn gdk_event_to_hypr_combo(state: gdk4::ModifierType, key: gdk4::Key) -> Option<String> {
+    if matches!(
+        key,
+        gdk4::Key::ISO_Next_Group
+            | gdk4::Key::ISO_Prev_Group
+            | gdk4::Key::ISO_First_Group
+            | gdk4::Key::ISO_Last_Group
+            | gdk4::Key::Mode_switch
+            | gdk4::Key::ISO_Level3_Shift
+            | gdk4::Key::ISO_Level5_Shift
+    ) {
+        return None;
+    }
     let super_mod = state.contains(gdk4::ModifierType::SUPER_MASK);
     let ctrl = state.contains(gdk4::ModifierType::CONTROL_MASK);
     let alt = state.contains(gdk4::ModifierType::ALT_MASK);
@@ -1019,5 +1105,85 @@ hl.bind(
             fallback_bind_description("HL.Dispatcher(fullscreen)", "", "SUPER + F", Lang::Ru),
             Some("На весь экран")
         );
+    }
+
+    #[test]
+    fn resolve_canonical_key_handles_en_ru_and_ru_en_layouts() {
+        let entries_en_ru = [
+            (0, 0, gdk4::Key::m),
+            (0, 1, gdk4::Key::M),
+            (1, 0, gdk4::Key::Cyrillic_softsign),
+            (1, 1, gdk4::Key::Cyrillic_SOFTSIGN),
+        ];
+        let resolved = resolve_canonical_key_from_entries(&entries_en_ru, gdk4::Key::Cyrillic_softsign);
+        assert_eq!(resolved, gdk4::Key::m);
+        assert_eq!(
+            gdk_event_to_hypr_combo(gdk4::ModifierType::SUPER_MASK, resolved).as_deref(),
+            Some("SUPER + M")
+        );
+        assert_eq!(
+            gdk_event_to_hypr_combo(
+                gdk4::ModifierType::SUPER_MASK | gdk4::ModifierType::SHIFT_MASK,
+                resolved
+            )
+            .as_deref(),
+            Some("SUPER + SHIFT + M")
+        );
+
+        let entries_ru_en = [
+            (0, 0, gdk4::Key::Cyrillic_softsign),
+            (0, 1, gdk4::Key::Cyrillic_SOFTSIGN),
+            (1, 0, gdk4::Key::m),
+            (1, 1, gdk4::Key::M),
+        ];
+        let resolved_ru_first =
+            resolve_canonical_key_from_entries(&entries_ru_en, gdk4::Key::Cyrillic_softsign);
+        assert_eq!(resolved_ru_first, gdk4::Key::m);
+    }
+
+    #[test]
+    fn resolve_canonical_key_maps_cyrillic_punctuation_to_ascii_keysym() {
+        let entries = [
+            (0, 0, gdk4::Key::bracketleft),
+            (0, 1, gdk4::Key::braceleft),
+            (1, 0, gdk4::Key::Cyrillic_ha),
+            (1, 1, gdk4::Key::Cyrillic_HA),
+        ];
+        let resolved = resolve_canonical_key_from_entries(&entries, gdk4::Key::Cyrillic_ha);
+        assert_eq!(resolved, gdk4::Key::bracketleft);
+        assert_eq!(
+            gdk_event_to_hypr_combo(gdk4::ModifierType::SUPER_MASK, resolved).as_deref(),
+            Some("SUPER + bracketleft")
+        );
+    }
+
+    #[test]
+    fn resolve_canonical_key_preserves_non_character_and_media_keys() {
+        let entries = [(0, 0, gdk4::Key::m), (1, 0, gdk4::Key::Cyrillic_softsign)];
+        for special in [
+            gdk4::Key::Return,
+            gdk4::Key::Escape,
+            gdk4::Key::F1,
+            gdk4::Key::AudioRaiseVolume,
+        ] {
+            assert_eq!(resolve_canonical_key_from_entries(&entries, special), special);
+        }
+    }
+
+    #[test]
+    fn gdk_event_to_hypr_combo_ignores_layout_switch_keys() {
+        for key in [
+            gdk4::Key::ISO_Next_Group,
+            gdk4::Key::ISO_Prev_Group,
+            gdk4::Key::ISO_First_Group,
+            gdk4::Key::ISO_Last_Group,
+            gdk4::Key::Mode_switch,
+            gdk4::Key::ISO_Level3_Shift,
+        ] {
+            assert_eq!(
+                gdk_event_to_hypr_combo(gdk4::ModifierType::ALT_MASK, key),
+                None
+            );
+        }
     }
 }
