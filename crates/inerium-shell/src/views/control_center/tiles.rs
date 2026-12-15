@@ -9,13 +9,18 @@
 )]
 
 use std::cell::RefCell;
+use std::collections::HashMap;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use gtk4::pango::EllipsizeMode;
 use gtk4::prelude::*;
 use gtk4::{Align, Button, Label, Orientation};
 use inerium_i18n::tr;
-use inerium_tools::desktop::control_center::{ControlCenterConfig, DEFAULT_TILES_ORDER};
+use inerium_tools::desktop::control_center::{
+    ControlCenterConfig, CustomTileConfig, DEFAULT_TILES_ORDER, custom_tile_key,
+    parse_custom_tile_key,
+};
 
 use super::{ControlCenterMsg, ControlCenterState};
 use crate::hw;
@@ -32,8 +37,7 @@ impl Drop for FlagGuard {
 
 pub struct TilesWidgets {
     pub root: gtk4::Box,
-    pub row1_box: gtk4::Box,
-    pub row2_box: gtk4::Box,
+    pub rows_box: gtk4::Box,
     pub wifi_tile: gtk4::Box,
     pub wifi_sub_lbl: Label,
     pub bt_tile: gtk4::Box,
@@ -43,26 +47,39 @@ pub struct TilesWidgets {
     pub mic_tile: gtk4::Box,
     pub mic_ico_lbl: Label,
     pub mic_sub_lbl: Label,
-    pub last_layout: RefCell<Vec<&'static str>>,
+    pub custom_tiles: RefCell<HashMap<String, (CustomTileConfig, gtk4::Box)>>,
+    pub last_layout: RefCell<Vec<String>>,
 }
 
 /// Returns visible quick-tile IDs in `cfg.tiles_order` (falling back to `DEFAULT_TILES_ORDER`).
-pub fn ordered_visible_tiles(cfg: &ControlCenterConfig, has_bluetooth: bool) -> Vec<&'static str> {
-    let mut out = Vec::with_capacity(DEFAULT_TILES_ORDER.len());
-    let source: Vec<&str> = if cfg.tiles_order.is_empty() {
-        DEFAULT_TILES_ORDER.to_vec()
+pub fn ordered_visible_tiles(cfg: &ControlCenterConfig, has_bluetooth: bool) -> Vec<String> {
+    let mut out = Vec::with_capacity(DEFAULT_TILES_ORDER.len() + cfg.custom_tiles.len());
+    let fallback: Vec<String>;
+    let source: &[String] = if cfg.tiles_order.is_empty() {
+        fallback = DEFAULT_TILES_ORDER
+            .iter()
+            .map(|s| (*s).to_string())
+            .chain(cfg.custom_tiles.keys().map(|id| custom_tile_key(id)))
+            .collect();
+        &fallback
     } else {
-        cfg.tiles_order.iter().map(String::as_str).collect()
+        &cfg.tiles_order
     };
+
     for raw in source {
-        let id = match raw {
-            "wifi" if cfg.show_wifi => Some("wifi"),
-            "bluetooth" if cfg.show_bluetooth && has_bluetooth => Some("bluetooth"),
-            "dnd" if cfg.show_dnd => Some("dnd"),
-            "mic" if cfg.show_mic => Some("mic"),
-            _ => None,
+        let candidate = match raw.as_str() {
+            "wifi" if cfg.show_wifi => Some("wifi".to_string()),
+            "bluetooth" if cfg.show_bluetooth && has_bluetooth => Some("bluetooth".to_string()),
+            "dnd" if cfg.show_dnd => Some("dnd".to_string()),
+            "mic" if cfg.show_mic => Some("mic".to_string()),
+            other => parse_custom_tile_key(other).and_then(|id| {
+                cfg.custom_tiles
+                    .get(id)
+                    .filter(|tile| tile.enabled)
+                    .map(|_| other.to_string())
+            }),
         };
-        if let Some(id) = id
+        if let Some(id) = candidate
             && !out.contains(&id)
         {
             out.push(id);
@@ -102,6 +119,8 @@ fn build_tile_content(
     let title_lbl = Label::new(Some(title));
     title_lbl.add_css_class("cc-tile-title");
     title_lbl.set_xalign(0.0);
+    title_lbl.set_ellipsize(EllipsizeMode::End);
+    title_lbl.set_max_width_chars(14);
     text_box.append(&title_lbl);
 
     let sub_lbl = Label::new(None);
@@ -115,15 +134,63 @@ fn build_tile_content(
     (content, ico_lbl, sub_lbl)
 }
 
+fn spawn_custom_tile_command(command: &str) {
+    let cmd = command.trim().to_string();
+    if cmd.is_empty() {
+        return;
+    }
+    std::thread::spawn(move || {
+        let mut child_cmd = Command::new("sh");
+        child_cmd
+            .arg("-c")
+            .arg(&cmd)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        if let Ok(mut child) = child_cmd.spawn() {
+            let _ = child.wait();
+        }
+    });
+}
+
+fn build_custom_tile_widget(id: &str, tile: &CustomTileConfig) -> gtk4::Box {
+    let tile_box = gtk4::Box::new(Orientation::Horizontal, 0);
+    tile_box.add_css_class("cc-tile");
+
+    let icon = tile.icon.trim();
+    let ico = if icon.is_empty() { "󰆍" } else { icon };
+    let label = tile.label.trim();
+    let title = if label.is_empty() { id } else { label };
+
+    let main_btn = Button::new();
+    main_btn.add_css_class("cc-tile-main");
+    main_btn.set_hexpand(true);
+    let (content, _, sub_lbl) = build_tile_content(ico, title);
+    sub_lbl.set_label(tr("Quick action", "Действие"));
+    main_btn.set_child(Some(&content));
+
+    let cmd = tile.command.trim().to_string();
+    if !cmd.is_empty() {
+        main_btn.set_tooltip_text(Some(&cmd));
+    }
+    main_btn.connect_clicked(move |_| {
+        if cmd.is_empty() {
+            return;
+        }
+        spawn_custom_tile_command(&cmd);
+    });
+
+    tile_box.append(&main_btn);
+    tile_box
+}
+
 pub fn build_tiles(
     state: &ControlCenterState,
     tx: &async_channel::Sender<ControlCenterMsg>,
 ) -> TilesWidgets {
     let root = gtk4::Box::new(Orientation::Vertical, 8);
-
-    // Row 1: Wi-Fi & Bluetooth
-    let row1_box = gtk4::Box::new(Orientation::Horizontal, 8);
-    row1_box.set_homogeneous(true);
+    let rows_box = gtk4::Box::new(Orientation::Vertical, 8);
+    root.append(&rows_box);
 
     // Tile 1: Wi-Fi
     let wifi_tile = gtk4::Box::new(Orientation::Horizontal, 0);
@@ -182,12 +249,6 @@ pub fn build_tiles(
     }
     bt_tile.append(&bt_more);
 
-    root.append(&row1_box);
-
-    // Row 2: DND & Mic
-    let row2_box = gtk4::Box::new(Orientation::Horizontal, 8);
-    row2_box.set_homogeneous(true);
-
     // Tile 3: DND
     let dnd_tile = gtk4::Box::new(Orientation::Horizontal, 0);
     dnd_tile.add_css_class("cc-tile");
@@ -226,12 +287,9 @@ pub fn build_tiles(
     }
     mic_tile.append(&mic_main);
 
-    root.append(&row2_box);
-
     let widgets = TilesWidgets {
         root,
-        row1_box,
-        row2_box,
+        rows_box,
         wifi_tile,
         wifi_sub_lbl,
         bt_tile,
@@ -241,6 +299,7 @@ pub fn build_tiles(
         mic_tile,
         mic_ico_lbl,
         mic_sub_lbl,
+        custom_tiles: RefCell::new(HashMap::new()),
         last_layout: RefCell::new(Vec::new()),
     };
     sync_tiles(&widgets, state);
@@ -255,7 +314,42 @@ fn detach_from_parent(widget: &gtk4::Box) {
 
 pub fn sync_tiles(widgets: &TilesWidgets, state: &ControlCenterState) {
     let visible = ordered_visible_tiles(&state.cfg, state.has_bluetooth);
-    let layout_changed = *widgets.last_layout.borrow() != visible;
+    let mut custom_changed = false;
+
+    {
+        let mut custom_map = widgets.custom_tiles.borrow_mut();
+        let before_len = custom_map.len();
+        custom_map.retain(|id, _| {
+            state
+                .cfg
+                .custom_tiles
+                .get(id)
+                .is_some_and(|tile| tile.enabled)
+        });
+        if custom_map.len() != before_len {
+            custom_changed = true;
+        }
+
+        for key in &visible {
+            if let Some(id) = parse_custom_tile_key(key)
+                && let Some(tile_cfg) = state.cfg.custom_tiles.get(id)
+            {
+                let needs_rebuild = custom_map
+                    .get(id)
+                    .is_none_or(|(prev_cfg, _)| prev_cfg != tile_cfg);
+                if needs_rebuild {
+                    if let Some((_, old_widget)) = custom_map.remove(id) {
+                        detach_from_parent(&old_widget);
+                    }
+                    let widget = build_custom_tile_widget(id, tile_cfg);
+                    custom_map.insert(id.to_string(), (tile_cfg.clone(), widget));
+                    custom_changed = true;
+                }
+            }
+        }
+    }
+
+    let layout_changed = custom_changed || *widgets.last_layout.borrow() != visible;
 
     if layout_changed {
         detach_from_parent(&widgets.wifi_tile);
@@ -263,18 +357,33 @@ pub fn sync_tiles(widgets: &TilesWidgets, state: &ControlCenterState) {
         detach_from_parent(&widgets.dnd_tile);
         detach_from_parent(&widgets.mic_tile);
 
-        for (idx, &id) in visible.iter().enumerate() {
-            let tile = match id {
-                "wifi" => &widgets.wifi_tile,
-                "bluetooth" => &widgets.bt_tile,
-                "dnd" => &widgets.dnd_tile,
-                "mic" => &widgets.mic_tile,
-                _ => continue,
-            };
-            if idx < 2 {
-                widgets.row1_box.append(tile);
-            } else {
-                widgets.row2_box.append(tile);
+        {
+            let custom_map = widgets.custom_tiles.borrow();
+            for (_, tile_widget) in custom_map.values() {
+                detach_from_parent(tile_widget);
+            }
+
+            while let Some(child) = widgets.rows_box.first_child() {
+                widgets.rows_box.remove(&child);
+            }
+
+            for chunk in visible.chunks(2) {
+                let row = gtk4::Box::new(Orientation::Horizontal, 8);
+                row.set_homogeneous(true);
+                for key in chunk {
+                    let tile = match key.as_str() {
+                        "wifi" => Some(&widgets.wifi_tile),
+                        "bluetooth" => Some(&widgets.bt_tile),
+                        "dnd" => Some(&widgets.dnd_tile),
+                        "mic" => Some(&widgets.mic_tile),
+                        other => parse_custom_tile_key(other)
+                            .and_then(|id| custom_map.get(id).map(|(_, w)| w)),
+                    };
+                    if let Some(tile) = tile {
+                        row.append(tile);
+                    }
+                }
+                widgets.rows_box.append(&row);
             }
         }
         *widgets.last_layout.borrow_mut() = visible.clone();
@@ -333,8 +442,7 @@ pub fn sync_tiles(widgets: &TilesWidgets, state: &ControlCenterState) {
         tr("Active", "Включен")
     });
 
-    widgets.row1_box.set_visible(visible_count > 0);
-    widgets.row2_box.set_visible(visible_count > 2);
+    widgets.rows_box.set_visible(visible_count > 0);
     widgets.root.set_visible(visible_count > 0);
 }
 
@@ -408,19 +516,48 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ordered_visible_tiles_respects_order_and_hardware_visibility() {
+    fn ordered_visible_tiles_respects_order_hardware_and_custom_tiles() {
+        let mut custom_tiles = HashMap::new();
+        custom_tiles.insert(
+            "term".to_string(),
+            CustomTileConfig {
+                label: "Terminal".to_string(),
+                icon: "󰆍".to_string(),
+                command: "kitty".to_string(),
+                enabled: true,
+            },
+        );
+        custom_tiles.insert(
+            "disabled".to_string(),
+            CustomTileConfig {
+                label: "Disabled".to_string(),
+                icon: "󰀻".to_string(),
+                command: "true".to_string(),
+                enabled: false,
+            },
+        );
+
         let cfg = ControlCenterConfig {
             tiles_order: vec![
                 "mic".to_string(),
+                "custom/term".to_string(),
                 "bluetooth".to_string(),
+                "custom/disabled".to_string(),
                 "dnd".to_string(),
                 "wifi".to_string(),
             ],
             show_dnd: false,
+            custom_tiles: custom_tiles.into_iter().collect(),
             ..ControlCenterConfig::default()
         };
 
-        assert_eq!(ordered_visible_tiles(&cfg, true), vec!["mic", "bluetooth", "wifi"]);
-        assert_eq!(ordered_visible_tiles(&cfg, false), vec!["mic", "wifi"]);
+        assert_eq!(
+            ordered_visible_tiles(&cfg, true),
+            vec!["mic", "custom/term", "bluetooth", "wifi"]
+        );
+        assert_eq!(
+            ordered_visible_tiles(&cfg, false),
+            vec!["mic", "custom/term", "wifi"]
+        );
     }
 }

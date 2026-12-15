@@ -3,6 +3,7 @@
 //! Control Center visibility configuration (`~/.config/inerium/control_center.toml`).
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{ErrorKind, Read, Write};
 use std::os::unix::net::UnixStream;
@@ -14,6 +15,67 @@ static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 pub const DEFAULT_SECTIONS_ORDER: &[&str] = &["tiles", "sliders", "power"];
 pub const DEFAULT_TILES_ORDER: &[&str] = &["wifi", "bluetooth", "dnd", "mic"];
+
+fn default_true() -> bool {
+    true
+}
+
+/// User-defined quick action tile in Control Center (`[custom_tiles.<id>]`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CustomTileConfig {
+    pub label: String,
+    pub icon: String,
+    pub command: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+impl Default for CustomTileConfig {
+    fn default() -> Self {
+        Self {
+            label: String::new(),
+            icon: String::new(),
+            command: String::new(),
+            enabled: true,
+        }
+    }
+}
+
+/// Sanitizes an arbitrary string into a valid `[custom_tiles.<id>]` identifier
+/// (lowercase ASCII alphanumeric plus `-` and `_`, falling back to `"tile"`).
+pub fn sanitize_custom_tile_id(raw: &str) -> String {
+    let mut slug = String::new();
+    for ch in raw.trim().chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch.to_ascii_lowercase());
+        } else if ch == '-' || ch == '_' {
+            if !slug.is_empty() && !slug.ends_with(['-', '_']) {
+                slug.push(ch);
+            }
+        } else if !slug.is_empty() && !slug.ends_with(['-', '_']) {
+            slug.push('-');
+        }
+    }
+    while slug.ends_with(['-', '_']) {
+        slug.pop();
+    }
+    if slug.is_empty() {
+        "tile".to_string()
+    } else {
+        slug
+    }
+}
+
+/// Formats a `custom_tiles` entry ID as a `tiles_order` key (`"custom/<id>"`).
+pub fn custom_tile_key(id: &str) -> String {
+    format!("custom/{id}")
+}
+
+/// Extracts the `<id>` from a `"custom/<id>"` tile key.
+pub fn parse_custom_tile_key(key: &str) -> Option<&str> {
+    key.strip_prefix("custom/")
+}
 
 /// Normalizes an ordering list against canonical `defaults`:
 /// trims and ASCII-lowercases entries, keeps only known IDs from `defaults`,
@@ -29,6 +91,51 @@ pub fn normalize_order_list(raw: &[String], defaults: &[&str]) -> Vec<String> {
     for &d in defaults {
         if !out.iter().any(|e| e == d) {
             out.push(d.to_string());
+        }
+    }
+    out
+}
+
+/// Normalizes `tiles_order` against `DEFAULT_TILES_ORDER` and `custom_tiles`.
+pub fn normalize_tiles_order(
+    raw: &[String],
+    custom_tiles: &BTreeMap<String, CustomTileConfig>,
+) -> Vec<String> {
+    let mut out = Vec::with_capacity(DEFAULT_TILES_ORDER.len() + custom_tiles.len());
+    for item in raw {
+        let trimmed = item.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        if DEFAULT_TILES_ORDER.iter().any(|&d| d == lower) {
+            if !out.iter().any(|e| e == &lower) {
+                out.push(lower);
+            }
+            continue;
+        }
+        if let Some(cid) = parse_custom_tile_key(trimmed)
+            && custom_tiles.contains_key(cid)
+        {
+            let key = custom_tile_key(cid);
+            if !out.iter().any(|e| e == &key) {
+                out.push(key);
+            }
+        } else if let Some(cid) = parse_custom_tile_key(&lower)
+            && custom_tiles.contains_key(cid)
+        {
+            let key = custom_tile_key(cid);
+            if !out.iter().any(|e| e == &key) {
+                out.push(key);
+            }
+        }
+    }
+    for &d in DEFAULT_TILES_ORDER {
+        if !out.iter().any(|e| e == d) {
+            out.push(d.to_string());
+        }
+    }
+    for id in custom_tiles.keys() {
+        let key = custom_tile_key(id);
+        if !out.iter().any(|e| e == &key) {
+            out.push(key);
         }
     }
     out
@@ -67,13 +174,17 @@ pub struct ControlCenterConfig {
     // Layout ordering
     pub sections_order: Vec<String>,
     pub tiles_order: Vec<String>,
+
+    // User-defined custom quick tiles
+    #[serde(default)]
+    pub custom_tiles: BTreeMap<String, CustomTileConfig>,
 }
 
 impl ControlCenterConfig {
-    /// Normalizes `sections_order` and `tiles_order` against canonical defaults.
+    /// Normalizes `sections_order` and `tiles_order` against canonical defaults and `custom_tiles`.
     pub fn normalized(mut self) -> Self {
         self.sections_order = normalize_order_list(&self.sections_order, DEFAULT_SECTIONS_ORDER);
-        self.tiles_order = normalize_order_list(&self.tiles_order, DEFAULT_TILES_ORDER);
+        self.tiles_order = normalize_tiles_order(&self.tiles_order, &self.custom_tiles);
         self
     }
 }
@@ -101,6 +212,7 @@ impl Default for ControlCenterConfig {
             show_battery_limit: true,
             sections_order: DEFAULT_SECTIONS_ORDER.iter().map(|s| (*s).to_string()).collect(),
             tiles_order: DEFAULT_TILES_ORDER.iter().map(|s| (*s).to_string()).collect(),
+            custom_tiles: BTreeMap::new(),
         }
     }
 }
@@ -344,6 +456,116 @@ mod tests {
                 "wifi".to_string(),
                 "bluetooth".to_string(),
             ],
+            ..ControlCenterConfig::default()
+        };
+
+        save_control_center_config_to(&file_path, &cfg).expect("save should succeed");
+        let loaded = load_control_center_config_from(&file_path);
+        assert_eq!(loaded, cfg);
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn sanitize_and_key_helpers_work() {
+        assert_eq!(sanitize_custom_tile_id("  My Terminal_1! "), "my-terminal_1");
+        assert_eq!(sanitize_custom_tile_id("---"), "tile");
+        assert_eq!(sanitize_custom_tile_id(""), "tile");
+        assert_eq!(sanitize_custom_tile_id("Терминал"), "tile");
+        assert_eq!(custom_tile_key("term"), "custom/term");
+        assert_eq!(parse_custom_tile_key("custom/term"), Some("term"));
+        assert_eq!(parse_custom_tile_key("wifi"), None);
+    }
+
+    #[test]
+    fn legacy_toml_without_custom_tiles_parses_with_default_order() {
+        let raw = r#"
+show_wifi = true
+show_dnd = false
+tiles_order = ["dnd", "wifi", "mic", "bluetooth"]
+"#;
+        let cfg = parse_control_center_toml(raw).expect("legacy TOML should parse");
+        assert!(cfg.custom_tiles.is_empty());
+        assert_eq!(cfg.tiles_order, vec!["dnd", "wifi", "mic", "bluetooth"]);
+        assert_eq!(cfg.sections_order, vec!["tiles", "sliders", "power"]);
+    }
+
+    #[test]
+    fn normalized_preserves_interleaved_custom_tiles_and_prunes_dangling() {
+        let mut custom_tiles = BTreeMap::new();
+        custom_tiles.insert(
+            "term".to_string(),
+            CustomTileConfig {
+                label: "Terminal".to_string(),
+                icon: "󰆍".to_string(),
+                command: "kitty".to_string(),
+                enabled: true,
+            },
+        );
+        custom_tiles.insert(
+            "shot".to_string(),
+            CustomTileConfig {
+                label: "Screenshot".to_string(),
+                icon: "󰹑".to_string(),
+                command: "hypr-screenshot".to_string(),
+                enabled: false,
+            },
+        );
+
+        let cfg = ControlCenterConfig {
+            tiles_order: vec![
+                "custom/term".to_string(),
+                "wifi".to_string(),
+                "custom/missing".to_string(),
+                "unknown".to_string(),
+                "custom/term".to_string(),
+                "mic".to_string(),
+            ],
+            custom_tiles,
+            ..ControlCenterConfig::default()
+        }
+        .normalized();
+
+        assert_eq!(
+            cfg.tiles_order,
+            vec![
+                "custom/term",
+                "wifi",
+                "mic",
+                "bluetooth",
+                "dnd",
+                "custom/shot",
+            ]
+        );
+    }
+
+    #[test]
+    fn toml_roundtrip_with_custom_tiles() {
+        let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let temp_dir =
+            std::env::temp_dir().join(format!("inerium_cc_custom_{}_{seq}", std::process::id()));
+        let file_path = temp_dir.join("inerium/control_center.toml");
+
+        let mut custom_tiles = BTreeMap::new();
+        custom_tiles.insert(
+            "term".to_string(),
+            CustomTileConfig {
+                label: "Terminal".to_string(),
+                icon: "󰆍".to_string(),
+                command: "uwsm app -- kitty".to_string(),
+                enabled: true,
+            },
+        );
+
+        let cfg = ControlCenterConfig {
+            tiles_order: vec![
+                "wifi".to_string(),
+                "custom/term".to_string(),
+                "bluetooth".to_string(),
+                "dnd".to_string(),
+                "mic".to_string(),
+            ],
+            custom_tiles,
             ..ControlCenterConfig::default()
         };
 

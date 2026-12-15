@@ -860,6 +860,39 @@ scale slider {
     border-color: @cc_red_border;
     color: @cc_red;
 }
+.cc-dnd-section {
+    transition: border-color 140ms ease, background-color 140ms ease, opacity 120ms ease;
+}
+.cc-dnd-section.dragging {
+    opacity: 0.45;
+    border-color: @cc_primary;
+}
+.cc-dnd-section.drop-hover {
+    border-color: @cc_primary;
+    background-color: @cc_primary_bg;
+}
+.cc-dnd-tile {
+    padding: 6px 8px;
+    border-radius: 9px;
+    background-color: @cc_surface;
+    border: 1px solid @cc_line;
+    transition: border-color 120ms ease, background-color 120ms ease, opacity 120ms ease;
+}
+.cc-dnd-tile:hover {
+    background-color: @cc_surface_hover;
+    border-color: @cc_primary_border;
+}
+.cc-dnd-tile.dragging {
+    opacity: 0.45;
+    border-color: @cc_primary;
+}
+.cc-dnd-tile.drop-hover {
+    border-color: @cc_primary;
+    background-color: @cc_primary_bg;
+}
+.cc-dnd-tile-disabled {
+    opacity: 0.6;
+}
 
 /* Custom Color Picker */
 .color-picker-btn {

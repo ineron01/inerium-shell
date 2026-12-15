@@ -13,12 +13,14 @@ use std::rc::Rc;
 
 use gtk4::prelude::*;
 use gtk4::{
-    Align, Box, Button, Label, Orientation, Revealer, RevealerTransitionType, Switch, ToggleButton,
-    Widget, gio, glib,
+    Align, Box, Button, DragSource, DropTarget, Entry, EventControllerKey, FlowBox, Label,
+    Orientation, Revealer, RevealerTransitionType, SelectionMode, Switch, ToggleButton, Widget,
+    WidgetPaintable, Window, gdk, gio, glib,
 };
 use inerium_tools::desktop::control_center::{
-    ControlCenterConfig, load_control_center_config, save_control_center_config,
-    send_reload_config,
+    ControlCenterConfig, CustomTileConfig, custom_tile_key, load_control_center_config,
+    normalize_tiles_order, parse_custom_tile_key, sanitize_custom_tile_id,
+    save_control_center_config, send_reload_config,
 };
 
 use crate::i18n::{Lang, tr};
@@ -128,19 +130,135 @@ const POWER_COOLING_FIELDS: &[FieldSpec] = &[
     },
 ];
 
-/// Moves an element at `idx` by `delta` (`-1` or `+1`) within `items`.
-pub fn move_order_item(items: &mut [String], idx: usize, delta: isize) -> bool {
-    if idx >= items.len() || delta == 0 {
+const SEC_DND_PREFIX: &str = "cc-sec:";
+const TILE_DND_PREFIX: &str = "cc-tile:";
+
+const QUICK_TILE_ICONS: [(&str, &str, &str); 12] = [
+    ("󰆍", "Terminal", "Терминал"),
+    ("󰄀", "Screenshot", "Скриншот"),
+    ("󰉋", "Files", "Файлы"),
+    ("󰖟", "Browser", "Браузер"),
+    ("󰅌", "Clipboard", "Буфер обмена"),
+    ("󰎈", "Media", "Медиа"),
+    ("󰒓", "Settings", "Настройки"),
+    ("󰌾", "Lock", "Блокировка"),
+    ("󰑐", "Refresh / Sync", "Обновить"),
+    ("󰈙", "Notes", "Заметки"),
+    ("󰓎", "Favorite", "Избранное"),
+    ("󰐊", "Run action", "Запуск"),
+];
+
+/// Encodes a section ID as an isolated DnD payload (`"cc-sec:<id>"`).
+pub fn encode_section_payload(id: &str) -> String {
+    format!("{SEC_DND_PREFIX}{id}")
+}
+
+/// Decodes a section DnD payload produced by [`encode_section_payload`].
+pub fn decode_section_payload(raw: &str) -> Option<&str> {
+    raw.trim()
+        .strip_prefix(SEC_DND_PREFIX)
+        .filter(|s| !s.is_empty())
+}
+
+/// Encodes a tile ID as an isolated DnD payload (`"cc-tile:<id>"`).
+pub fn encode_tile_payload(id: &str) -> String {
+    format!("{TILE_DND_PREFIX}{id}")
+}
+
+/// Decodes a tile DnD payload produced by [`encode_tile_payload`].
+pub fn decode_tile_payload(raw: &str) -> Option<&str> {
+    raw.trim()
+        .strip_prefix(TILE_DND_PREFIX)
+        .filter(|s| !s.is_empty())
+}
+
+/// Moves `from_id` to `to_id`'s index inside `items`, returning `false` on self-drop or unknown IDs.
+pub fn dnd_reorder_ids(items: &mut Vec<String>, from_id: &str, to_id: &str) -> bool {
+    if from_id == to_id {
         return false;
     }
-    let Some(target) = idx.checked_add_signed(delta) else {
+    let Some(from_idx) = items.iter().position(|id| id == from_id) else {
         return false;
     };
-    if target >= items.len() {
+    let Some(to_idx) = items.iter().position(|id| id == to_id) else {
         return false;
-    }
-    items.swap(idx, target);
+    };
+    let item = items.remove(from_idx);
+    let insert_idx = to_idx.min(items.len());
+    items.insert(insert_idx, item);
     true
+}
+
+/// Creates or updates a custom quick tile in `cfg` and normalizes `cfg.tiles_order`.
+pub fn upsert_custom_tile(
+    cfg: &mut ControlCenterConfig,
+    edit_id: Option<&str>,
+    tile: CustomTileConfig,
+) -> Result<String, String> {
+    let label = tile.label.trim().to_string();
+    let command = tile.command.trim().to_string();
+    if label.is_empty() {
+        return Err("Tile label must not be empty".to_string());
+    }
+    if command.is_empty() {
+        return Err("Tile command must not be empty".to_string());
+    }
+
+    let cleaned = CustomTileConfig {
+        label,
+        icon: tile.icon.trim().to_string(),
+        command,
+        enabled: tile.enabled,
+    };
+
+    let id = match edit_id {
+        Some(existing) => existing.to_string(),
+        None => {
+            let base = sanitize_custom_tile_id(&cleaned.label);
+            if !cfg.custom_tiles.contains_key(&base) {
+                base
+            } else {
+                let mut chosen = base.clone();
+                for n in 2usize.. {
+                    let candidate = format!("{base}-{n}");
+                    if !cfg.custom_tiles.contains_key(&candidate) {
+                        chosen = candidate;
+                        break;
+                    }
+                }
+                chosen
+            }
+        }
+    };
+
+    cfg.custom_tiles.insert(id.clone(), cleaned);
+    if edit_id.is_none() {
+        let key = custom_tile_key(&id);
+        if !cfg.tiles_order.iter().any(|existing| existing == &key) {
+            cfg.tiles_order.push(key);
+        }
+    }
+    cfg.tiles_order = normalize_tiles_order(&cfg.tiles_order, &cfg.custom_tiles);
+    Ok(id)
+}
+
+/// Removes a custom quick tile from `cfg.custom_tiles` and `cfg.tiles_order`.
+pub fn delete_custom_tile(cfg: &mut ControlCenterConfig, id: &str) -> bool {
+    let removed = cfg.custom_tiles.remove(id).is_some();
+    let key = custom_tile_key(id);
+    let before = cfg.tiles_order.len();
+    cfg.tiles_order.retain(|item| item != &key);
+    removed || cfg.tiles_order.len() != before
+}
+
+fn builtin_tile_icon(id: &str) -> &'static str {
+    match id {
+        "wifi" => "󰤨",
+        "bluetooth" => "󰂯",
+        "dnd" => "󰂛",
+        "mic" => "󰍬",
+        _ => "󰆍",
+    }
 }
 
 fn tile_spec(id: &str) -> Option<FieldSpec> {
@@ -190,6 +308,13 @@ fn clear_box_children(container: &Box) {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ActiveDrag {
+    None,
+    Section,
+    Tile,
+}
+
 #[derive(Clone)]
 struct CardCtx {
     state: Rc<RefCell<ControlCenterConfig>>,
@@ -197,6 +322,7 @@ struct CardCtx {
     loaded: Rc<Cell<bool>>,
     pending: Rc<RefCell<Option<ControlCenterConfig>>>,
     in_flight: Rc<Cell<bool>>,
+    active_drag: Rc<Cell<ActiveDrag>>,
     status_cb: StatusCallback,
     header_bindings: HeaderBindings,
     preview_box: glib::WeakRef<Box>,
@@ -303,12 +429,27 @@ fn render_preview(ctx: &CardCtx, cfg: &ControlCenterConfig) {
     for section_id in &cfg.sections_order {
         match section_id.as_str() {
             "tiles" => {
-                let visible_tiles: Vec<&str> = cfg
+                let visible_tiles: Vec<String> = cfg
                     .tiles_order
                     .iter()
                     .filter_map(|id| {
-                        let spec = tile_spec(id)?;
-                        (spec.getter)(cfg).then(|| tr(ctx.lang, spec.en, spec.ru))
+                        if let Some(spec) = tile_spec(id) {
+                            return (spec.getter)(cfg)
+                                .then(|| tr(ctx.lang, spec.en, spec.ru).to_string());
+                        }
+                        let cid = parse_custom_tile_key(id)?;
+                        let tile = cfg.custom_tiles.get(cid)?;
+                        if !tile.enabled {
+                            return None;
+                        }
+                        let ico = tile.icon.trim();
+                        let lbl = tile.label.trim();
+                        let text = if lbl.is_empty() { cid } else { lbl };
+                        Some(if ico.is_empty() {
+                            text.to_string()
+                        } else {
+                            format!("{ico} {text}")
+                        })
                     })
                     .collect();
 
@@ -325,11 +466,12 @@ fn render_preview(ctx: &CardCtx, cfg: &ControlCenterConfig) {
                     for chunk in visible_tiles.chunks(2) {
                         let row = Box::new(Orientation::Horizontal, 6);
                         row.set_homogeneous(true);
-                        for &name in chunk {
+                        for name in chunk {
                             let badge = Label::new(Some(name));
                             badge.add_css_class("kbd-badge");
                             badge.set_hexpand(true);
                             badge.set_xalign(0.5);
+                            badge.set_ellipsize(gtk4::pango::EllipsizeMode::End);
                             row.append(&badge);
                         }
                         preview_box.append(&row);
@@ -408,6 +550,605 @@ fn attach_switch_handler(ctx: &CardCtx, sw: &Switch, setter: ConfigSetter) {
     });
 }
 
+fn refresh_ui_and_save(ctx: &CardCtx, snapshot: ControlCenterConfig) {
+    rebuild_sections(ctx, &snapshot, true);
+    render_preview(ctx, &snapshot);
+    enqueue_save(ctx, snapshot);
+}
+
+fn open_custom_tile_modal(
+    ctx: &CardCtx,
+    parent: Option<&Window>,
+    edit_id: Option<String>,
+    initial: Option<CustomTileConfig>,
+) {
+    let is_edit = edit_id.is_some();
+    let title = if is_edit {
+        tr(ctx.lang, "Edit custom tile", "Редактировать плитку")
+    } else {
+        tr(ctx.lang, "Add custom tile", "Новая быстрая плитка")
+    };
+
+    let win = Window::builder()
+        .title(title)
+        .modal(true)
+        .default_width(420)
+        .resizable(false)
+        .css_classes(["setup-window"])
+        .build();
+    if let Some(p) = parent {
+        win.set_transient_for(Some(p));
+    }
+
+    {
+        let win_weak = win.downgrade();
+        let key_ctrl = EventControllerKey::new();
+        key_ctrl.connect_key_pressed(move |_, key, _, _| {
+            if key == gdk::Key::Escape {
+                if let Some(w) = win_weak.upgrade() {
+                    w.close();
+                }
+                glib::Propagation::Stop
+            } else {
+                glib::Propagation::Proceed
+            }
+        });
+        win.add_controller(key_ctrl);
+    }
+
+    let shell = Box::new(Orientation::Vertical, 10);
+    shell.add_css_class("setup-shell");
+    shell.set_margin_top(12);
+    shell.set_margin_bottom(12);
+    shell.set_margin_start(12);
+    shell.set_margin_end(12);
+
+    let card = Box::new(Orientation::Vertical, 10);
+    card.add_css_class("setup-card");
+
+    let initial_cfg = initial.unwrap_or_else(|| CustomTileConfig {
+        icon: "󰆍".to_string(),
+        enabled: true,
+        ..Default::default()
+    });
+
+    let label_lbl = Label::new(Some(tr(ctx.lang, "Title", "Название")));
+    label_lbl.add_css_class("card-muted");
+    label_lbl.set_xalign(0.0);
+    card.append(&label_lbl);
+
+    let label_entry = Entry::builder()
+        .text(&initial_cfg.label)
+        .placeholder_text(tr(ctx.lang, "e.g. Terminal", "Например, Терминал"))
+        .css_classes(["setup-entry"])
+        .build();
+    card.append(&label_entry);
+
+    let icon_lbl = Label::new(Some(tr(ctx.lang, "Icon (Nerd Font)", "Иконка (Nerd Font)")));
+    icon_lbl.add_css_class("card-muted");
+    icon_lbl.set_xalign(0.0);
+    card.append(&icon_lbl);
+
+    let icon_entry = Entry::builder()
+        .text(&initial_cfg.icon)
+        .placeholder_text("󰆍")
+        .css_classes(["setup-entry"])
+        .build();
+    card.append(&icon_entry);
+
+    let icon_palette = FlowBox::builder()
+        .selection_mode(SelectionMode::None)
+        .min_children_per_line(6)
+        .max_children_per_line(6)
+        .row_spacing(4)
+        .column_spacing(4)
+        .build();
+    for (glyph, tip_en, tip_ru) in QUICK_TILE_ICONS {
+        let pick_btn = Button::with_label(glyph);
+        pick_btn.add_css_class("icon-pick-btn");
+        pick_btn.set_tooltip_text(Some(tr(ctx.lang, tip_en, tip_ru)));
+        let icon_w = icon_entry.downgrade();
+        pick_btn.connect_clicked(move |_| {
+            if let Some(e) = icon_w.upgrade() {
+                e.set_text(glyph);
+            }
+        });
+        icon_palette.insert(&pick_btn, -1);
+    }
+    card.append(&icon_palette);
+
+    let cmd_lbl = Label::new(Some(tr(ctx.lang, "Shell command", "Команда (sh -c)")));
+    cmd_lbl.add_css_class("card-muted");
+    cmd_lbl.set_xalign(0.0);
+    card.append(&cmd_lbl);
+
+    let cmd_entry = Entry::builder()
+        .text(&initial_cfg.command)
+        .placeholder_text("uwsm app -- kitty")
+        .css_classes(["setup-entry"])
+        .build();
+    card.append(&cmd_entry);
+
+    let enabled_row = Box::new(Orientation::Horizontal, 8);
+    let enabled_lbl = Label::new(Some(tr(ctx.lang, "Visible in Control Center", "Показывать в панели")));
+    enabled_lbl.add_css_class("card-meta");
+    enabled_lbl.set_xalign(0.0);
+    enabled_lbl.set_hexpand(true);
+    enabled_row.append(&enabled_lbl);
+
+    let enabled_sw = Switch::builder()
+        .active(initial_cfg.enabled)
+        .valign(Align::Center)
+        .build();
+    enabled_row.append(&enabled_sw);
+    card.append(&enabled_row);
+
+    let err_lbl = Label::new(None);
+    err_lbl.add_css_class("status-msg");
+    err_lbl.add_css_class("err");
+    err_lbl.set_xalign(0.0);
+    err_lbl.set_wrap(true);
+    err_lbl.set_visible(false);
+    card.append(&err_lbl);
+
+    let footer = Box::new(Orientation::Horizontal, 8);
+    footer.set_halign(Align::End);
+
+    let cancel_btn = Button::with_label(tr(ctx.lang, "Cancel", "Отмена"));
+    cancel_btn.add_css_class("btn-secondary");
+    {
+        let win_w = win.downgrade();
+        cancel_btn.connect_clicked(move |_| {
+            if let Some(w) = win_w.upgrade() {
+                w.close();
+            }
+        });
+    }
+    footer.append(&cancel_btn);
+
+    let save_btn = Button::with_label(tr(ctx.lang, "Save", "Сохранить"));
+    save_btn.add_css_class("btn-primary");
+    {
+        let ctx_c = ctx.clone();
+        let win_w = win.downgrade();
+        let label_w = label_entry.downgrade();
+        let icon_w = icon_entry.downgrade();
+        let cmd_w = cmd_entry.downgrade();
+        let sw_w = enabled_sw.downgrade();
+        let err_w = err_lbl.downgrade();
+        save_btn.connect_clicked(move |_| {
+            let (Some(le), Some(ie), Some(ce), Some(sw)) = (
+                label_w.upgrade(),
+                icon_w.upgrade(),
+                cmd_w.upgrade(),
+                sw_w.upgrade(),
+            ) else {
+                return;
+            };
+            let tile = CustomTileConfig {
+                label: le.text().to_string(),
+                icon: ie.text().to_string(),
+                command: ce.text().to_string(),
+                enabled: sw.is_active(),
+            };
+            let res = {
+                let mut st = ctx_c.state.borrow_mut();
+                upsert_custom_tile(&mut st, edit_id.as_deref(), tile).map(|_| st.clone())
+            };
+            match res {
+                Ok(snapshot) => {
+                    refresh_ui_and_save(&ctx_c, snapshot);
+                    if let Some(w) = win_w.upgrade() {
+                        w.close();
+                    }
+                }
+                Err(_) => {
+                    if let Some(lbl) = err_w.upgrade() {
+                        lbl.set_text(tr(
+                            ctx_c.lang,
+                            "Provide both a tile title and a command.",
+                            "Укажите название плитки и команду.",
+                        ));
+                        lbl.set_visible(true);
+                    }
+                }
+            }
+        });
+    }
+    footer.append(&save_btn);
+    card.append(&footer);
+
+    shell.append(&card);
+    win.set_child(Some(&shell));
+    win.present();
+}
+
+fn attach_section_dnd(
+    ctx: &CardCtx,
+    sub: &Box,
+    sec_head: &Box,
+    section_id: &str,
+    sensitive: bool,
+) {
+    if sensitive {
+        sec_head.set_cursor_from_name(Some("grab"));
+    }
+
+    let drag_source = DragSource::builder().actions(gdk::DragAction::MOVE).build();
+    {
+        let ctx_c = ctx.clone();
+        let sec_owned = section_id.to_string();
+        drag_source.connect_prepare(move |_, _, _| {
+            if !sensitive || ctx_c.syncing.get() || !ctx_c.loaded.get() {
+                return None;
+            }
+            Some(gdk::ContentProvider::for_value(
+                &encode_section_payload(&sec_owned).to_value(),
+            ))
+        });
+    }
+    {
+        let ctx_c = ctx.clone();
+        let sub_w = sub.downgrade();
+        drag_source.connect_drag_begin(move |source, _| {
+            ctx_c.active_drag.set(ActiveDrag::Section);
+            if let Some(w) = sub_w.upgrade() {
+                w.add_css_class("dragging");
+                let paintable = WidgetPaintable::new(Some(&w));
+                source.set_icon(Some(&paintable), 16, 12);
+            }
+        });
+    }
+    {
+        let ctx_c = ctx.clone();
+        let sub_w = sub.downgrade();
+        drag_source.connect_drag_end(move |_, _, _| {
+            ctx_c.active_drag.set(ActiveDrag::None);
+            if let Some(w) = sub_w.upgrade() {
+                w.remove_css_class("dragging");
+            }
+        });
+    }
+    sec_head.add_controller(drag_source);
+
+    let drop_target = DropTarget::new(glib::Type::STRING, gdk::DragAction::MOVE);
+    {
+        let ctx_c = ctx.clone();
+        let sub_w = sub.downgrade();
+        drop_target.connect_enter(move |_, _, _| {
+            if ctx_c.syncing.get()
+                || !ctx_c.loaded.get()
+                || ctx_c.active_drag.get() != ActiveDrag::Section
+            {
+                return gdk::DragAction::empty();
+            }
+            if let Some(w) = sub_w.upgrade() {
+                w.add_css_class("drop-hover");
+            }
+            gdk::DragAction::MOVE
+        });
+    }
+    {
+        let sub_w = sub.downgrade();
+        drop_target.connect_leave(move |_| {
+            if let Some(w) = sub_w.upgrade() {
+                w.remove_css_class("drop-hover");
+            }
+        });
+    }
+    {
+        let ctx_c = ctx.clone();
+        let sub_w = sub.downgrade();
+        let target_id = section_id.to_string();
+        drop_target.connect_drop(move |_, value, _, _| {
+            if let Some(w) = sub_w.upgrade() {
+                w.remove_css_class("drop-hover");
+            }
+            if ctx_c.syncing.get() || !ctx_c.loaded.get() {
+                return false;
+            }
+            let Ok(raw) = value.get::<String>() else {
+                return false;
+            };
+            let Some(from_id) = decode_section_payload(&raw) else {
+                return false;
+            };
+            if from_id == target_id {
+                return true;
+            }
+            let snapshot = {
+                let mut st = ctx_c.state.borrow_mut();
+                if !dnd_reorder_ids(&mut st.sections_order, from_id, &target_id) {
+                    return false;
+                }
+                st.clone()
+            };
+            refresh_ui_and_save(&ctx_c, snapshot);
+            true
+        });
+    }
+    sub.add_controller(drop_target);
+}
+
+fn attach_tile_dnd(ctx: &CardCtx, cell: &Box, tile_id: &str, sensitive: bool) {
+    if sensitive {
+        cell.set_cursor_from_name(Some("grab"));
+    }
+
+    let drag_source = DragSource::builder().actions(gdk::DragAction::MOVE).build();
+    {
+        let ctx_c = ctx.clone();
+        let tile_owned = tile_id.to_string();
+        drag_source.connect_prepare(move |_, _, _| {
+            if !sensitive || ctx_c.syncing.get() || !ctx_c.loaded.get() {
+                return None;
+            }
+            Some(gdk::ContentProvider::for_value(
+                &encode_tile_payload(&tile_owned).to_value(),
+            ))
+        });
+    }
+    {
+        let ctx_c = ctx.clone();
+        let cell_w = cell.downgrade();
+        drag_source.connect_drag_begin(move |source, _| {
+            ctx_c.active_drag.set(ActiveDrag::Tile);
+            if let Some(w) = cell_w.upgrade() {
+                w.add_css_class("dragging");
+                let paintable = WidgetPaintable::new(Some(&w));
+                source.set_icon(Some(&paintable), 16, 12);
+            }
+        });
+    }
+    {
+        let ctx_c = ctx.clone();
+        let cell_w = cell.downgrade();
+        drag_source.connect_drag_end(move |_, _, _| {
+            ctx_c.active_drag.set(ActiveDrag::None);
+            if let Some(w) = cell_w.upgrade() {
+                w.remove_css_class("dragging");
+            }
+        });
+    }
+    cell.add_controller(drag_source);
+
+    let drop_target = DropTarget::new(glib::Type::STRING, gdk::DragAction::MOVE);
+    {
+        let ctx_c = ctx.clone();
+        let cell_w = cell.downgrade();
+        drop_target.connect_enter(move |_, _, _| {
+            if ctx_c.syncing.get()
+                || !ctx_c.loaded.get()
+                || ctx_c.active_drag.get() != ActiveDrag::Tile
+            {
+                return gdk::DragAction::empty();
+            }
+            if let Some(w) = cell_w.upgrade() {
+                w.add_css_class("drop-hover");
+            }
+            gdk::DragAction::MOVE
+        });
+    }
+    {
+        let cell_w = cell.downgrade();
+        drop_target.connect_leave(move |_| {
+            if let Some(w) = cell_w.upgrade() {
+                w.remove_css_class("drop-hover");
+            }
+        });
+    }
+    {
+        let ctx_c = ctx.clone();
+        let cell_w = cell.downgrade();
+        let target_id = tile_id.to_string();
+        drop_target.connect_drop(move |_, value, _, _| {
+            if let Some(w) = cell_w.upgrade() {
+                w.remove_css_class("drop-hover");
+            }
+            if ctx_c.syncing.get() || !ctx_c.loaded.get() {
+                return false;
+            }
+            let Ok(raw) = value.get::<String>() else {
+                return false;
+            };
+            let Some(from_id) = decode_tile_payload(&raw) else {
+                return false;
+            };
+            if from_id == target_id {
+                return true;
+            }
+            let snapshot = {
+                let mut st = ctx_c.state.borrow_mut();
+                if !dnd_reorder_ids(&mut st.tiles_order, from_id, &target_id) {
+                    return false;
+                }
+                st.clone()
+            };
+            refresh_ui_and_save(&ctx_c, snapshot);
+            true
+        });
+    }
+    cell.add_controller(drop_target);
+}
+
+fn build_tile_cell(
+    ctx: &CardCtx,
+    cfg: &ControlCenterConfig,
+    tile_id: &str,
+    sensitive: bool,
+) -> Option<Box> {
+    let cell = Box::new(Orientation::Horizontal, 6);
+    cell.add_css_class("cc-dnd-tile");
+
+    let grip = Label::new(Some("⠿"));
+    grip.add_css_class("panel-dnd-grip");
+    grip.set_valign(Align::Center);
+    cell.append(&grip);
+
+    if let Some(spec) = tile_spec(tile_id) {
+        let enabled = (spec.getter)(cfg);
+        if !enabled {
+            cell.add_css_class("cc-dnd-tile-disabled");
+        }
+
+        let ico_lbl = Label::new(Some(builtin_tile_icon(tile_id)));
+        ico_lbl.add_css_class("card-meta");
+        ico_lbl.set_valign(Align::Center);
+        cell.append(&ico_lbl);
+
+        let name_lbl = Label::new(Some(tr(ctx.lang, spec.en, spec.ru)));
+        name_lbl.add_css_class("card-meta");
+        name_lbl.set_xalign(0.0);
+        name_lbl.set_hexpand(true);
+        name_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+        cell.append(&name_lbl);
+
+        let sw = Switch::builder()
+            .active(enabled)
+            .valign(Align::Center)
+            .sensitive(sensitive)
+            .build();
+        let cell_w = cell.downgrade();
+        let ctx_c = ctx.clone();
+        sw.connect_state_set(move |_, active| {
+            if ctx_c.syncing.get() || !ctx_c.loaded.get() {
+                return glib::Propagation::Proceed;
+            }
+            if let Some(c) = cell_w.upgrade() {
+                if active {
+                    c.remove_css_class("cc-dnd-tile-disabled");
+                } else {
+                    c.add_css_class("cc-dnd-tile-disabled");
+                }
+            }
+            let snapshot = {
+                let mut st = ctx_c.state.borrow_mut();
+                (spec.setter)(&mut st, active);
+                st.clone()
+            };
+            render_preview(&ctx_c, &snapshot);
+            enqueue_save(&ctx_c, snapshot);
+            glib::Propagation::Proceed
+        });
+        cell.append(&sw);
+    } else {
+        let custom_id = parse_custom_tile_key(tile_id)?;
+        let tile = cfg.custom_tiles.get(custom_id)?;
+        if !tile.enabled {
+            cell.add_css_class("cc-dnd-tile-disabled");
+        }
+
+        let ico = tile.icon.trim();
+        let ico_str = if ico.is_empty() { "󰆍" } else { ico };
+        let ico_lbl = Label::new(Some(ico_str));
+        ico_lbl.add_css_class("card-meta");
+        ico_lbl.set_valign(Align::Center);
+        cell.append(&ico_lbl);
+
+        let title_str = if tile.label.trim().is_empty() {
+            custom_id
+        } else {
+            tile.label.trim()
+        };
+        let name_lbl = Label::new(Some(title_str));
+        name_lbl.add_css_class("card-meta");
+        name_lbl.set_xalign(0.0);
+        name_lbl.set_hexpand(true);
+        name_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+        cell.append(&name_lbl);
+
+        if !tile.command.trim().is_empty() {
+            cell.set_tooltip_text(Some(tile.command.trim()));
+        }
+
+        let edit_btn = Button::with_label("󰏫");
+        edit_btn.add_css_class("kbd-action-btn");
+        edit_btn.set_valign(Align::Center);
+        edit_btn.set_sensitive(sensitive);
+        edit_btn.set_tooltip_text(Some(tr(ctx.lang, "Edit tile", "Редактировать плитку")));
+        {
+            let ctx_c = ctx.clone();
+            let cid = custom_id.to_string();
+            let tile_snap = tile.clone();
+            edit_btn.connect_clicked(move |btn| {
+                if ctx_c.syncing.get() || !ctx_c.loaded.get() {
+                    return;
+                }
+                let parent = btn.root().and_then(|r| r.downcast::<Window>().ok());
+                open_custom_tile_modal(
+                    &ctx_c,
+                    parent.as_ref(),
+                    Some(cid.clone()),
+                    Some(tile_snap.clone()),
+                );
+            });
+        }
+        cell.append(&edit_btn);
+
+        let del_btn = Button::with_label("✕");
+        del_btn.add_css_class("kbd-action-btn");
+        del_btn.add_css_class("panel-dnd-remove");
+        del_btn.set_valign(Align::Center);
+        del_btn.set_sensitive(sensitive);
+        del_btn.set_tooltip_text(Some(tr(ctx.lang, "Delete tile", "Удалить плитку")));
+        {
+            let ctx_c = ctx.clone();
+            let cid = custom_id.to_string();
+            del_btn.connect_clicked(move |_| {
+                if ctx_c.syncing.get() || !ctx_c.loaded.get() {
+                    return;
+                }
+                let snapshot = {
+                    let mut st = ctx_c.state.borrow_mut();
+                    if !delete_custom_tile(&mut st, &cid) {
+                        return;
+                    }
+                    st.clone()
+                };
+                refresh_ui_and_save(&ctx_c, snapshot);
+            });
+        }
+        cell.append(&del_btn);
+
+        let sw = Switch::builder()
+            .active(tile.enabled)
+            .valign(Align::Center)
+            .sensitive(sensitive)
+            .build();
+        {
+            let cell_w = cell.downgrade();
+            let ctx_c = ctx.clone();
+            let cid = custom_id.to_string();
+            sw.connect_state_set(move |_, active| {
+                if ctx_c.syncing.get() || !ctx_c.loaded.get() {
+                    return glib::Propagation::Proceed;
+                }
+                if let Some(c) = cell_w.upgrade() {
+                    if active {
+                        c.remove_css_class("cc-dnd-tile-disabled");
+                    } else {
+                        c.add_css_class("cc-dnd-tile-disabled");
+                    }
+                }
+                let snapshot = {
+                    let mut st = ctx_c.state.borrow_mut();
+                    if let Some(t) = st.custom_tiles.get_mut(&cid) {
+                        t.enabled = active;
+                    }
+                    st.clone()
+                };
+                render_preview(&ctx_c, &snapshot);
+                enqueue_save(&ctx_c, snapshot);
+                glib::Propagation::Proceed
+            });
+        }
+        cell.append(&sw);
+    }
+
+    attach_tile_dnd(ctx, &cell, tile_id, sensitive);
+    Some(cell)
+}
+
 fn rebuild_sections(ctx: &CardCtx, cfg: &ControlCenterConfig, sensitive: bool) {
     let Some(sections_box) = ctx.sections_box.upgrade() else {
         return;
@@ -415,139 +1156,70 @@ fn rebuild_sections(ctx: &CardCtx, cfg: &ControlCenterConfig, sensitive: bool) {
     clear_box_children(&sections_box);
 
     ctx.syncing.set(true);
-    let total_sections = cfg.sections_order.len();
 
-    for (sec_idx, section_id) in cfg.sections_order.iter().enumerate() {
+    for section_id in &cfg.sections_order {
         let sub = Box::new(Orientation::Vertical, 6);
         sub.add_css_class("setup-subcard");
+        sub.add_css_class("cc-dnd-section");
 
-        // Section header with reorder arrows
+        // Section header with drag grip
         let sec_head = Box::new(Orientation::Horizontal, 6);
+        let grip = Label::new(Some("⠿"));
+        grip.add_css_class("panel-dnd-grip");
+        grip.set_valign(Align::Center);
+        sec_head.append(&grip);
+
         let lbl = Label::new(Some(section_title(section_id, ctx.lang)));
         lbl.add_css_class("section-label");
         lbl.set_xalign(0.0);
         lbl.set_hexpand(true);
         sec_head.append(&lbl);
 
-        let up_btn = Button::with_label("↑");
-        up_btn.add_css_class("panel-zone-btn");
-        up_btn.set_sensitive(sensitive && sec_idx > 0);
-        {
+        if section_id == "tiles" {
+            let add_tile_btn = crate::ui::icon_button(
+                "󰐕",
+                tr(ctx.lang, "Add tile", "Плитка"),
+            );
+            add_tile_btn.add_css_class("flat-btn");
+            add_tile_btn.set_valign(Align::Center);
+            add_tile_btn.set_sensitive(sensitive);
             let ctx_c = ctx.clone();
-            up_btn.connect_clicked(move |_| {
+            add_tile_btn.connect_clicked(move |btn| {
                 if ctx_c.syncing.get() || !ctx_c.loaded.get() {
                     return;
                 }
-                let snapshot = {
-                    let mut st = ctx_c.state.borrow_mut();
-                    if !move_order_item(&mut st.sections_order, sec_idx, -1) {
-                        return;
-                    }
-                    st.clone()
-                };
-                rebuild_sections(&ctx_c, &snapshot, true);
-                render_preview(&ctx_c, &snapshot);
-                enqueue_save(&ctx_c, snapshot);
+                let parent = btn.root().and_then(|r| r.downcast::<Window>().ok());
+                open_custom_tile_modal(&ctx_c, parent.as_ref(), None, None);
             });
+            sec_head.append(&add_tile_btn);
         }
-        sec_head.append(&up_btn);
 
-        let down_btn = Button::with_label("↓");
-        down_btn.add_css_class("panel-zone-btn");
-        down_btn.set_sensitive(sensitive && sec_idx + 1 < total_sections);
-        {
-            let ctx_c = ctx.clone();
-            down_btn.connect_clicked(move |_| {
-                if ctx_c.syncing.get() || !ctx_c.loaded.get() {
-                    return;
-                }
-                let snapshot = {
-                    let mut st = ctx_c.state.borrow_mut();
-                    if !move_order_item(&mut st.sections_order, sec_idx, 1) {
-                        return;
-                    }
-                    st.clone()
-                };
-                rebuild_sections(&ctx_c, &snapshot, true);
-                render_preview(&ctx_c, &snapshot);
-                enqueue_save(&ctx_c, snapshot);
-            });
-        }
-        sec_head.append(&down_btn);
         sub.append(&sec_head);
+        attach_section_dnd(ctx, &sub, &sec_head, section_id, sensitive);
 
         match section_id.as_str() {
             "tiles" => {
-                let total_tiles = cfg.tiles_order.len();
-                for (tile_idx, tile_id) in cfg.tiles_order.iter().enumerate() {
-                    let Some(spec) = tile_spec(tile_id) else {
-                        continue;
-                    };
-                    let row = Box::new(Orientation::Horizontal, 8);
-                    row.add_css_class("kbd-row");
+                let grid_rows = Box::new(Orientation::Vertical, 6);
+                let mut cells: Vec<Box> = cfg
+                    .tiles_order
+                    .iter()
+                    .filter_map(|tile_id| build_tile_cell(ctx, cfg, tile_id, sensitive))
+                    .collect();
 
-                    let name_lbl = Label::new(Some(tr(ctx.lang, spec.en, spec.ru)));
-                    name_lbl.add_css_class("card-meta");
-                    name_lbl.set_xalign(0.0);
-                    name_lbl.set_hexpand(true);
-                    row.append(&name_lbl);
-
-                    let t_up = Button::with_label("↑");
-                    t_up.add_css_class("panel-zone-btn");
-                    t_up.set_sensitive(sensitive && tile_idx > 0);
-                    {
-                        let ctx_c = ctx.clone();
-                        t_up.connect_clicked(move |_| {
-                            if ctx_c.syncing.get() || !ctx_c.loaded.get() {
-                                return;
-                            }
-                            let snapshot = {
-                                let mut st = ctx_c.state.borrow_mut();
-                                if !move_order_item(&mut st.tiles_order, tile_idx, -1) {
-                                    return;
-                                }
-                                st.clone()
-                            };
-                            rebuild_sections(&ctx_c, &snapshot, true);
-                            render_preview(&ctx_c, &snapshot);
-                            enqueue_save(&ctx_c, snapshot);
-                        });
+                for chunk in cells.chunks_mut(2) {
+                    let row = Box::new(Orientation::Horizontal, 6);
+                    row.set_homogeneous(true);
+                    let count = chunk.len();
+                    for cell in chunk.iter() {
+                        row.append(cell);
                     }
-                    row.append(&t_up);
-
-                    let t_down = Button::with_label("↓");
-                    t_down.add_css_class("panel-zone-btn");
-                    t_down.set_sensitive(sensitive && tile_idx + 1 < total_tiles);
-                    {
-                        let ctx_c = ctx.clone();
-                        t_down.connect_clicked(move |_| {
-                            if ctx_c.syncing.get() || !ctx_c.loaded.get() {
-                                return;
-                            }
-                            let snapshot = {
-                                let mut st = ctx_c.state.borrow_mut();
-                                if !move_order_item(&mut st.tiles_order, tile_idx, 1) {
-                                    return;
-                                }
-                                st.clone()
-                            };
-                            rebuild_sections(&ctx_c, &snapshot, true);
-                            render_preview(&ctx_c, &snapshot);
-                            enqueue_save(&ctx_c, snapshot);
-                        });
+                    if count == 1 {
+                        let spacer = Box::new(Orientation::Horizontal, 0);
+                        row.append(&spacer);
                     }
-                    row.append(&t_down);
-
-                    let sw = Switch::builder()
-                        .active((spec.getter)(cfg))
-                        .valign(Align::Center)
-                        .sensitive(sensitive)
-                        .build();
-                    attach_switch_handler(ctx, &sw, spec.setter);
-                    row.append(&sw);
-
-                    sub.append(&row);
+                    grid_rows.append(&row);
                 }
+                sub.append(&grid_rows);
             }
             "sliders" => {
                 for spec in SLIDER_DISPLAY_FIELDS {
@@ -655,6 +1327,7 @@ pub fn build_control_center_card(status_cb: &StatusCallback, lang: Lang) -> Box 
         loaded: Rc::clone(&loaded),
         pending: Rc::clone(&pending),
         in_flight: Rc::clone(&in_flight),
+        active_drag: Rc::new(Cell::new(ActiveDrag::None)),
         status_cb: status_cb.clone(),
         header_bindings: Rc::clone(&header_bindings),
         preview_box: preview_box.downgrade(),
@@ -760,17 +1433,119 @@ mod tests {
     use super::*;
 
     #[test]
-    fn move_order_item_swaps_within_bounds_only() {
-        let mut items = vec!["tiles".to_string(), "sliders".to_string(), "power".to_string()];
-        assert!(!move_order_item(&mut items, 0, -1));
-        assert!(!move_order_item(&mut items, 2, 1));
-        assert!(!move_order_item(&mut items, 3, -1));
-        assert!(!move_order_item(&mut items, 1, 0));
+    fn dnd_payloads_encode_decode_and_isolate_channels() {
+        let sec = encode_section_payload("tiles");
+        let tile = encode_tile_payload("custom/term");
 
-        assert!(move_order_item(&mut items, 2, -1));
-        assert_eq!(items, vec!["tiles", "power", "sliders"]);
+        assert_eq!(sec, "cc-sec:tiles");
+        assert_eq!(tile, "cc-tile:custom/term");
+        assert_eq!(decode_section_payload(&sec), Some("tiles"));
+        assert_eq!(decode_tile_payload(&tile), Some("custom/term"));
 
-        assert!(move_order_item(&mut items, 0, 1));
-        assert_eq!(items, vec!["power", "tiles", "sliders"]);
+        // Strict channel isolation
+        assert_eq!(decode_section_payload(&tile), None);
+        assert_eq!(decode_tile_payload(&sec), None);
+        assert_eq!(decode_section_payload("cc-sec:"), None);
+        assert_eq!(decode_tile_payload("cc-tile:  "), None);
+        assert_eq!(decode_tile_payload("left:0"), None);
+    }
+
+    #[test]
+    fn dnd_reorder_ids_handles_forward_backward_noop_and_unknown() {
+        let mut items = vec![
+            "wifi".to_string(),
+            "bluetooth".to_string(),
+            "dnd".to_string(),
+            "mic".to_string(),
+        ];
+
+        assert!(dnd_reorder_ids(&mut items, "wifi", "dnd"));
+        assert_eq!(items, vec!["bluetooth", "dnd", "wifi", "mic"]);
+
+        assert!(dnd_reorder_ids(&mut items, "mic", "bluetooth"));
+        assert_eq!(items, vec!["mic", "bluetooth", "dnd", "wifi"]);
+
+        // Self-drop and unknown IDs are no-ops
+        assert!(!dnd_reorder_ids(&mut items, "dnd", "dnd"));
+        assert!(!dnd_reorder_ids(&mut items, "unknown", "wifi"));
+        assert!(!dnd_reorder_ids(&mut items, "wifi", "unknown"));
+        assert_eq!(items, vec!["mic", "bluetooth", "dnd", "wifi"]);
+    }
+
+    #[test]
+    fn custom_tile_upsert_and_delete_update_config_and_order() {
+        let mut cfg = ControlCenterConfig::default();
+
+        // Validation rejects empty label or command
+        assert!(upsert_custom_tile(
+            &mut cfg,
+            None,
+            CustomTileConfig {
+                label: "   ".to_string(),
+                command: "kitty".to_string(),
+                ..Default::default()
+            }
+        )
+        .is_err());
+        assert!(upsert_custom_tile(
+            &mut cfg,
+            None,
+            CustomTileConfig {
+                label: "Terminal".to_string(),
+                command: "  ".to_string(),
+                ..Default::default()
+            }
+        )
+        .is_err());
+
+        // Create two tiles with colliding labels
+        let id1 = upsert_custom_tile(
+            &mut cfg,
+            None,
+            CustomTileConfig {
+                label: "Terminal".to_string(),
+                icon: "󰆍".to_string(),
+                command: "kitty".to_string(),
+                enabled: true,
+            },
+        )
+        .expect("create first tile");
+        assert_eq!(id1, "terminal");
+
+        let id2 = upsert_custom_tile(
+            &mut cfg,
+            None,
+            CustomTileConfig {
+                label: "Terminal".to_string(),
+                icon: "󰆍".to_string(),
+                command: "alacritty".to_string(),
+                enabled: false,
+            },
+        )
+        .expect("create second tile");
+        assert_eq!(id2, "terminal-2");
+        assert!(cfg.tiles_order.contains(&"custom/terminal".to_string()));
+        assert!(cfg.tiles_order.contains(&"custom/terminal-2".to_string()));
+
+        // Edit first tile
+        let edited = upsert_custom_tile(
+            &mut cfg,
+            Some(&id1),
+            CustomTileConfig {
+                label: "Shell".to_string(),
+                icon: "󰄀".to_string(),
+                command: "foot".to_string(),
+                enabled: true,
+            },
+        )
+        .expect("edit tile");
+        assert_eq!(edited, "terminal");
+        assert_eq!(cfg.custom_tiles.get("terminal").map(|t| t.label.as_str()), Some("Shell"));
+
+        // Delete tile
+        assert!(delete_custom_tile(&mut cfg, "terminal"));
+        assert!(!cfg.custom_tiles.contains_key("terminal"));
+        assert!(!cfg.tiles_order.contains(&"custom/terminal".to_string()));
+        assert!(!delete_custom_tile(&mut cfg, "terminal"));
     }
 }
