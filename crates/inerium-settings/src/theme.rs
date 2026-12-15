@@ -800,6 +800,66 @@ scale slider {
 .panel-zone-btn:disabled {
     opacity: 0.4;
 }
+.panel-dnd-bar {
+    background-color: @cc_bg;
+    border: 1px solid @cc_line;
+    border-radius: 12px;
+    padding: 8px;
+}
+.panel-dnd-bar-vertical {
+    padding: 10px;
+}
+.panel-dnd-zone {
+    background-color: @cc_surface_active;
+    border: 1px solid @cc_line;
+    border-radius: 10px;
+    padding: 8px;
+    min-height: 68px;
+    transition: border-color 140ms ease, background-color 140ms ease;
+}
+.panel-dnd-zone.drop-hover {
+    border-color: @cc_primary;
+    background-color: @cc_primary_bg;
+}
+.panel-dnd-chip {
+    padding: 4px 8px;
+    border-radius: 8px;
+    background-color: @cc_surface;
+    border: 1px solid @cc_line;
+    transition: border-color 120ms ease, background-color 120ms ease, opacity 120ms ease;
+}
+.panel-dnd-chip:hover {
+    background-color: @cc_surface_hover;
+    border-color: @cc_primary_border;
+}
+.panel-dnd-chip.dragging {
+    opacity: 0.45;
+    border-color: @cc_primary;
+}
+.panel-dnd-chip.drop-hover {
+    border-color: @cc_primary;
+    background-color: @cc_primary_bg;
+}
+.panel-dnd-chip-spacer {
+    background-color: @cc_bg;
+}
+.panel-dnd-grip {
+    color: @cc_fg_muted;
+    font-size: 12px;
+    padding-right: 2px;
+}
+.panel-dnd-remove {
+    min-height: 20px;
+    min-width: 20px;
+    padding: 0 4px;
+    font-size: 10px;
+    border-radius: 6px;
+}
+.panel-dnd-remove:hover {
+    background-color: @cc_red_bg;
+    border-color: @cc_red_border;
+    color: @cc_red;
+}
 
 /* Custom Color Picker */
 .color-picker-btn {

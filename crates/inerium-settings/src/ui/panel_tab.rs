@@ -16,8 +16,8 @@ use std::time::Duration;
 
 use gtk4::prelude::*;
 use gtk4::{
-    Align, Box, Button, DropDown, Label, Orientation, PolicyType, Scale, ScrolledWindow,
-    StringList, gio, glib,
+    Align, Box, Button, DragSource, DropDown, DropTarget, Label, Orientation, PolicyType, Scale,
+    ScrolledWindow, StringList, WidgetPaintable, gio, glib,
 };
 use inerium_tools::bar::{
     BarConfig, BarPosition, DISTRO_ICONS, WINDOW_GAP_MAX, WINDOW_GAP_MIN, bar_css_path,
@@ -37,11 +37,36 @@ pub enum ZoneKind {
 }
 
 impl ZoneKind {
-    fn title(self, lang: Lang) -> &'static str {
+    fn as_str(self) -> &'static str {
         match self {
-            Self::Left => tr(lang, "Left", "Левая зона"),
-            Self::Center => tr(lang, "Center", "Центр"),
-            Self::Right => tr(lang, "Right", "Правая зона"),
+            Self::Left => "left",
+            Self::Center => "center",
+            Self::Right => "right",
+        }
+    }
+
+    fn from_str(raw: &str) -> Option<Self> {
+        match raw {
+            "left" => Some(Self::Left),
+            "center" => Some(Self::Center),
+            "right" => Some(Self::Right),
+            _ => None,
+        }
+    }
+
+    fn title(self, lang: Lang, vertical: bool) -> &'static str {
+        if vertical {
+            match self {
+                Self::Left => tr(lang, "Top", "Верх"),
+                Self::Center => tr(lang, "Middle", "Середина"),
+                Self::Right => tr(lang, "Bottom", "Низ"),
+            }
+        } else {
+            match self {
+                Self::Left => tr(lang, "Left", "Левая"),
+                Self::Center => tr(lang, "Center", "Центр"),
+                Self::Right => tr(lang, "Right", "Правая"),
+            }
         }
     }
 
@@ -62,17 +87,66 @@ impl ZoneKind {
     }
 }
 
-pub fn move_zone_item(items: &mut [String], idx: usize, delta: isize) -> bool {
-    if idx >= items.len() || delta == 0 {
+/// Encodes `(zone, idx)` as a compact DnD string payload (e.g. `"left:2"`).
+pub fn encode_dnd_payload(zone: ZoneKind, idx: usize) -> String {
+    format!("{}:{idx}", zone.as_str())
+}
+
+/// Decodes a DnD string payload produced by [`encode_dnd_payload`].
+pub fn decode_dnd_payload(raw: &str) -> Option<(ZoneKind, usize)> {
+    let (zone_raw, idx_raw) = raw.trim().split_once(':')?;
+    let zone = ZoneKind::from_str(zone_raw)?;
+    let idx = idx_raw.parse::<usize>().ok()?;
+    Some((zone, idx))
+}
+
+/// Moves a bar module from `(from_zone, from_idx)` to `(to_zone, to_idx)`.
+///
+/// - `to_idx == Some(target)` places the module at `target` (returning `false` on no-op).
+/// - `to_idx == None` appends the module to the end of `to_zone`.
+pub fn dnd_move_module(
+    cfg: &mut BarConfig,
+    from_zone: ZoneKind,
+    from_idx: usize,
+    to_zone: ZoneKind,
+    to_idx: Option<usize>,
+) -> bool {
+    let src_len = from_zone.items(cfg).len();
+    if from_zone.items(cfg).get(from_idx).is_none() {
         return false;
     }
-    let Some(target) = idx.checked_add_signed(delta) else {
-        return false;
+
+    if from_zone == to_zone {
+        let target = match to_idx {
+            Some(t) => {
+                if t > src_len || t == from_idx || (t == src_len && from_idx + 1 == src_len) {
+                    return false;
+                }
+                t
+            }
+            None => {
+                if from_idx + 1 == src_len {
+                    return false;
+                }
+                src_len
+            }
+        };
+        let items = from_zone.items_mut(cfg);
+        let item = items.remove(from_idx);
+        let insert_idx = target.min(items.len());
+        items.insert(insert_idx, item);
+        return true;
+    }
+
+    let dst_len = to_zone.items(cfg).len();
+    let insert_idx = match to_idx {
+        Some(t) if t <= dst_len => t,
+        Some(_) => return false,
+        None => dst_len,
     };
-    if target >= items.len() {
-        return false;
-    }
-    items.swap(idx, target);
+
+    let item = from_zone.items_mut(cfg).remove(from_idx);
+    to_zone.items_mut(cfg).insert(insert_idx, item);
     true
 }
 
@@ -196,7 +270,11 @@ fn save_and_reload(cfg: &BarConfig) -> Result<(), String> {
 
 #[derive(Clone)]
 struct ZoneUiRefs {
-    list_box: glib::WeakRef<Box>,
+    zone_box: glib::WeakRef<Box>,
+    title_lbl: glib::WeakRef<Label>,
+    count_lbl: glib::WeakRef<Label>,
+    chips_scroll: glib::WeakRef<ScrolledWindow>,
+    chips_box: glib::WeakRef<Box>,
     add_btn: glib::WeakRef<Button>,
 }
 
@@ -226,6 +304,7 @@ struct UiRefs {
     spacing_scale: glib::WeakRef<Scale>,
     spacing_val: glib::WeakRef<Label>,
     outputs_hint: glib::WeakRef<Label>,
+    bar_strip: glib::WeakRef<Box>,
     left_zone: ZoneUiRefs,
     center_zone: ZoneUiRefs,
     right_zone: ZoneUiRefs,
@@ -328,120 +407,275 @@ fn clear_box_children(container: &Box) {
     }
 }
 
+fn apply_dnd_drop(
+    ctx: &SharedCtx,
+    from_zone: ZoneKind,
+    from_idx: usize,
+    to_zone: ZoneKind,
+    to_idx: Option<usize>,
+) -> bool {
+    if ctx.syncing.get() || !ctx.loaded.get() {
+        return false;
+    }
+    let snapshot = {
+        let mut st = ctx.state.borrow_mut();
+        if !dnd_move_module(&mut st, from_zone, from_idx, to_zone, to_idx) {
+            return false;
+        }
+        st.clone()
+    };
+    ctx.syncing.set(true);
+    sync_zone(ctx, from_zone, &snapshot, true);
+    if from_zone != to_zone {
+        sync_zone(ctx, to_zone, &snapshot, true);
+    }
+    ctx.syncing.set(false);
+    enqueue_save(ctx, snapshot);
+    true
+}
+
+fn attach_drop_target(
+    widget: &impl IsA<gtk4::Widget>,
+    ctx: &SharedCtx,
+    to_zone: ZoneKind,
+    to_idx: Option<usize>,
+) {
+    let drop_target = DropTarget::new(glib::Type::STRING, gdk4::DragAction::MOVE);
+
+    {
+        let w_weak = widget.downgrade();
+        let ctx_c = ctx.clone();
+        drop_target.connect_enter(move |_, _, _| {
+            if ctx_c.syncing.get() || !ctx_c.loaded.get() {
+                return gdk4::DragAction::empty();
+            }
+            if let Some(w) = w_weak.upgrade() {
+                w.add_css_class("drop-hover");
+            }
+            gdk4::DragAction::MOVE
+        });
+    }
+
+    {
+        let w_weak = widget.downgrade();
+        drop_target.connect_leave(move |_| {
+            if let Some(w) = w_weak.upgrade() {
+                w.remove_css_class("drop-hover");
+            }
+        });
+    }
+
+    {
+        let w_weak = widget.downgrade();
+        let ctx_c = ctx.clone();
+        drop_target.connect_drop(move |_, value, _, _| {
+            if let Some(w) = w_weak.upgrade() {
+                w.remove_css_class("drop-hover");
+            }
+            let Ok(raw) = value.get::<String>() else {
+                return false;
+            };
+            let Some((from_zone, from_idx)) = decode_dnd_payload(&raw) else {
+                return false;
+            };
+            if from_zone == to_zone && to_idx == Some(from_idx) {
+                return true;
+            }
+            apply_dnd_drop(&ctx_c, from_zone, from_idx, to_zone, to_idx)
+        });
+    }
+
+    widget.add_controller(drop_target);
+}
+
+fn module_chip_display(
+    cfg: &BarConfig,
+    item_id: &str,
+    lang: Lang,
+) -> (&'static str, String, String) {
+    let label = format_module_label(item_id, lang);
+    if let Some(custom_id) = item_id.strip_prefix("custom/") {
+        let formatted = cfg
+            .custom
+            .get(custom_id)
+            .and_then(|c| c.format.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let (glyph, text) = match formatted {
+            Some(fmt) => ("", fmt),
+            None => ("󰆍", label),
+        };
+        let tooltip = format!("{text} ({item_id})");
+        return (glyph, text, tooltip);
+    }
+    if item_id.starts_with("group/") {
+        let tooltip = format!("{label} ({item_id})");
+        return ("󰮫", label, tooltip);
+    }
+    let (glyph, desc) = panel_dialogs::builtin_module_meta(item_id, lang);
+    let tooltip = if desc.is_empty() {
+        format!("{label} ({item_id})")
+    } else {
+        format!("{label} ({item_id}) — {desc}")
+    };
+    (glyph, label, tooltip)
+}
+
+fn build_module_chip(
+    ctx: &SharedCtx,
+    cfg: &BarConfig,
+    zone: ZoneKind,
+    idx: usize,
+    item_id: &str,
+    sensitive: bool,
+) -> Box {
+    let vertical = cfg.bar.position.is_vertical();
+    let chip = Box::new(Orientation::Horizontal, 5);
+    chip.add_css_class("panel-dnd-chip");
+    if item_id == "spacer" {
+        chip.add_css_class("panel-dnd-chip-spacer");
+    }
+    chip.set_valign(Align::Center);
+    if sensitive {
+        chip.set_cursor_from_name(Some("grab"));
+    }
+
+    let (glyph, text, tooltip) = module_chip_display(cfg, item_id, ctx.lang);
+    chip.set_tooltip_text(Some(&tooltip));
+
+    let grip = Label::new(Some("⠿"));
+    grip.add_css_class("panel-dnd-grip");
+    grip.set_valign(Align::Center);
+    chip.append(&grip);
+
+    if !glyph.is_empty() {
+        let icon_lbl = Label::new(Some(glyph));
+        icon_lbl.add_css_class("card-meta");
+        icon_lbl.set_valign(Align::Center);
+        chip.append(&icon_lbl);
+    }
+
+    let name_lbl = Label::new(Some(&text));
+    name_lbl.add_css_class("card-meta");
+    name_lbl.set_xalign(0.0);
+    if vertical {
+        name_lbl.set_hexpand(true);
+        name_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+    }
+    chip.append(&name_lbl);
+
+    let remove_btn = Button::with_label("✕");
+    remove_btn.add_css_class("panel-zone-btn");
+    remove_btn.add_css_class("panel-dnd-remove");
+    remove_btn.set_valign(Align::Center);
+    remove_btn.set_sensitive(sensitive);
+    remove_btn.set_tooltip_text(Some(tr(ctx.lang, "Remove module", "Убрать модуль")));
+    {
+        let ctx_c = ctx.clone();
+        remove_btn.connect_clicked(move |_| {
+            if ctx_c.syncing.get() || !ctx_c.loaded.get() {
+                return;
+            }
+            let snapshot = {
+                let mut st = ctx_c.state.borrow_mut();
+                if !remove_zone_item(zone.items_mut(&mut st), idx) {
+                    return;
+                }
+                st.clone()
+            };
+            ctx_c.syncing.set(true);
+            sync_zone(&ctx_c, zone, &snapshot, true);
+            ctx_c.syncing.set(false);
+            enqueue_save(&ctx_c, snapshot);
+        });
+    }
+    chip.append(&remove_btn);
+
+    let drag_source = DragSource::builder().actions(gdk4::DragAction::MOVE).build();
+    {
+        let ctx_c = ctx.clone();
+        drag_source.connect_prepare(move |_, _, _| {
+            if !sensitive || ctx_c.syncing.get() || !ctx_c.loaded.get() {
+                return None;
+            }
+            Some(gdk4::ContentProvider::for_value(
+                &encode_dnd_payload(zone, idx).to_value(),
+            ))
+        });
+    }
+    {
+        let chip_weak = chip.downgrade();
+        drag_source.connect_drag_begin(move |source, _| {
+            if let Some(w) = chip_weak.upgrade() {
+                w.add_css_class("dragging");
+                let paintable = WidgetPaintable::new(Some(&w));
+                source.set_icon(Some(&paintable), 16, 12);
+            }
+        });
+    }
+    {
+        let chip_weak = chip.downgrade();
+        drag_source.connect_drag_end(move |_, _, _| {
+            if let Some(w) = chip_weak.upgrade() {
+                w.remove_css_class("dragging");
+            }
+        });
+    }
+    chip.add_controller(drag_source);
+
+    attach_drop_target(&chip, ctx, zone, Some(idx));
+
+    chip
+}
+
 fn sync_zone(ctx: &SharedCtx, zone: ZoneKind, cfg: &BarConfig, sensitive: bool) {
     let zrefs = ctx.refs.zone_refs(zone);
     let current = zone.items(cfg);
+    let is_vertical = cfg.bar.position.is_vertical();
 
-    if let Some(list_box) = zrefs.list_box.upgrade() {
-        clear_box_children(&list_box);
+    if let Some(lbl) = zrefs.title_lbl.upgrade() {
+        lbl.set_text(zone.title(ctx.lang, is_vertical));
+    }
+    if let Some(count) = zrefs.count_lbl.upgrade() {
+        count.set_text(&current.len().to_string());
+    }
+    if let Some(scroll) = zrefs.chips_scroll.upgrade() {
+        if is_vertical {
+            scroll.set_policy(PolicyType::Never, PolicyType::Never);
+            scroll.set_propagate_natural_width(true);
+        } else {
+            scroll.set_policy(PolicyType::Automatic, PolicyType::Never);
+            scroll.set_propagate_natural_width(false);
+        }
+    }
+
+    if let Some(chips_box) = zrefs.chips_box.upgrade() {
+        chips_box.set_orientation(if is_vertical {
+            Orientation::Vertical
+        } else {
+            Orientation::Horizontal
+        });
+        chips_box.set_valign(if is_vertical {
+            Align::Fill
+        } else {
+            Align::Center
+        });
+        clear_box_children(&chips_box);
+
         if current.is_empty() {
             let empty_lbl = Label::new(Some(tr(
                 ctx.lang,
-                "No modules in this zone",
-                "В этой зоне нет модулей",
+                "Drop module here",
+                "Перетащите модуль сюда",
             )));
             empty_lbl.add_css_class("card-muted");
             empty_lbl.set_xalign(0.0);
-            list_box.append(&empty_lbl);
+            chips_box.append(&empty_lbl);
         } else {
-            let total = current.len();
             for (idx, item_id) in current.iter().enumerate() {
-                let row = Box::new(Orientation::Horizontal, 8);
-                row.add_css_class("kbd-row");
-
-                let display_label = item_id
-                    .strip_prefix("custom/")
-                    .and_then(|id| cfg.custom.get(id))
-                    .and_then(|c| c.format.as_deref())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string)
-                    .unwrap_or_else(|| format_module_label(item_id, ctx.lang));
-                let name_lbl = Label::new(Some(&display_label));
-                name_lbl.add_css_class("card-meta");
-                name_lbl.set_xalign(0.0);
-                name_lbl.set_hexpand(true);
-                name_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-                row.append(&name_lbl);
-
-                let id_badge = Label::new(Some(item_id));
-                id_badge.add_css_class("kbd-badge");
-                id_badge.set_valign(Align::Center);
-                row.append(&id_badge);
-
-                let up_btn = Button::with_label("↑");
-                up_btn.add_css_class("panel-zone-btn");
-                up_btn.set_sensitive(sensitive && idx > 0);
-                {
-                    let ctx_c = ctx.clone();
-                    up_btn.connect_clicked(move |_| {
-                        if ctx_c.syncing.get() || !ctx_c.loaded.get() {
-                            return;
-                        }
-                        let snapshot = {
-                            let mut st = ctx_c.state.borrow_mut();
-                            if !move_zone_item(zone.items_mut(&mut st), idx, -1) {
-                                return;
-                            }
-                            st.clone()
-                        };
-                        ctx_c.syncing.set(true);
-                        sync_zone(&ctx_c, zone, &snapshot, true);
-                        ctx_c.syncing.set(false);
-                        enqueue_save(&ctx_c, snapshot);
-                    });
-                }
-                row.append(&up_btn);
-
-                let down_btn = Button::with_label("↓");
-                down_btn.add_css_class("panel-zone-btn");
-                down_btn.set_sensitive(sensitive && idx + 1 < total);
-                {
-                    let ctx_c = ctx.clone();
-                    down_btn.connect_clicked(move |_| {
-                        if ctx_c.syncing.get() || !ctx_c.loaded.get() {
-                            return;
-                        }
-                        let snapshot = {
-                            let mut st = ctx_c.state.borrow_mut();
-                            if !move_zone_item(zone.items_mut(&mut st), idx, 1) {
-                                return;
-                            }
-                            st.clone()
-                        };
-                        ctx_c.syncing.set(true);
-                        sync_zone(&ctx_c, zone, &snapshot, true);
-                        ctx_c.syncing.set(false);
-                        enqueue_save(&ctx_c, snapshot);
-                    });
-                }
-                row.append(&down_btn);
-
-                let remove_btn = Button::with_label("✕");
-                remove_btn.add_css_class("panel-zone-btn");
-                remove_btn.set_sensitive(sensitive);
-                {
-                    let ctx_c = ctx.clone();
-                    remove_btn.connect_clicked(move |_| {
-                        if ctx_c.syncing.get() || !ctx_c.loaded.get() {
-                            return;
-                        }
-                        let snapshot = {
-                            let mut st = ctx_c.state.borrow_mut();
-                            if !remove_zone_item(zone.items_mut(&mut st), idx) {
-                                return;
-                            }
-                            st.clone()
-                        };
-                        ctx_c.syncing.set(true);
-                        sync_zone(&ctx_c, zone, &snapshot, true);
-                        ctx_c.syncing.set(false);
-                        enqueue_save(&ctx_c, snapshot);
-                    });
-                }
-                row.append(&remove_btn);
-
-                list_box.append(&row);
+                let chip = build_module_chip(ctx, cfg, zone, idx, item_id, sensitive);
+                chips_box.append(&chip);
             }
         }
     }
@@ -555,6 +789,20 @@ fn sync_all_ui(ctx: &SharedCtx, cfg: &BarConfig, sensitive: Option<bool>) {
         hint.set_visible(!cfg.outputs.is_empty());
     }
 
+    if let Some(strip) = ctx.refs.bar_strip.upgrade() {
+        strip.set_orientation(if is_vertical {
+            Orientation::Vertical
+        } else {
+            Orientation::Horizontal
+        });
+        strip.set_homogeneous(!is_vertical);
+        if is_vertical {
+            strip.add_css_class("panel-dnd-bar-vertical");
+        } else {
+            strip.remove_css_class("panel-dnd-bar-vertical");
+        }
+    }
+
     sync_zone(ctx, ZoneKind::Left, cfg, set_sens);
     sync_zone(ctx, ZoneKind::Center, cfg, set_sens);
     sync_zone(ctx, ZoneKind::Right, cfg, set_sens);
@@ -620,31 +868,60 @@ fn connect_position_btn(btn: &Button, pos: BarPosition, ctx: &SharedCtx) {
     });
 }
 
-fn build_zone_subcard(parent: &Box, zone: ZoneKind, lang: Lang) -> ZoneUiRefs {
-    let sub = Box::new(Orientation::Vertical, 8);
-    sub.add_css_class("setup-subcard");
+fn build_zone_panel(parent: &Box, zone: ZoneKind, lang: Lang) -> ZoneUiRefs {
+    let zone_box = Box::new(Orientation::Vertical, 6);
+    zone_box.add_css_class("panel-dnd-zone");
+    zone_box.set_hexpand(true);
 
-    let header = Box::new(Orientation::Horizontal, 8);
-    let title = Label::new(Some(zone.title(lang)));
-    title.add_css_class("section-label");
-    title.set_xalign(0.0);
-    title.set_hexpand(true);
-    header.append(&title);
+    let header = Box::new(Orientation::Horizontal, 6);
+    let title_lbl = Label::new(Some(zone.title(lang, false)));
+    title_lbl.add_css_class("section-label");
+    title_lbl.set_xalign(0.0);
+    title_lbl.set_hexpand(true);
+    title_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+    header.append(&title_lbl);
 
-    let add_btn = Button::with_label(tr(lang, "+ Add", "+ Добавить"));
-    add_btn.add_css_class("flat-btn");
+    let count_lbl = Label::new(Some("0"));
+    count_lbl.add_css_class("kbd-badge");
+    count_lbl.set_valign(Align::Center);
+    header.append(&count_lbl);
+
+    let add_btn = Button::with_label("+");
+    add_btn.add_css_class("panel-zone-btn");
     add_btn.set_valign(Align::Center);
+    add_btn.set_tooltip_text(Some(tr(lang, "Add module", "Добавить модуль")));
     add_btn.set_sensitive(false);
     header.append(&add_btn);
-    sub.append(&header);
+    zone_box.append(&header);
 
-    let list_box = Box::new(Orientation::Vertical, 6);
-    sub.append(&list_box);
-    parent.append(&sub);
+    let chips_scroll = ScrolledWindow::builder()
+        .hscrollbar_policy(PolicyType::Automatic)
+        .vscrollbar_policy(PolicyType::Never)
+        .propagate_natural_height(true)
+        .propagate_natural_width(false)
+        .hexpand(true)
+        .build();
+
+    let chips_box = Box::new(Orientation::Horizontal, 6);
+    chips_box.set_valign(Align::Center);
+    chips_scroll.set_child(Some(&chips_box));
+    zone_box.append(&chips_scroll);
+
+    parent.append(&zone_box);
 
     ZoneUiRefs {
-        list_box: list_box.downgrade(),
+        zone_box: zone_box.downgrade(),
+        title_lbl: title_lbl.downgrade(),
+        count_lbl: count_lbl.downgrade(),
+        chips_scroll: chips_scroll.downgrade(),
+        chips_box: chips_box.downgrade(),
         add_btn: add_btn.downgrade(),
+    }
+}
+
+fn connect_zone_dnd(ctx: &SharedCtx, zone: ZoneKind) {
+    if let Some(zone_box) = ctx.refs.zone_refs(zone).zone_box.upgrade() {
+        attach_drop_target(&zone_box, ctx, zone, None);
     }
 }
 
@@ -686,6 +963,7 @@ fn connect_zone_add(ctx: &SharedCtx, zone: ZoneKind) {
         let parent = btn.root().and_then(|r| r.downcast::<gtk4::Window>().ok());
         let cfg_snapshot = ctx_c.state.borrow().clone();
         let current_items = zone.items(&cfg_snapshot).to_vec();
+        let is_vertical = cfg_snapshot.bar.position.is_vertical();
 
         let ctx_select = ctx_c.clone();
         let ctx_create = ctx_c.clone();
@@ -693,7 +971,7 @@ fn connect_zone_add(ctx: &SharedCtx, zone: ZoneKind) {
 
         panel_dialogs::open_add_module_dialog(
             parent.as_ref(),
-            zone.title(ctx_c.lang),
+            zone.title(ctx_c.lang, is_vertical),
             &cfg_snapshot,
             &current_items,
             ctx_c.lang,
@@ -885,7 +1163,7 @@ pub fn build_panel_tab(status_cb: StatusCallback, lang: Lang) -> ScrolledWindow 
 
     root.append(&geom_card);
 
-    // 2. Modules by Zone Card
+    // 2. Modules by Zone Card (Visual DnD Bar Strip)
     let zones_card = Box::new(Orientation::Vertical, 10);
     zones_card.add_css_class("setup-card");
 
@@ -894,9 +1172,24 @@ pub fn build_panel_tab(status_cb: StatusCallback, lang: Lang) -> ScrolledWindow 
     zones_title.set_xalign(0.0);
     zones_card.append(&zones_title);
 
-    let left_zone = build_zone_subcard(&zones_card, ZoneKind::Left, lang);
-    let center_zone = build_zone_subcard(&zones_card, ZoneKind::Center, lang);
-    let right_zone = build_zone_subcard(&zones_card, ZoneKind::Right, lang);
+    let zones_hint = Label::new(Some(tr(
+        lang,
+        "Drag modules to reorder or move between zones",
+        "Перетаскивайте модули для сортировки и переноса между зонами",
+    )));
+    zones_hint.add_css_class("card-muted");
+    zones_hint.set_xalign(0.0);
+    zones_hint.set_wrap(true);
+    zones_card.append(&zones_hint);
+
+    let bar_strip = Box::new(Orientation::Horizontal, 8);
+    bar_strip.add_css_class("panel-dnd-bar");
+    bar_strip.set_homogeneous(true);
+
+    let left_zone = build_zone_panel(&bar_strip, ZoneKind::Left, lang);
+    let center_zone = build_zone_panel(&bar_strip, ZoneKind::Center, lang);
+    let right_zone = build_zone_panel(&bar_strip, ZoneKind::Right, lang);
+    zones_card.append(&bar_strip);
 
     root.append(&zones_card);
 
@@ -977,6 +1270,7 @@ pub fn build_panel_tab(status_cb: StatusCallback, lang: Lang) -> ScrolledWindow 
         spacing_scale: spacing_scale.downgrade(),
         spacing_val: spacing_val.downgrade(),
         outputs_hint: outputs_hint.downgrade(),
+        bar_strip: bar_strip.downgrade(),
         left_zone,
         center_zone,
         right_zone,
@@ -1043,10 +1337,11 @@ pub fn build_panel_tab(status_cb: StatusCallback, lang: Lang) -> ScrolledWindow 
         c.bar.spacing = v.clamp(0, 24);
     });
 
-    // Zone "+ Add" handlers
-    connect_zone_add(&ctx, ZoneKind::Left);
-    connect_zone_add(&ctx, ZoneKind::Center);
-    connect_zone_add(&ctx, ZoneKind::Right);
+    // Zone "+ Add" & DnD drop handlers
+    for zone in [ZoneKind::Left, ZoneKind::Center, ZoneKind::Right] {
+        connect_zone_add(&ctx, zone);
+        connect_zone_dnd(&ctx, zone);
+    }
 
     // Open bar.toml
     {
@@ -1199,21 +1494,84 @@ mod tests {
     use super::*;
 
     #[test]
-    fn move_zone_item_handles_bounds_and_swaps() {
-        let mut items = vec!["a".to_string(), "b".to_string(), "c".to_string()];
-        assert!(!move_zone_item(&mut items, 0, -1));
-        assert!(!move_zone_item(&mut items, 2, 1));
-        assert!(!move_zone_item(&mut items, 3, -1));
-        assert!(!move_zone_item(&mut items, 1, 0));
+    fn dnd_payload_roundtrip_and_malformed_input() {
+        for (zone, idx, expected) in [
+            (ZoneKind::Left, 0, "left:0"),
+            (ZoneKind::Center, 3, "center:3"),
+            (ZoneKind::Right, 12, "right:12"),
+        ] {
+            let encoded = encode_dnd_payload(zone, idx);
+            assert_eq!(encoded, expected);
+            assert_eq!(decode_dnd_payload(&encoded), Some((zone, idx)));
+        }
 
-        assert!(move_zone_item(&mut items, 1, -1));
-        assert_eq!(items, vec!["b", "a", "c"]);
+        assert_eq!(decode_dnd_payload("  center:2 \n"), Some((ZoneKind::Center, 2)));
+        assert_eq!(decode_dnd_payload(""), None);
+        assert_eq!(decode_dnd_payload("left"), None);
+        assert_eq!(decode_dnd_payload("top:0"), None);
+        assert_eq!(decode_dnd_payload("left:-1"), None);
+        assert_eq!(decode_dnd_payload("left:abc"), None);
+        assert_eq!(decode_dnd_payload("left:1:2"), None);
+    }
 
-        assert!(move_zone_item(&mut items, 1, 1));
-        assert_eq!(items, vec!["b", "c", "a"]);
+    #[test]
+    fn dnd_move_module_intra_zone_reorders_and_detects_noops() {
+        let mut cfg = BarConfig {
+            left: vec!["a".into(), "b".into(), "c".into()],
+            ..Default::default()
+        };
 
-        let mut empty: Vec<String> = Vec::new();
-        assert!(!move_zone_item(&mut empty, 0, 1));
+        // Forward move (from_idx < target)
+        assert!(dnd_move_module(&mut cfg, ZoneKind::Left, 0, ZoneKind::Left, Some(2)));
+        assert_eq!(cfg.left, vec!["b", "c", "a"]);
+
+        // Forward move to adjacent slot (from_idx = 0 -> target = 1)
+        assert!(dnd_move_module(&mut cfg, ZoneKind::Left, 0, ZoneKind::Left, Some(1)));
+        assert_eq!(cfg.left, vec!["c", "b", "a"]);
+
+        // Backward move (from_idx > target)
+        assert!(dnd_move_module(&mut cfg, ZoneKind::Left, 2, ZoneKind::Left, Some(0)));
+        assert_eq!(cfg.left, vec!["a", "c", "b"]);
+
+        // Same position drop is a no-op
+        assert!(!dnd_move_module(&mut cfg, ZoneKind::Left, 1, ZoneKind::Left, Some(1)));
+        assert_eq!(cfg.left, vec!["a", "c", "b"]);
+
+        // Append to end via None
+        assert!(dnd_move_module(&mut cfg, ZoneKind::Left, 0, ZoneKind::Left, None));
+        assert_eq!(cfg.left, vec!["c", "b", "a"]);
+
+        // Append last item to end is a no-op
+        assert!(!dnd_move_module(&mut cfg, ZoneKind::Left, 2, ZoneKind::Left, None));
+        assert_eq!(cfg.left, vec!["c", "b", "a"]);
+    }
+
+    #[test]
+    fn dnd_move_module_cross_zone_and_bounds_safety() {
+        let mut cfg = BarConfig {
+            left: vec!["launcher".into(), "workspaces".into()],
+            center: Vec::new(),
+            right: vec!["clock".into(), "power".into()],
+            ..Default::default()
+        };
+
+        // Move into empty zone via None
+        assert!(dnd_move_module(&mut cfg, ZoneKind::Left, 1, ZoneKind::Center, None));
+        assert_eq!(cfg.left, vec!["launcher"]);
+        assert_eq!(cfg.center, vec!["workspaces"]);
+
+        // Move to specific index in another zone
+        assert!(dnd_move_module(&mut cfg, ZoneKind::Center, 0, ZoneKind::Right, Some(1)));
+        assert!(cfg.center.is_empty());
+        assert_eq!(cfg.right, vec!["clock", "workspaces", "power"]);
+
+        // Out-of-bounds source or target indices safely return false
+        assert!(!dnd_move_module(&mut cfg, ZoneKind::Left, 5, ZoneKind::Right, None));
+        assert!(!dnd_move_module(&mut cfg, ZoneKind::Center, 0, ZoneKind::Right, None));
+        assert!(!dnd_move_module(&mut cfg, ZoneKind::Left, 0, ZoneKind::Left, Some(99)));
+        assert!(!dnd_move_module(&mut cfg, ZoneKind::Left, 0, ZoneKind::Right, Some(99)));
+        assert_eq!(cfg.left, vec!["launcher"]);
+        assert_eq!(cfg.right, vec!["clock", "workspaces", "power"]);
     }
 
     #[test]
