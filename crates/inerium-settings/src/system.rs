@@ -1,13 +1,11 @@
 use std::fs;
-use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Command;
 
 use crate::model::{
-    FirstLoginStep, HyprMonitor, IdleConfig, InputOverrides, MonitorConfig, SetupPaths, StepStatus,
+    HyprMonitor, IdleConfig, InputOverrides, MonitorConfig, SetupPaths,
     atomic_write, extract_gestures_lua, generate_hypridle_conf, generate_hypridle_dropin,
     generate_inputs_lua, generate_inputs_lua_with_gestures, generate_monitors_lua,
-    list_executable_steps, mark_step_done, merge_for_save, parse_hypr_monitors_json,
-    parse_monitors_lua, step_done_marker,
+    merge_for_save, parse_hypr_monitors_json, parse_monitors_lua,
 };
 
 pub fn query_hypr_monitors() -> Result<Vec<HyprMonitor>, String> {
@@ -328,63 +326,8 @@ pub fn reset_power_overrides(paths: &SetupPaths) -> Result<(), String> {
     run_systemctl_user(&["restart", "hypridle.service"])
 }
 
-pub fn run_step_check(step_path: &Path) -> bool {
-    let Ok(mut child) = Command::new(step_path)
-        .arg("--check")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-    else {
-        return false;
-    };
-
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => return status.success(),
-            Ok(None) => {
-                if std::time::Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return false;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(25));
-            }
-            Err(_) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return false;
-            }
-        }
-    }
-}
-
-pub fn evaluate_steps(paths: &SetupPaths) -> Vec<FirstLoginStep> {
-    let steps_dir = paths.first_login_steps_dir();
-    let state_dir = paths.first_login_state_dir();
-    let mut steps = list_executable_steps(&steps_dir);
-
-    for step in &mut steps {
-        let marker = step_done_marker(&state_dir, &step.id);
-        if marker.exists() {
-            step.status = StepStatus::Configured;
-        } else if run_step_check(&step.path) {
-            let _ = mark_step_done(&state_dir, &step.id);
-            step.status = StepStatus::Configured;
-        } else {
-            step.status = StepStatus::Pending;
-        }
-    }
-
-    steps
-}
-
-pub fn should_open_autostart(paths: &SetupPaths) -> (bool, bool) {
-    if paths.setup_done_path().exists() {
-        return (false, false);
-    }
-    (true, false)
+pub fn should_open_autostart(paths: &SetupPaths) -> bool {
+    !paths.setup_done_path().exists()
 }
 
 #[cfg(test)]
@@ -402,21 +345,10 @@ mod tests {
             state_home: base.join(".local/state"),
         };
 
-        // Even with a pending step in first-login.d, once setup.done exists, autostart stays closed
-        let step_dir = paths.first_login_steps_dir();
-        std::fs::create_dir_all(&step_dir).unwrap();
-        let step = step_dir.join("99-test-step");
-        std::fs::write(&step, "#!/bin/sh\nexit 1\n").unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&step, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
-
-        assert_eq!(should_open_autostart(&paths), (true, false));
+        assert!(should_open_autostart(&paths));
 
         mark_setup_done(&paths).unwrap();
-        assert_eq!(should_open_autostart(&paths), (false, false));
+        assert!(!should_open_autostart(&paths));
 
         let _ = std::fs::remove_dir_all(&base);
     }

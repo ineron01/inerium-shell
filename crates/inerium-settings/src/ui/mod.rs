@@ -19,11 +19,7 @@ use gtk4::{
 };
 
 use crate::i18n::{Lang, tr};
-use crate::model::{
-    FirstLoginStep, SetupPaths, StepStatus, apply_system_language, list_executable_steps,
-    mark_setup_done,
-};
-use crate::system::evaluate_steps;
+use crate::model::{SetupPaths, apply_system_language, mark_setup_done};
 
 #[derive(Clone)]
 pub struct StatusCallback {
@@ -290,32 +286,7 @@ fn build_shell(
     let tab_input_btn = make_sidebar_btn(tr(lang, "󰌌  Input & Keybinds", "󰌌  Ввод и хоткеи"));
     let tab_power_btn = make_sidebar_btn(tr(lang, "󰁹  Power & Hardware", "󰁹  Питание и железо"));
 
-    let initial_steps = list_executable_steps(&paths.first_login_steps_dir());
-    let initial_pending = initial_steps
-        .iter()
-        .filter(|s| {
-            let is_optional =
-                s.id.contains("gdrive") || s.id.contains("rclone") || s.id.contains("novpn");
-            s.status == StepStatus::Pending && !is_optional
-        })
-        .count();
-    let has_steps = !initial_steps.is_empty();
-
-    let mod_label_text = tr(lang, "󰌆  Modules", "󰌆  Модули");
-    let tab_modules_btn = Button::new();
-    tab_modules_btn.add_css_class("sidebar-btn");
-    tab_modules_btn.set_tooltip_text(Some(mod_label_text));
-    let mod_btn_inner = Box::new(Orientation::Horizontal, 6);
-    let mod_btn_lbl = Label::new(Some(mod_label_text));
-    mod_btn_lbl.set_xalign(0.0);
-    mod_btn_lbl.set_hexpand(true);
-    mod_btn_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-    let int_badge = Label::new(Some(&initial_pending.to_string()));
-    int_badge.add_css_class("setup-badge");
-    int_badge.set_visible(initial_pending > 0);
-    mod_btn_inner.append(&mod_btn_lbl);
-    mod_btn_inner.append(&int_badge);
-    tab_modules_btn.set_child(Some(&mod_btn_inner));
+    let tab_modules_btn = make_sidebar_btn(tr(lang, "󰌆  Modules", "󰌆  Модули"));
 
     let tab_system_btn = make_sidebar_btn(tr(lang, "󰒓  System", "󰒓  Система"));
 
@@ -374,40 +345,17 @@ fn build_shell(
     let (power_page, save_power) =
         power::build_power_tab(paths.clone(), status_cb.clone(), lang);
 
-    let active_vte_step: Rc<RefCell<Option<FirstLoginStep>>> = Rc::new(RefCell::new(None));
-    let (modules_page, update_steps_cb) = integrations::build_integrations_tab(
+    let modules_page = integrations::build_integrations_tab(
         paths.clone(),
-        initial_steps,
-        active_vte_step.clone(),
         status_cb.clone(),
         lang,
-        {
-            let int_badge = int_badge.clone();
-            move |pending| {
-                int_badge.set_text(&pending.to_string());
-                int_badge.set_visible(pending > 0);
-            }
-        },
     );
-
-    // Evaluate first-login step statuses asynchronously without blocking UI startup
-    if has_steps {
-        let paths_bg = paths.clone();
-        let update_steps_c = update_steps_cb.clone();
-        glib::MainContext::default().spawn_local(async move {
-            let evaluated = gio::spawn_blocking(move || evaluate_steps(&paths_bg))
-                .await
-                .unwrap_or_default();
-            update_steps_c(evaluated);
-        });
-    }
 
     let system_page = system_tab::build_system_tab(
         win.clone(),
         paths.clone(),
         status_cb.clone(),
         lang,
-        active_vte_step,
         rebuild_ref,
     );
 

@@ -1,8 +1,6 @@
 use std::cell::RefCell;
 
-use gdk4::RGBA;
 use gio::prelude::*;
-use vte4::prelude::*;
 
 thread_local! {
     static CSS_PROVIDER: RefCell<Option<gtk4::CssProvider>> = const { RefCell::new(None) };
@@ -24,27 +22,10 @@ fn config_inerium_dir() -> std::path::PathBuf {
 }
 
 pub use inerium_theme::{
-    compute_vte_palette, is_dark_theme, Rgba,
+    is_dark_theme,
     DRAGON_VARS as FALLBACK_DRAGON_VARS, LOTUS_VARS as FALLBACK_LIGHT_VARS,
     THEME_ALIASES,
 };
-
-pub fn vte_palette() -> (RGBA, RGBA, [RGBA; 16]) {
-    let current_id = inerium_theme::get_current_theme_id();
-    let theme_cfg = inerium_theme::load_theme_by_id(&current_id)
-        .unwrap_or_else(|_| inerium_theme::get_fallback_theme(is_dark_theme()));
-
-    let (fg, bg, colors) = compute_vte_palette(&theme_cfg.palette);
-    let to_gdk = |r: Rgba| RGBA::new(r.0 as f32 / 255.0, r.1 as f32 / 255.0, r.2 as f32 / 255.0, r.3 as f32 / 255.0);
-    let pal = std::array::from_fn(|i| to_gdk(colors[i]));
-    (to_gdk(fg), to_gdk(bg), pal)
-}
-
-pub fn update_terminal_palette(terminal: &vte4::Terminal) {
-    let (fg, bg, pal) = vte_palette();
-    let pal_refs: Vec<&gdk4::RGBA> = pal.iter().collect();
-    terminal.set_colors(Some(&fg), Some(&bg), &pal_refs);
-}
 
 pub fn get_setup_css() -> String {
     let is_dark = is_dark_theme();
@@ -649,14 +630,6 @@ scrollbar slider:hover {
     color: @cc_fg_subtle;
 }
 
-/* VTE Terminal Drawer */
-.vte-frame {
-    background-color: @cc_bg;
-    border: 1px solid @cc_primary_border;
-    border-radius: 12px;
-    padding: 10px;
-}
-
 /* Sliders */
 scale trough {
     min-height: 6px;
@@ -937,15 +910,5 @@ mod tests {
         assert!(css.contains("window.setup-window"));
         assert!(css.contains(".setup-card"));
         assert!(css.contains(".btn-primary"));
-    }
-
-    #[test]
-    fn test_vte_palette_returns_valid_palette() {
-        let (fg, bg, pal) = vte_palette();
-        assert_eq!(pal.len(), 16);
-        // Ensure colors are initialized and not all transparent
-        assert!(fg.alpha() > 0.0);
-        assert!(bg.alpha() > 0.0);
-        assert!(pal[0].alpha() > 0.0);
     }
 }

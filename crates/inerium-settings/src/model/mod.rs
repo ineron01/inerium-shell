@@ -3,7 +3,6 @@ pub mod cursor_fonts;
 pub mod hardware;
 pub mod locale;
 pub mod monitors;
-pub mod steps;
 
 use std::fs;
 use std::io::Write;
@@ -14,7 +13,6 @@ pub use cursor_fonts::*;
 pub use hardware::*;
 pub use locale::*;
 pub use monitors::*;
-pub use steps::*;
 
 #[derive(Debug, Clone)]
 pub struct SetupPaths {
@@ -105,17 +103,27 @@ impl SetupPaths {
         self.config_home.join("user-dirs.locale")
     }
 
-    pub fn first_login_steps_dir(&self) -> PathBuf {
-        self.config_home.join("inerium/first-login.d")
-    }
-
-    pub fn first_login_state_dir(&self) -> PathBuf {
-        self.state_home.join("inerium/first-login")
-    }
-
     pub fn setup_done_path(&self) -> PathBuf {
         self.state_home.join("inerium/setup.done")
     }
+}
+
+pub fn mark_setup_done(paths: &SetupPaths) -> Result<(), String> {
+    atomic_write(&paths.setup_done_path(), "done\n")
+}
+
+pub fn reset_all_markers(paths: &SetupPaths) -> Result<(), String> {
+    let setup_done = paths.setup_done_path();
+    if setup_done.exists() || setup_done.is_symlink() {
+        fs::remove_file(&setup_done)
+            .map_err(|e| format!("Failed to remove {}: {e}", setup_done.display()))?;
+    }
+    let legacy_first_login = paths.state_home.join("inerium/first-login");
+    if legacy_first_login.exists() && !legacy_first_login.is_symlink() {
+        fs::remove_dir_all(&legacy_first_login)
+            .map_err(|e| format!("Failed to remove {}: {e}", legacy_first_login.display()))?;
+    }
+    Ok(())
 }
 
 pub fn atomic_write(path: &Path, content: &str) -> Result<(), String> {
@@ -435,15 +443,6 @@ listener {
     }
 
     #[test]
-    fn wallpaper_parsing_and_step_metadata() {
-        let script = "#!/usr/bin/env bash\n# Title: GitHub — auth\n# Title[ru]: GitHub — вход\n# Mode: gui\necho ok\n";
-        let (title, title_ru, mode) = parse_step_metadata(Path::new("10-github"), script);
-        assert_eq!(title, "GitHub — auth");
-        assert_eq!(title_ru, Some("GitHub — вход".to_string()));
-        assert_eq!(mode, StepMode::Gui);
-    }
-
-    #[test]
     fn markers_and_atomic_write_in_tempdir() {
         let base = std::env::temp_dir().join(format!("inerium_setup_test_{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
@@ -457,13 +456,10 @@ listener {
         assert_eq!(read_workspaces_count(&paths.workspaces_count_path()), 6);
 
         mark_setup_done(&paths).unwrap();
-        mark_step_done(&paths.first_login_state_dir(), "10-github").unwrap();
         assert!(paths.setup_done_path().exists());
-        assert!(step_done_marker(&paths.first_login_state_dir(), "10-github").exists());
 
         reset_all_markers(&paths).unwrap();
         assert!(!paths.setup_done_path().exists());
-        assert!(!paths.first_login_state_dir().exists());
 
         let _ = fs::remove_dir_all(&base);
     }

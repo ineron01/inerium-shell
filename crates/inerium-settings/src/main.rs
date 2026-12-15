@@ -42,8 +42,8 @@ fn print_usage() {
         "Usage: inerium-settings [OPTIONS]\n\
          \n\
          Options:\n\
-           --autostart            Open setup only if wizard or first-login.d steps are pending\n\
-           --reset                Reset first-login and wizard completion markers\n\
+           --autostart            Open setup only if setup.done is not present\n\
+           --reset                Reset setup completion markers\n\
            --tab <name>           Open specific tab (displays | appearance | panel | input | power | modules | system)\n\
            -h, --help             Show this help"
     );
@@ -92,13 +92,8 @@ fn main() -> glib::ExitCode {
         }
     }
 
-    let mut autostart_only_integrations = false;
-    if autostart {
-        let (should_open, only_integrations) = should_open_autostart(&paths);
-        if !should_open {
-            return glib::ExitCode::SUCCESS;
-        }
-        autostart_only_integrations = only_integrations;
+    if autostart && !should_open_autostart(&paths) {
+        return glib::ExitCode::SUCCESS;
     }
 
     let app = Application::builder()
@@ -144,15 +139,7 @@ fn main() -> glib::ExitCode {
             );
         }
 
-        let initial_tab = requested_tab.or_else(|| {
-            if autostart_only_integrations {
-                Some("modules".to_string())
-            } else {
-                None
-            }
-        });
-
-        let (win, select_tab) = ui::build_main_window(app, paths.clone(), autostart, initial_tab);
+        let (win, select_tab) = ui::build_main_window(app, paths.clone(), autostart, requested_tab);
         *tab_cb.borrow_mut() = Some(select_tab);
         win.present();
         glib::ExitCode::SUCCESS

@@ -18,7 +18,7 @@ use inerium_tools::tools::updates::{
 
 use crate::i18n::{Lang, tr};
 use crate::model::{
-    BrowserEntry, EDITOR_CANDIDATES, FILE_MANAGER_CANDIDATES, FirstLoginStep, SetupPaths,
+    BrowserEntry, EDITOR_CANDIDATES, FILE_MANAGER_CANDIDATES, SetupPaths,
     TERMINAL_CANDIDATES, VariablesApps, apply_system_language, detect_installed_options,
     discover_browsers, get_default_browser, parse_variables_lua, save_variables_apps,
     set_default_browser,
@@ -86,7 +86,6 @@ pub fn build_system_tab(
     paths: SetupPaths,
     status_cb: StatusCallback,
     lang: Lang,
-    active_vte_step: Rc<RefCell<Option<FirstLoginStep>>>,
     rebuild_ref: RebuildWeakCb,
 ) -> ScrolledWindow {
     let scroll = ScrolledWindow::builder()
@@ -142,18 +141,8 @@ pub fn build_system_tab(
     for (btn, target_lang) in [(btn_en, Lang::En), (btn_ru, Lang::Ru)] {
         let rebuild_ref = rebuild_ref.clone();
         let paths_l = paths.clone();
-        let active_vte_c = active_vte_step.clone();
-        let status_cb_l = status_cb.clone();
         btn.connect_clicked(move |_| {
             if target_lang == lang {
-                return;
-            }
-            if active_vte_c.borrow().is_some() {
-                status_cb_l.warn(tr(
-                    lang,
-                    "Stop or finish the running terminal step before switching language",
-                    "Остановите или завершите шаг в терминале перед сменой языка",
-                ));
                 return;
             }
             if let Some(rc_cb) = rebuild_ref.upgrade()
