@@ -302,19 +302,30 @@ fn probe_modules(paths: &SetupPaths) -> ModulesSnapshot {
         .collect();
 
     let quick_share_client = inerium_tools::desktop::detect_quick_share_client();
+    if quick_share_client.is_some() {
+        let _ = inerium_tools::desktop::sync_quick_share_kio_if_enabled(quick_share_client);
+    }
     let quick_share_kio_enabled = inerium_tools::desktop::is_quick_share_kio_enabled();
     let has_flatpak = command_in_path("flatpak");
     let installed_qs_sys_pkg = if has_pacman {
-        ["packet", "rquickshare-x-bin", "rquickshare-next-git"]
-            .into_iter()
-            .find(|pkg| {
-                Command::new("pacman")
-                    .args(["-Q", pkg])
-                    .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null())
-                    .status()
-                    .is_ok_and(|s| s.success())
-            })
+        [
+            "packet",
+            "rquickshare-x-bin",
+            "rquickshare-x",
+            "rquickshare-next-git",
+            "rquickshare-next",
+            "rquickshare-bin",
+            "rquickshare",
+        ]
+        .into_iter()
+        .find(|pkg| {
+            Command::new("pacman")
+                .args(["-Q", pkg])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success())
+        })
     } else {
         None
     };
@@ -627,11 +638,12 @@ fn build_quick_share_subcard(
     title.set_hexpand(true);
     header.append(&title);
 
-    let status_text = match snapshot.quick_share_client {
-        Some(client) => client.display_name().to_string(),
-        None => tr(lang, "Not installed", "Не установлен").to_string(),
+    let status_text = if snapshot.quick_share_client.is_some() {
+        tr(lang, "Installed", "Установлен")
+    } else {
+        tr(lang, "Not installed", "Не установлен")
     };
-    let badge = Label::new(Some(&status_text));
+    let badge = Label::new(Some(status_text));
     badge.add_css_class("pill");
     badge.add_css_class(if snapshot.quick_share_client.is_some() {
         "pill-ok"
@@ -642,11 +654,25 @@ fn build_quick_share_subcard(
     header.append(&badge);
     sub.append(&header);
 
-    let desc = Label::new(Some(tr(
-        lang,
-        "Wireless file sharing with Android devices (Quick Share / Nearby Share).",
-        "Беспроводная передача файлов с Android-устройствами (Quick Share / Nearby Share).",
-    )));
+    let desc_text = match snapshot.quick_share_client {
+        Some(client) => match lang {
+            Lang::En => format!(
+                "Wireless file sharing with Android devices (detected: {}).",
+                client.display_name()
+            ),
+            Lang::Ru => format!(
+                "Беспроводная передача файлов с Android-устройствами (клиент: {}).",
+                client.display_name()
+            ),
+        },
+        None => tr(
+            lang,
+            "Wireless file sharing with Android devices (Quick Share / Nearby Share).",
+            "Беспроводная передача файлов с Android-устройствами (Quick Share / Nearby Share).",
+        )
+        .to_string(),
+    };
+    let desc = Label::new(Some(&desc_text));
     desc.add_css_class("card-meta");
     desc.set_xalign(0.0);
     desc.set_wrap(true);
@@ -672,6 +698,16 @@ fn build_quick_share_subcard(
     );
     kio_row.append(&kio_sw);
     sub.append(&kio_row);
+
+    let kio_hint = Label::new(Some(tr(
+        lang,
+        "Tip: right-click a file in Dolphin (“Send via Quick Share” or under “Actions”).",
+        "Подсказка: ПКМ по файлу в Dolphin («Отправить через Quick Share» или в «Действия»).",
+    )));
+    kio_hint.add_css_class("card-muted");
+    kio_hint.set_xalign(0.0);
+    kio_hint.set_wrap(true);
+    sub.append(&kio_hint);
 
     let syncing_kio = Rc::new(Cell::new(false));
     let sub_weak = sub.downgrade();
@@ -736,7 +772,7 @@ fn build_quick_share_subcard(
     btn_row.set_halign(Align::End);
 
     if let Some(client) = snapshot.quick_share_client {
-        let open_btn = Button::with_label(tr(lang, "Open", "Открыть"));
+        let open_btn = Button::with_label(tr(lang, "Launch", "Запустить"));
         open_btn.add_css_class("btn-secondary");
         {
             let status_c = status_cb.clone();
@@ -771,7 +807,12 @@ fn build_quick_share_subcard(
                     inerium_tools::desktop::QuickShareClient::PacketFlatpak => {
                         Some("flatpak uninstall -y io.github.nozwock.Packet".to_string())
                     }
+                    inerium_tools::desktop::QuickShareClient::RQuickShareFlatpak(app_id) => {
+                        Some(format!("flatpak uninstall -y {app_id}"))
+                    }
                     inerium_tools::desktop::QuickShareClient::PacketNative
+                    | inerium_tools::desktop::QuickShareClient::RQuickShareX
+                    | inerium_tools::desktop::QuickShareClient::RQuickShareNext
                     | inerium_tools::desktop::QuickShareClient::RQuickShare => {
                         sys_pkg.map(|pkg| format!("sudo pacman -Rs {pkg}"))
                     }

@@ -16,13 +16,21 @@ use std::process::{Command, Stdio};
 use inerium_i18n::tr;
 
 pub const PACKET_FLATPAK_ID: &str = "io.github.nozwock.Packet";
+pub const RQUICKSHARE_FLATPAK_IDS: &[&str] = &[
+    "dev.martichou.rquickshare",
+    "io.github.martichou.rquickshare",
+    "app.rquickshare.RQuickShare",
+];
 pub const QUICK_SHARE_KIO_FILENAME: &str = "inerium-quick-share.desktop";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QuickShareClient {
     PacketNative,
     PacketFlatpak,
+    RQuickShareX,
+    RQuickShareNext,
     RQuickShare,
+    RQuickShareFlatpak(&'static str),
 }
 
 impl QuickShareClient {
@@ -30,7 +38,10 @@ impl QuickShareClient {
         match self {
             Self::PacketNative => "Packet",
             Self::PacketFlatpak => "Packet (Flatpak)",
+            Self::RQuickShareX => "RQuickShare-X",
+            Self::RQuickShareNext => "RQuickShare Next",
             Self::RQuickShare => "RQuickShare",
+            Self::RQuickShareFlatpak(_) => "RQuickShare (Flatpak)",
         }
     }
 
@@ -44,7 +55,16 @@ impl QuickShareClient {
                 args.extend_from_slice(files);
                 ("flatpak".to_string(), args)
             }
+            Self::RQuickShareX => ("rquickshare-x".to_string(), files.to_vec()),
+            Self::RQuickShareNext => ("rquickshare-next".to_string(), files.to_vec()),
             Self::RQuickShare => ("rquickshare".to_string(), files.to_vec()),
+            Self::RQuickShareFlatpak(app_id) => {
+                let mut args = Vec::with_capacity(2 + files.len());
+                args.push("run".to_string());
+                args.push(app_id.to_string());
+                args.extend_from_slice(files);
+                ("flatpak".to_string(), args)
+            }
         }
     }
 }
@@ -63,8 +83,21 @@ pub fn detect_client_with(
     {
         return Some(QuickShareClient::PacketFlatpak);
     }
+    if has_cmd("rquickshare-x") {
+        return Some(QuickShareClient::RQuickShareX);
+    }
+    if has_cmd("rquickshare-next") {
+        return Some(QuickShareClient::RQuickShareNext);
+    }
     if has_cmd("rquickshare") {
         return Some(QuickShareClient::RQuickShare);
+    }
+    if has_cmd("flatpak") {
+        for &app_id in RQUICKSHARE_FLATPAK_IDS {
+            if flatpak_app_dirs.iter().any(|dir| dir.join(app_id).is_dir()) {
+                return Some(QuickShareClient::RQuickShareFlatpak(app_id));
+            }
+        }
     }
     None
 }
@@ -76,8 +109,12 @@ pub fn default_flatpak_app_dirs() -> Vec<PathBuf> {
     ]
 }
 
+fn has_quick_share_cmd(name: &str) -> bool {
+    super::command_in_path(name) || super::is_executable_file(&Path::new("/usr/bin").join(name))
+}
+
 pub fn detect_quick_share_client() -> Option<QuickShareClient> {
-    detect_client_with(super::command_in_path, &default_flatpak_app_dirs())
+    detect_client_with(has_quick_share_cmd, &default_flatpak_app_dirs())
 }
 
 pub fn launch_quick_share(files: &[String]) -> Result<QuickShareClient, String> {
@@ -152,8 +189,24 @@ pub fn quick_share_kio_path() -> PathBuf {
         .join(QUICK_SHARE_KIO_FILENAME)
 }
 
-pub fn render_quick_share_kio_desktop() -> &'static str {
-    "\
+pub fn kio_exec_for_client(client: Option<QuickShareClient>) -> String {
+    match client {
+        Some(c) => {
+            let (prog, args) = c.build_command(&[]);
+            if args.is_empty() {
+                format!("{prog} %F")
+            } else {
+                format!("{prog} {} %F", args.join(" "))
+            }
+        }
+        None => "inerium-ctl quick-share %F".to_string(),
+    }
+}
+
+pub fn render_quick_share_kio_desktop_for(client: Option<QuickShareClient>) -> String {
+    let exec = kio_exec_for_client(client);
+    format!(
+        "\
 [Desktop Entry]
 Type=Service
 MimeType=application/octet-stream;all/allfiles;
@@ -164,8 +217,13 @@ Icon=document-send
 Name=Send via Quick Share
 Name[ru]=Отправить через Quick Share
 Icon=document-send
-Exec=inerium-ctl quick-share %F
+Exec={exec}
 "
+    )
+}
+
+pub fn render_quick_share_kio_desktop() -> String {
+    render_quick_share_kio_desktop_for(detect_quick_share_client())
 }
 
 pub fn is_quick_share_kio_enabled_at(path: &Path) -> bool {
@@ -176,7 +234,11 @@ pub fn is_quick_share_kio_enabled() -> bool {
     is_quick_share_kio_enabled_at(&quick_share_kio_path())
 }
 
-pub fn set_quick_share_kio_enabled_at(path: &Path, enabled: bool) -> Result<(), String> {
+pub fn set_quick_share_kio_enabled_at_with(
+    path: &Path,
+    enabled: bool,
+    client: Option<QuickShareClient>,
+) -> Result<(), String> {
     if path.is_symlink() {
         return Err(format!(
             "Refusing to modify symlinked KIO desktop file: {}",
@@ -197,9 +259,10 @@ pub fn set_quick_share_kio_enabled_at(path: &Path, enabled: bool) -> Result<(), 
             std::process::id()
         );
         let tmp_path = path.with_file_name(tmp_name);
+        let rendered = render_quick_share_kio_desktop_for(client);
         let mut file = fs::File::create(&tmp_path)
             .map_err(|e| format!("Failed creating {}: {e}", tmp_path.display()))?;
-        if let Err(e) = file.write_all(render_quick_share_kio_desktop().as_bytes()) {
+        if let Err(e) = file.write_all(rendered.as_bytes()) {
             let _ = fs::remove_file(&tmp_path);
             return Err(format!("Failed writing {}: {e}", tmp_path.display()));
         }
@@ -220,8 +283,11 @@ pub fn set_quick_share_kio_enabled_at(path: &Path, enabled: bool) -> Result<(), 
     Ok(())
 }
 
-pub fn set_quick_share_kio_enabled(enabled: bool) -> Result<(), String> {
-    set_quick_share_kio_enabled_at(&quick_share_kio_path(), enabled)?;
+pub fn set_quick_share_kio_enabled_at(path: &Path, enabled: bool) -> Result<(), String> {
+    set_quick_share_kio_enabled_at_with(path, enabled, detect_quick_share_client())
+}
+
+fn trigger_kbuildsycoca6() {
     if super::command_in_path("kbuildsycoca6") {
         let _ = Command::new("kbuildsycoca6")
             .stdin(Stdio::null())
@@ -229,7 +295,36 @@ pub fn set_quick_share_kio_enabled(enabled: bool) -> Result<(), String> {
             .stderr(Stdio::null())
             .spawn();
     }
+}
+
+pub fn set_quick_share_kio_enabled(enabled: bool) -> Result<(), String> {
+    set_quick_share_kio_enabled_at(&quick_share_kio_path(), enabled)?;
+    trigger_kbuildsycoca6();
     Ok(())
+}
+
+/// Refreshes an existing KIO service menu file if enabled and outdated for the active client.
+pub fn sync_quick_share_kio_if_enabled_at(
+    path: &Path,
+    client: Option<QuickShareClient>,
+) -> Result<bool, String> {
+    if path.is_symlink() || !path.is_file() || client.is_none() {
+        return Ok(false);
+    }
+    let expected = render_quick_share_kio_desktop_for(client);
+    if fs::read_to_string(path).ok().as_deref() == Some(expected.as_str()) {
+        return Ok(false);
+    }
+    set_quick_share_kio_enabled_at_with(path, true, client)?;
+    Ok(true)
+}
+
+pub fn sync_quick_share_kio_if_enabled(client: Option<QuickShareClient>) -> Result<bool, String> {
+    let updated = sync_quick_share_kio_if_enabled_at(&quick_share_kio_path(), client)?;
+    if updated {
+        trigger_kbuildsycoca6();
+    }
+    Ok(updated)
 }
 
 #[cfg(test)]
@@ -246,24 +341,45 @@ mod tests {
 
         // 1. PacketNative wins over everything
         assert_eq!(
-            detect_client_with(|c| matches!(c, "packet" | "flatpak" | "rquickshare"), std::slice::from_ref(&fp_dir)),
+            detect_client_with(
+                |c| matches!(c, "packet" | "flatpak" | "rquickshare-x" | "rquickshare-next" | "rquickshare"),
+                std::slice::from_ref(&fp_dir)
+            ),
             Some(QuickShareClient::PacketNative)
         );
 
-        // 2. Flatpak without installed Packet app falls back to RQuickShare
+        // 2. rquickshare-x detected when Packet is absent
         assert_eq!(
-            detect_client_with(|c| matches!(c, "flatpak" | "rquickshare"), std::slice::from_ref(&fp_dir)),
+            detect_client_with(|c| matches!(c, "flatpak" | "rquickshare-x"), std::slice::from_ref(&fp_dir)),
+            Some(QuickShareClient::RQuickShareX)
+        );
+
+        // 3. rquickshare-next and rquickshare fallback order
+        assert_eq!(
+            detect_client_with(|c| matches!(c, "rquickshare-next" | "rquickshare"), std::slice::from_ref(&fp_dir)),
+            Some(QuickShareClient::RQuickShareNext)
+        );
+        assert_eq!(
+            detect_client_with(|c| c == "rquickshare", std::slice::from_ref(&fp_dir)),
             Some(QuickShareClient::RQuickShare)
         );
 
-        // 3. Flatpak with installed Packet app wins over RQuickShare
+        // 4. Flatpak with installed Packet app wins over RQuickShare variants
         fs::create_dir_all(fp_dir.join(PACKET_FLATPAK_ID)).unwrap();
         assert_eq!(
-            detect_client_with(|c| matches!(c, "flatpak" | "rquickshare"), std::slice::from_ref(&fp_dir)),
+            detect_client_with(|c| matches!(c, "flatpak" | "rquickshare-x"), std::slice::from_ref(&fp_dir)),
             Some(QuickShareClient::PacketFlatpak)
         );
 
-        // 4. None when no client is available
+        // 5. Flatpak RQuickShare fallback when only RQuickShare flatpak exists
+        let _ = fs::remove_dir_all(fp_dir.join(PACKET_FLATPAK_ID));
+        fs::create_dir_all(fp_dir.join("dev.martichou.rquickshare")).unwrap();
+        assert_eq!(
+            detect_client_with(|c| c == "flatpak", std::slice::from_ref(&fp_dir)),
+            Some(QuickShareClient::RQuickShareFlatpak("dev.martichou.rquickshare"))
+        );
+
+        // 6. None when no client is available
         assert_eq!(detect_client_with(|_| false, &[fp_dir]), None);
 
         let _ = fs::remove_dir_all(&tmp);
@@ -282,6 +398,14 @@ mod tests {
                 "flatpak".to_string(),
                 vec!["run".to_string(), PACKET_FLATPAK_ID.to_string()]
             )
+        );
+        assert_eq!(
+            QuickShareClient::RQuickShareX.build_command(&empty),
+            ("rquickshare-x".to_string(), vec![])
+        );
+        assert_eq!(
+            QuickShareClient::RQuickShareNext.build_command(&empty),
+            ("rquickshare-next".to_string(), vec![])
         );
         assert_eq!(
             QuickShareClient::RQuickShare.build_command(&empty),
@@ -306,9 +430,42 @@ mod tests {
             )
         );
         assert_eq!(
+            QuickShareClient::RQuickShareX.build_command(&files),
+            ("rquickshare-x".to_string(), files.clone())
+        );
+        assert_eq!(
+            QuickShareClient::RQuickShareNext.build_command(&files),
+            ("rquickshare-next".to_string(), files.clone())
+        );
+        assert_eq!(
             QuickShareClient::RQuickShare.build_command(&files),
             ("rquickshare".to_string(), files)
         );
+    }
+
+    #[test]
+    fn kio_desktop_exec_resolves_detected_client_and_syncs() {
+        assert_eq!(
+            kio_exec_for_client(Some(QuickShareClient::RQuickShareX)),
+            "rquickshare-x %F"
+        );
+        assert_eq!(
+            kio_exec_for_client(Some(QuickShareClient::RQuickShareNext)),
+            "rquickshare-next %F"
+        );
+        assert_eq!(
+            kio_exec_for_client(Some(QuickShareClient::PacketNative)),
+            "packet %F"
+        );
+        assert_eq!(
+            kio_exec_for_client(Some(QuickShareClient::PacketFlatpak)),
+            "flatpak run io.github.nozwock.Packet %F"
+        );
+        assert_eq!(kio_exec_for_client(None), "inerium-ctl quick-share %F");
+
+        let rendered = render_quick_share_kio_desktop_for(Some(QuickShareClient::RQuickShareX));
+        assert!(rendered.contains("Exec=rquickshare-x %F"));
+        assert!(rendered.contains("Name[ru]=Отправить через Quick Share"));
     }
 
     #[test]
@@ -320,23 +477,43 @@ mod tests {
         let desktop_path = tmp.join("kio/servicemenus").join(QUICK_SHARE_KIO_FILENAME);
         assert!(!is_quick_share_kio_enabled_at(&desktop_path));
 
-        set_quick_share_kio_enabled_at(&desktop_path, true).unwrap();
+        set_quick_share_kio_enabled_at_with(
+            &desktop_path,
+            true,
+            Some(QuickShareClient::RQuickShareX),
+        )
+        .unwrap();
         assert!(is_quick_share_kio_enabled_at(&desktop_path));
         let content = fs::read_to_string(&desktop_path).unwrap();
-        assert!(content.contains("Exec=inerium-ctl quick-share %F"));
+        assert!(content.contains("Exec=rquickshare-x %F"));
         assert!(content.contains("Name[ru]=Отправить через Quick Share"));
 
-        set_quick_share_kio_enabled_at(&desktop_path, false).unwrap();
+        // Sync skips when already up-to-date and updates when client changes
+        assert!(!sync_quick_share_kio_if_enabled_at(
+            &desktop_path,
+            Some(QuickShareClient::RQuickShareX)
+        )
+        .unwrap());
+        assert!(sync_quick_share_kio_if_enabled_at(
+            &desktop_path,
+            Some(QuickShareClient::PacketNative)
+        )
+        .unwrap());
+        assert!(fs::read_to_string(&desktop_path)
+            .unwrap()
+            .contains("Exec=packet %F"));
+
+        set_quick_share_kio_enabled_at_with(&desktop_path, false, None).unwrap();
         assert!(!is_quick_share_kio_enabled_at(&desktop_path));
         // Idempotent disable when missing
-        set_quick_share_kio_enabled_at(&desktop_path, false).unwrap();
+        set_quick_share_kio_enabled_at_with(&desktop_path, false, None).unwrap();
 
         // Symlink guard
         let target = tmp.join("target.desktop");
         fs::write(&target, "keep\n").unwrap();
         std::os::unix::fs::symlink(&target, &desktop_path).unwrap();
-        assert!(set_quick_share_kio_enabled_at(&desktop_path, true).is_err());
-        assert!(set_quick_share_kio_enabled_at(&desktop_path, false).is_err());
+        assert!(set_quick_share_kio_enabled_at_with(&desktop_path, true, None).is_err());
+        assert!(set_quick_share_kio_enabled_at_with(&desktop_path, false, None).is_err());
         assert_eq!(fs::read_to_string(&target).unwrap(), "keep\n");
 
         let _ = fs::remove_dir_all(&tmp);

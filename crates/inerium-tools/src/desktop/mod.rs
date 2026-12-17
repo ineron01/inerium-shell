@@ -13,7 +13,7 @@ use std::process::Command;
 
 pub use quick_share::{
     QuickShareClient, detect_quick_share_client, is_quick_share_kio_enabled, launch_quick_share,
-    set_quick_share_kio_enabled,
+    set_quick_share_kio_enabled, sync_quick_share_kio_if_enabled,
 };
 pub use wallpaper::{
     MonitorTarget, apply_wallpaper, custom_bg_cache_dir, ensure_default_wallpapers,
