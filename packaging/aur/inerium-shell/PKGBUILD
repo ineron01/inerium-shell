@@ -10,7 +10,7 @@ pkgname=(
     'inerium-novpn'
     'inerium-msi-cooling'
 )
-pkgver=0.4.5
+pkgver=0.5.0
 pkgrel=1
 arch=('x86_64')
 url='https://github.com/ineron01/inerium-shell'

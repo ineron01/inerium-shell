@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-17
+
+### Added
+- **Notifications (`inerium-notifyd`, `inerium-settings`)**: Added a minimalist mako-style compact toast layout, 6 screen anchor positions, configurable `margin_x`/`margin_y` and `width` settings (fixing double panel offset), live config reload without daemon restart, and a test notification button.
+- **Launcher & Clipboard (`inerium-shell`)**: Added in-window mode switching (`Apps | Windows | Clipboard | Images` tabs, `Ctrl+Tab`, `Alt+1..4`), built-in calculator (`=` prefix), command runner (`>` prefix with `$PATH` completion and `Shift+Enter` `novpn` launch), `[Desktop Action ...]` support, pinned clipboard entries (preserved across clear), "Clear all" action, long-text preview pane, and `~/.config/inerium/launcher.toml` configuration.
+- **Status Bar (`inerium-bar`, `inerium-settings`, Docs)**: Added the active `window` module (`socket2`), `format` and `format-icons` support for built-in modules, `show_empty` and `persistent` options for `workspaces`, IPC visibility commands (`hide`/`show`/`toggle` globally and per-monitor) + `inerium-ctl bar`, unified `NotifyStateHub` background DND/notification polling, GUI editors for `[custom.*]` and `[outputs.*]`, and `docs/bar.md` + `docs/theming.md` guides.
+- **Standalone Split Packages (`packaging/aur/`)**: Split `inerium-bar`, `inerium-notifyd`, and `inerium-polkit` (plus `-bin` counterparts) into standalone packages, aligned `inerium-novpn` / `inerium-novpn-bin` between AUR and the `[inerium]` repository, and added `scripts/dev-mode.sh` and `inerium-ctl --list-tools`.
+
+### Changed
+- **Displays & Workspaces (`config/hypr/`, `inerium-settings`)**: Replaced dynamic `workspaces_count` scripting with a clean declarative `config/hypr/config/workspaces.lua` supporting per-monitor rules in **Displays**, preserving custom user rules, and providing smooth migration from `workspaces_count`.
+- **Notifications & Licensing**: Removed the clipped toast shadow frame and screenshot button emoji in `inerium-notifyd`, and added `Apache-2.0` attribution (`NOTICE`, `LICENSES/Apache-2.0.txt`) to `inerium-polkit` / `inerium-polkit-bin`.
+
+### Fixed
+- **Clock & Monitor Visibility (`inerium-bar`)**: Fixed `clock` settings (`show_seconds`, `detailed`, click/scroll actions) and per-output `toggle` after global `hide`.
+- **Integrations & Quick Share (`inerium-settings`)**: Fixed `rquickshare-x-bin` (`/usr/bin/rquickshare-x`), `rquickshare-next`, and Flatpak detection, automatic Dolphin KIO `.desktop` sync, launch button/hint, and module installation fallback to `paru`/`yay` when `[inerium]` is not configured.
+- **Diagnostics & Tech Debt**: Fixed `inerium check` to load `inerium/generated/appearance.lua` with fallback to `inerium/hypr/appearance.lua`, removed hardcoded `eDP-2 <-> eDP-1` wallpaper mirroring and dead `hw` facades, replaced `inerium-theme new` subprocess with direct `inerium-theme` API calls, and localized remaining `inerium-greeter` error messages.
+
+### Upgrade & Migration Notes
+- If you previously installed `inerium-novpn` from the `[inerium]` pacman repository, it is now provided as `inerium-novpn-bin` (`provides`/`conflicts` `inerium-novpn`); `pacman -Syu` will prompt to replace `inerium-novpn` with `inerium-novpn-bin` seamlessly.
+
 ## [0.4.5] - 2026-12-15
 
 ### Added

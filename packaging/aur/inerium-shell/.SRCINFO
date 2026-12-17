@@ -1,5 +1,5 @@
 pkgbase = inerium-shell
-	pkgver = 0.4.5
+	pkgver = 0.5.0
 	pkgrel = 1
 	url = https://github.com/ineron01/inerium-shell
 	arch = x86_64
@@ -14,7 +14,7 @@ pkgbase = inerium-shell
 	makedepends = lld
 	makedepends = pango
 	makedepends = pkgconf
-	source = inerium-shell-0.4.5.tar.gz::https://github.com/ineron01/inerium-shell/archive/refs/tags/v0.4.5.tar.gz
+	source = inerium-shell-0.5.0.tar.gz::https://github.com/ineron01/inerium-shell/archive/refs/tags/v0.5.0.tar.gz
 	sha256sums = SKIP
 
 pkgname = inerium-shell
@@ -40,9 +40,9 @@ pkgname = inerium-shell
 	depends = hyprpaper
 	depends = hyprpicker
 	depends = hyprsunset
-	depends = inerium-bar=0.4.5
-	depends = inerium-notifyd=0.4.5
-	depends = inerium-polkit=0.4.5
+	depends = inerium-bar=0.5.0
+	depends = inerium-notifyd=0.5.0
+	depends = inerium-polkit=0.5.0
 	depends = inter-font
 	depends = iw
 	depends = libnotify

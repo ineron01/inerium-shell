@@ -1,12 +1,12 @@
 pkgbase = inerium-shell-bin
-	pkgver = 0.4.5
+	pkgver = 0.5.0
 	pkgrel = 1
 	url = https://github.com/ineron01/inerium-shell
 	arch = x86_64
 	license = GPL-3.0-or-later AND Apache-2.0
 	options = !strip
 	options = !debug
-	source = https://github.com/ineron01/inerium-shell/releases/download/v0.4.5/inerium-shell-0.4.5-1-x86_64.tar.zst
+	source = https://github.com/ineron01/inerium-shell/releases/download/v0.5.0/inerium-shell-0.5.0-1-x86_64.tar.zst
 	sha256sums = SKIP
 
 pkgname = inerium-shell-bin
@@ -32,9 +32,9 @@ pkgname = inerium-shell-bin
 	depends = hyprpaper
 	depends = hyprpicker
 	depends = hyprsunset
-	depends = inerium-bar-bin=0.4.5
-	depends = inerium-notifyd-bin=0.4.5
-	depends = inerium-polkit-bin=0.4.5
+	depends = inerium-bar-bin=0.5.0
+	depends = inerium-notifyd-bin=0.5.0
+	depends = inerium-polkit-bin=0.5.0
 	depends = inter-font
 	depends = iw
 	depends = libnotify
@@ -93,7 +93,7 @@ pkgname = inerium-bar-bin
 	depends = gtk4
 	depends = gtk4-layer-shell
 	depends = pango
-	provides = inerium-bar=0.4.5
+	provides = inerium-bar=0.5.0
 	conflicts = inerium-bar
 
 pkgname = inerium-notifyd-bin
@@ -107,7 +107,7 @@ pkgname = inerium-notifyd-bin
 	depends = gtk4
 	depends = gtk4-layer-shell
 	depends = pango
-	provides = inerium-notifyd=0.4.5
+	provides = inerium-notifyd=0.5.0
 	conflicts = inerium-notifyd
 
 pkgname = inerium-polkit-bin
@@ -123,7 +123,7 @@ pkgname = inerium-polkit-bin
 	depends = gtk4-layer-shell
 	depends = pango
 	depends = polkit
-	provides = inerium-polkit=0.4.5
+	provides = inerium-polkit=0.5.0
 	conflicts = inerium-polkit
 
 pkgname = inerium-greeter-bin
