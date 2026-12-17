@@ -1,3 +1,4 @@
+use inerium_i18n::tr;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::Write;
@@ -89,20 +90,20 @@ pub fn save_state(path: &str, user: &str, session: &str) -> Result<(), String> {
     };
 
     let data = serde_json::to_vec_pretty(&state)
-        .map_err(|e| format!("Ошибка сериализации состояния: {}", e))?;
+        .map_err(|e| format!("{}: {}", tr("Failed to serialize state", "Ошибка сериализации состояния"), e))?;
 
     let tmp_path = format!("{}.tmp", path);
     let mut file = fs::File::create(&tmp_path)
-        .map_err(|e| format!("Не удалось создать временный файл состояния: {}", e))?;
+        .map_err(|e| format!("{}: {}", tr("Failed to create temporary state file", "Не удалось создать временный файл состояния"), e))?;
 
     file.write_all(&data)
-        .map_err(|e| format!("Не удалось записать состояние: {}", e))?;
+        .map_err(|e| format!("{}: {}", tr("Failed to write state", "Не удалось записать состояние"), e))?;
     file.sync_all()
-        .map_err(|e| format!("Ошибка сброса состояния на диск: {}", e))?;
+        .map_err(|e| format!("{}: {}", tr("Failed to flush state to disk", "Ошибка сброса состояния на диск"), e))?;
     drop(file);
 
     fs::rename(&tmp_path, path)
-        .map_err(|e| format!("Не удалось атомарно переименовать файл состояния: {}", e))?;
+        .map_err(|e| format!("{}: {}", tr("Failed to atomically rename state file", "Не удалось атомарно переименовать файл состояния"), e))?;
 
     Ok(())
 }

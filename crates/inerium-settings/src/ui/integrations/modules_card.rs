@@ -58,7 +58,7 @@ impl ModuleId {
                 Self::IneriumGreeter => "inerium-greeter-bin",
                 Self::IneriumConverter => "inerium-converter-bin",
                 Self::IneriumMsiCooling => "inerium-msi-cooling-bin",
-                Self::IneriumNovpn => "inerium-novpn",
+                Self::IneriumNovpn => "inerium-novpn-bin",
                 Self::Rclone => "rclone",
             }
         } else {
@@ -170,19 +170,38 @@ pub fn build_install_command(
     has_inerium_repo: bool,
     headers_pkg: &str,
     aur_helper: Option<UpgradeHelper>,
-) -> String {
+) -> Option<String> {
     let pkg = module.repo_pkg(has_inerium_repo);
-    match module {
-        ModuleId::IneriumMsiCooling => {
-            let base = format!("sudo pacman -Syu --needed {headers_pkg} {pkg}");
-            if let Some(helper @ (UpgradeHelper::Paru | UpgradeHelper::Yay)) = aur_helper {
-                format!("{base} && {} -S --needed msi-ec-dkms-git", helper.label())
-            } else {
-                base
-            }
-        }
-        _ => format!("sudo pacman -Syu --needed {pkg}"),
+    if module == ModuleId::Rclone {
+        return Some(format!("sudo pacman -Syu --needed {pkg}"));
     }
+
+    if has_inerium_repo {
+        return Some(match module {
+            ModuleId::IneriumMsiCooling => {
+                let base = format!("sudo pacman -Syu --needed {headers_pkg} {pkg}");
+                if let Some(helper @ (UpgradeHelper::Paru | UpgradeHelper::Yay)) = aur_helper {
+                    format!("{base} && {} -S --needed msi-ec-dkms-git", helper.label())
+                } else {
+                    base
+                }
+            }
+            _ => format!("sudo pacman -Syu --needed {pkg}"),
+        });
+    }
+
+    let helper = match aur_helper {
+        Some(h @ (UpgradeHelper::Paru | UpgradeHelper::Yay)) => h,
+        _ => return None,
+    };
+
+    Some(match module {
+        ModuleId::IneriumMsiCooling => format!(
+            "{} -S --needed {headers_pkg} {pkg} msi-ec-dkms-git",
+            helper.label()
+        ),
+        _ => format!("{} -S --needed {pkg}", helper.label()),
+    })
 }
 
 fn systemctl_quiet(args: &[&str]) -> bool {
@@ -488,33 +507,44 @@ fn build_module_subcard(
 
     match entry.status {
         ModuleStatus::NotInstalled => {
-            let cmd = build_install_command(
+            if let Some(cmd) = build_install_command(
                 entry.id,
                 snapshot.has_inerium_repo,
                 &snapshot.headers_pkg,
                 snapshot.aur_helper,
-            );
-            let term_title = match lang {
-                Lang::En => format!("Install {}", entry.id.title(lang)),
-                Lang::Ru => format!("Установка {}", entry.id.title(lang)),
-            };
-            append_command_row(&card, &cmd, &term_title, true, status_cb, lang);
+            ) {
+                let term_title = match lang {
+                    Lang::En => format!("Install {}", entry.id.title(lang)),
+                    Lang::Ru => format!("Установка {}", entry.id.title(lang)),
+                };
+                append_command_row(&card, &cmd, &term_title, true, status_cb, lang);
 
-            if entry.id == ModuleId::IneriumMsiCooling
-                && !matches!(
-                    snapshot.aur_helper,
-                    Some(UpgradeHelper::Paru | UpgradeHelper::Yay)
-                )
-            {
-                let aur_note = Label::new(Some(tr(
+                if entry.id == ModuleId::IneriumMsiCooling
+                    && !matches!(
+                        snapshot.aur_helper,
+                        Some(UpgradeHelper::Paru | UpgradeHelper::Yay)
+                    )
+                {
+                    let aur_note = Label::new(Some(tr(
+                        lang,
+                        "Note: AUR helper (paru/yay) not found — install msi-ec-dkms-git from AUR manually.",
+                        "Примечание: AUR-хелпер (paru/yay) не найден — доустановите msi-ec-dkms-git из AUR вручную.",
+                    )));
+                    aur_note.add_css_class("card-muted");
+                    aur_note.set_wrap(true);
+                    aur_note.set_xalign(0.0);
+                    card.append(&aur_note);
+                }
+            } else {
+                let hint = Label::new(Some(tr(
                     lang,
-                    "Note: AUR helper (paru/yay) not found — install msi-ec-dkms-git from AUR manually.",
-                    "Примечание: AUR-хелпер (paru/yay) не найден — доустановите msi-ec-dkms-git из AUR вручную.",
+                    "Add the [inerium] repository to /etc/pacman.conf or install paru/yay to install this module.",
+                    "Добавьте репозиторий [inerium] в /etc/pacman.conf или установите paru/yay для установки этого модуля.",
                 )));
-                aur_note.add_css_class("card-muted");
-                aur_note.set_wrap(true);
-                aur_note.set_xalign(0.0);
-                card.append(&aur_note);
+                hint.add_css_class("card-muted");
+                hint.set_wrap(true);
+                hint.set_xalign(0.0);
+                card.append(&hint);
             }
         }
         ModuleStatus::Greeter { enabled: false } => {
@@ -1030,42 +1060,86 @@ Server = https://example.com/$arch
 
     #[test]
     fn test_build_install_command() {
+        // [inerium] repo present -> pacman
         assert_eq!(
             build_install_command(
                 ModuleId::IneriumGreeter,
                 true,
                 "linux-cachyos-headers",
                 Some(UpgradeHelper::Paru),
-            ),
-            "sudo pacman -Syu --needed inerium-greeter-bin"
+            ).as_deref(),
+            Some("sudo pacman -Syu --needed inerium-greeter-bin")
         );
+        // [inerium] absent + paru -> paru
         assert_eq!(
             build_install_command(
                 ModuleId::IneriumGreeter,
                 false,
                 "linux-cachyos-headers",
                 Some(UpgradeHelper::Paru),
-            ),
-            "sudo pacman -Syu --needed inerium-greeter"
+            ).as_deref(),
+            Some("paru -S --needed inerium-greeter")
         );
+        // [inerium] absent + yay -> yay
+        assert_eq!(
+            build_install_command(
+                ModuleId::IneriumGreeter,
+                false,
+                "linux-cachyos-headers",
+                Some(UpgradeHelper::Yay),
+            ).as_deref(),
+            Some("yay -S --needed inerium-greeter")
+        );
+        // [inerium] absent + no AUR helper -> None
+        assert_eq!(
+            build_install_command(
+                ModuleId::IneriumGreeter,
+                false,
+                "linux-cachyos-headers",
+                None,
+            ),
+            None
+        );
+        assert_eq!(
+            build_install_command(
+                ModuleId::IneriumGreeter,
+                false,
+                "linux-cachyos-headers",
+                Some(UpgradeHelper::Pacman),
+            ),
+            None
+        );
+        // [inerium] present + no AUR helper -> pacman
         assert_eq!(
             build_install_command(
                 ModuleId::IneriumNovpn,
                 true,
                 "linux-headers",
                 None,
-            ),
-            "sudo pacman -Syu --needed inerium-novpn"
+            ).as_deref(),
+            Some("sudo pacman -Syu --needed inerium-novpn-bin")
         );
+        // MSI cooling with [inerium] + paru
         assert_eq!(
             build_install_command(
                 ModuleId::IneriumMsiCooling,
                 true,
                 "linux-cachyos-headers",
                 Some(UpgradeHelper::Paru),
-            ),
-            "sudo pacman -Syu --needed linux-cachyos-headers inerium-msi-cooling-bin && paru -S --needed msi-ec-dkms-git"
+            ).as_deref(),
+            Some("sudo pacman -Syu --needed linux-cachyos-headers inerium-msi-cooling-bin && paru -S --needed msi-ec-dkms-git")
         );
+        // MSI cooling without [inerium] + yay
+        assert_eq!(
+            build_install_command(
+                ModuleId::IneriumMsiCooling,
+                false,
+                "linux-headers",
+                Some(UpgradeHelper::Yay),
+            ).as_deref(),
+            Some("yay -S --needed linux-headers inerium-msi-cooling msi-ec-dkms-git")
+        );
+        // MSI cooling without [inerium] + no AUR helper -> None
         assert_eq!(
             build_install_command(
                 ModuleId::IneriumMsiCooling,
@@ -1073,11 +1147,16 @@ Server = https://example.com/$arch
                 "linux-headers",
                 Some(UpgradeHelper::Pacman),
             ),
-            "sudo pacman -Syu --needed linux-headers inerium-msi-cooling"
+            None
+        );
+        // Official repo package works even without [inerium] or AUR helper
+        assert_eq!(
+            build_install_command(ModuleId::Rclone, true, "linux-headers", None).as_deref(),
+            Some("sudo pacman -Syu --needed rclone")
         );
         assert_eq!(
-            build_install_command(ModuleId::Rclone, true, "linux-headers", None),
-            "sudo pacman -Syu --needed rclone"
+            build_install_command(ModuleId::Rclone, false, "linux-headers", None).as_deref(),
+            Some("sudo pacman -Syu --needed rclone")
         );
     }
 

@@ -32,6 +32,9 @@ pkgname = inerium-shell-bin
 	depends = hyprpaper
 	depends = hyprpicker
 	depends = hyprsunset
+	depends = inerium-bar-bin=0.4.5
+	depends = inerium-notifyd-bin=0.4.5
+	depends = inerium-polkit-bin=0.4.5
 	depends = inter-font
 	depends = iw
 	depends = libnotify
@@ -79,6 +82,50 @@ pkgname = inerium-shell-bin
 	provides = inerium-shell
 	conflicts = inerium-shell
 
+pkgname = inerium-bar-bin
+	pkgdesc = Native GTK4 Layer-Shell status bar for Inerium Shell
+	license = GPL-3.0-or-later
+	depends = cairo
+	depends = gcc-libs
+	depends = gdk-pixbuf2
+	depends = glib2
+	depends = glibc
+	depends = gtk4
+	depends = gtk4-layer-shell
+	depends = pango
+	provides = inerium-bar=0.4.5
+	conflicts = inerium-bar
+
+pkgname = inerium-notifyd-bin
+	pkgdesc = Native GTK4 Layer-Shell notification daemon for Inerium Shell
+	license = GPL-3.0-or-later
+	depends = cairo
+	depends = gcc-libs
+	depends = gdk-pixbuf2
+	depends = glib2
+	depends = glibc
+	depends = gtk4
+	depends = gtk4-layer-shell
+	depends = pango
+	provides = inerium-notifyd=0.4.5
+	conflicts = inerium-notifyd
+
+pkgname = inerium-polkit-bin
+	pkgdesc = Native GTK4 Layer-Shell Polkit authentication agent for Inerium Shell
+	license = GPL-3.0-or-later
+	license = Apache-2.0
+	depends = cairo
+	depends = gcc-libs
+	depends = gdk-pixbuf2
+	depends = glib2
+	depends = glibc
+	depends = gtk4
+	depends = gtk4-layer-shell
+	depends = pango
+	depends = polkit
+	provides = inerium-polkit=0.4.5
+	conflicts = inerium-polkit
+
 pkgname = inerium-greeter-bin
 	pkgdesc = Wayland greetd login greeter for Inerium Shell
 	install = inerium-greeter-bin.install
@@ -111,7 +158,7 @@ pkgname = inerium-converter-bin
 	provides = inerium-converter
 	conflicts = inerium-converter
 
-pkgname = inerium-novpn
+pkgname = inerium-novpn-bin
 	pkgdesc = Network-namespace split-tunneling helper (novpn) for Inerium Shell
 	install = inerium-novpn.install
 	arch = any
@@ -120,6 +167,8 @@ pkgname = inerium-novpn
 	depends = iptables
 	depends = networkmanager
 	depends = sudo
+	provides = inerium-novpn
+	conflicts = inerium-novpn
 	backup = etc/sudoers.d/inerium-novpn
 
 pkgname = inerium-msi-cooling-bin

@@ -1,4 +1,3 @@
-use std::path::Path;
 use std::sync::OnceLock;
 
 pub mod audio;
@@ -50,11 +49,6 @@ pub fn has_msi_ec() -> bool {
     ctx().cooling.control.has_msi_ec()
 }
 
-#[allow(dead_code)]
-pub fn has_msi_ec_at(path: &Path) -> bool {
-    path.exists()
-}
-
 pub fn has_fan_telemetry() -> bool {
     ctx().cooling.has_fan_telemetry()
 }
@@ -67,28 +61,8 @@ pub fn set_cooler_boost(on: bool) {
     ctx().cooling.control.set_cooler_boost(on);
 }
 
-#[allow(dead_code)]
-pub fn get_fan_mode() -> String {
-    ctx().cooling.control.get_fan_mode()
-}
-
-#[allow(dead_code)]
-pub fn format_fan_meta() -> String {
-    ctx().cooling.format_fan_meta()
-}
-
-#[allow(dead_code)]
-pub fn apply_balanced_fan_curve() {
-    ctx().cooling.control.apply_balanced_fan_curve();
-}
-
 pub fn get_fan_telemetry() -> (Option<u32>, Option<u32>, Option<u32>, Option<u32>) {
     ctx().cooling.get_telemetry()
-}
-
-#[allow(dead_code)]
-pub fn format_fan_telemetry() -> String {
-    ctx().cooling.format_fan_telemetry()
 }
 
 // ============================================================================
@@ -154,11 +128,6 @@ pub fn refresh_ddc_brightness_async() {
     backlight::refresh_ddc_brightness_async();
 }
 
-#[allow(dead_code)]
-pub fn get_ddc_brightness() -> u32 {
-    backlight::get_ddc_brightness()
-}
-
 pub fn set_ddc_brightness_async(val: u32) {
     backlight::set_ddc_brightness_async(val);
 }
@@ -168,16 +137,6 @@ pub fn set_ddc_brightness_async(val: u32) {
 // ============================================================================
 pub fn get_sink_volume_state() -> Option<(u32, bool)> {
     audio::get_sink_volume_state()
-}
-
-#[allow(dead_code)]
-pub fn get_volume() -> u32 {
-    audio::get_volume()
-}
-
-#[allow(dead_code)]
-pub fn is_volume_muted() -> bool {
-    audio::is_volume_muted()
 }
 
 pub fn set_volume(pct: u32) {
@@ -208,11 +167,6 @@ pub fn toggle_mic_mute() {
     audio::toggle_mic_mute();
 }
 
-#[allow(dead_code)]
-pub fn get_mic_volume() -> u32 {
-    audio::get_mic_volume()
-}
-
 pub fn set_mic_volume(pct: u32) {
     audio::set_mic_volume(pct);
 }
@@ -221,32 +175,12 @@ pub fn list_audio_devices() -> (Vec<AudioSink>, Vec<AudioSource>) {
     audio::list_audio_devices()
 }
 
-#[allow(dead_code)]
-pub fn list_audio_sinks() -> Vec<AudioSink> {
-    audio::list_audio_sinks()
-}
-
 pub fn set_default_sink_sync(id: u32) {
     audio::set_default_sink_sync(id);
 }
 
-#[allow(dead_code)]
-pub fn set_default_sink(id: u32) {
-    audio::set_default_sink(id);
-}
-
-#[allow(dead_code)]
-pub fn list_audio_sources() -> Vec<AudioSource> {
-    audio::list_audio_sources()
-}
-
 pub fn set_default_source_sync(id: u32) {
     audio::set_default_source_sync(id);
-}
-
-#[allow(dead_code)]
-pub fn set_default_source(id: u32) {
-    audio::set_default_source(id);
 }
 
 pub fn list_sink_inputs() -> Vec<AudioAppStream> {
@@ -270,11 +204,6 @@ pub fn is_wifi_enabled() -> bool {
 
 pub fn set_wifi_enabled_sync(enable: bool) {
     network::set_wifi_enabled_sync(enable);
-}
-
-#[allow(dead_code)]
-pub fn is_wifi_device_ready() -> bool {
-    network::is_wifi_device_ready()
 }
 
 pub fn wait_for_wifi_ready(timeout: std::time::Duration) -> bool {
@@ -338,11 +267,6 @@ pub fn toggle_bluetooth(enable: bool) {
     network::toggle_bluetooth(enable);
 }
 
-#[allow(dead_code)]
-pub fn get_active_wifi_details() -> Option<network::ActiveWifiDetails> {
-    network::get_active_wifi_details()
-}
-
 pub fn set_connection_autoconnect(uuid: &str, enable: bool) -> bool {
     network::set_connection_autoconnect(uuid, enable)
 }
@@ -392,14 +316,4 @@ pub fn get_hostname() -> String {
 
 pub fn get_uptime_line() -> String {
     system::get_uptime_line()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_capability_detection_nonexistent_paths() {
-        assert!(!has_msi_ec_at(Path::new("/nonexistent/msi-ec")));
-    }
 }

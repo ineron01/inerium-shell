@@ -359,7 +359,7 @@ pub fn build_theme_card(status_cb: &StatusCallback, lang: Lang) -> Box {
             glib::MainContext::default().spawn_local(async move {
                 let res = gio::spawn_blocking(move || {
                     let themes_dir = inerium_theme::get_user_themes_dir();
-                    let _ = std::fs::create_dir_all(&themes_dir);
+                    std::fs::create_dir_all(&themes_dir).map_err(|e| e.to_string())?;
 
                     let mut id = "my-theme".to_string();
                     let mut counter = 2;
@@ -368,19 +368,15 @@ pub fn build_theme_card(status_cb: &StatusCallback, lang: Lang) -> Box {
                         counter += 1;
                     }
 
-                    let out = std::process::Command::new("inerium-theme")
-                        .arg("new")
-                        .arg(&id)
-                        .output();
-                    (id, themes_dir, out)
+                    let file_path = themes_dir.join(format!("{id}.toml"));
+                    let content = inerium_theme::generate_new_theme_template(&id);
+                    crate::model::atomic_write(&file_path, &content)?;
+                    Ok::<(String, std::path::PathBuf), String>((id, file_path))
                 })
                 .await;
 
                 btn_c.set_sensitive(true);
-                if let Ok((id_clone, themes_dir, Ok(out))) = res
-                    && out.status.success()
-                {
-                    let file_path = themes_dir.join(format!("{id_clone}.toml"));
+                if let Ok(Ok((id_clone, file_path))) = res {
                     std::thread::spawn(move || {
                         if let Ok(mut ch) = std::process::Command::new("xdg-open").arg(&file_path).spawn() {
                             let _ = ch.wait();

@@ -54,40 +54,40 @@ pub struct RealGreetd {
 impl RealGreetd {
     pub fn connect() -> Result<Self, String> {
         let sock_path = std::env::var("GREETD_SOCK")
-            .map_err(|_| "Переменная окружения GREETD_SOCK не найдена".to_string())?;
+            .map_err(|_| tr("GREETD_SOCK environment variable not found", "Переменная окружения GREETD_SOCK не найдена").to_string())?;
         if !Path::new(&sock_path).exists() {
-            return Err(format!("Сокет greetd не найден: {}", sock_path));
+            return Err(format!("{}: {}", tr("greetd socket not found", "Сокет greetd не найден"), sock_path));
         }
         let stream = UnixStream::connect(sock_path)
-            .map_err(|e| format!("Не удалось подключиться к сокету greetd: {}", e))?;
+            .map_err(|e| format!("{}: {}", tr("Failed to connect to greetd socket", "Не удалось подключиться к сокету greetd"), e))?;
         Ok(Self { stream })
     }
 
     fn send(&mut self, req: &Request) -> Result<(), String> {
         let json_bytes = serde_json::to_vec(req)
-            .map_err(|e| format!("Ошибка сериализации запроса: {}", e))?;
+            .map_err(|e| format!("{}: {}", tr("Failed to serialize request", "Ошибка сериализации запроса"), e))?;
         let len = (json_bytes.len() as u32).to_ne_bytes();
         self.stream.write_all(&len)
-            .map_err(|e| format!("Ошибка записи длины запроса: {}", e))?;
+            .map_err(|e| format!("{}: {}", tr("Failed to write request length", "Ошибка записи длины запроса"), e))?;
         self.stream.write_all(&json_bytes)
-            .map_err(|e| format!("Ошибка записи тела запроса: {}", e))?;
+            .map_err(|e| format!("{}: {}", tr("Failed to write request body", "Ошибка записи тела запроса"), e))?;
         self.stream.flush()
-            .map_err(|e| format!("Ошибка сброса сокета: {}", e))?;
+            .map_err(|e| format!("{}: {}", tr("Failed to flush socket", "Ошибка сброса сокета"), e))?;
         Ok(())
     }
 
     fn recv(&mut self) -> Result<Response, String> {
         let mut len_buf = [0u8; 4];
         self.stream.read_exact(&mut len_buf)
-            .map_err(|e| format!("greetd закрыл соединение или ошибка заголовка: {}", e))?;
+            .map_err(|e| format!("{}: {}", tr("greetd closed connection or header error", "greetd закрыл соединение или ошибка заголовка"), e))?;
         let len = u32::from_ne_bytes(len_buf) as usize;
 
         let mut data = vec![0u8; len];
         self.stream.read_exact(&mut data)
-            .map_err(|e| format!("Не удалось прочитать ответ greetd: {}", e))?;
+            .map_err(|e| format!("{}: {}", tr("Failed to read greetd response", "Не удалось прочитать ответ greetd"), e))?;
 
         serde_json::from_slice(&data)
-            .map_err(|e| format!("Ошибка парсинга ответа greetd: {}", e))
+            .map_err(|e| format!("{}: {}", tr("Failed to parse greetd response", "Ошибка парсинга ответа greetd"), e))
     }
 }
 

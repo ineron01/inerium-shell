@@ -40,6 +40,9 @@ pkgname = inerium-shell
 	depends = hyprpaper
 	depends = hyprpicker
 	depends = hyprsunset
+	depends = inerium-bar=0.4.5
+	depends = inerium-notifyd=0.4.5
+	depends = inerium-polkit=0.4.5
 	depends = inter-font
 	depends = iw
 	depends = libnotify
@@ -85,6 +88,44 @@ pkgname = inerium-shell
 	optdepends = rclone: Google Drive and WebDAV cloud storage mounts
 	optdepends = satty: interactive screenshot annotation editor
 
+pkgname = inerium-bar
+	pkgdesc = Native GTK4 Layer-Shell status bar for Inerium Shell
+	license = GPL-3.0-or-later
+	depends = cairo
+	depends = gcc-libs
+	depends = gdk-pixbuf2
+	depends = glib2
+	depends = glibc
+	depends = gtk4
+	depends = gtk4-layer-shell
+	depends = pango
+
+pkgname = inerium-notifyd
+	pkgdesc = Native GTK4 Layer-Shell notification daemon for Inerium Shell
+	license = GPL-3.0-or-later
+	depends = cairo
+	depends = gcc-libs
+	depends = gdk-pixbuf2
+	depends = glib2
+	depends = glibc
+	depends = gtk4
+	depends = gtk4-layer-shell
+	depends = pango
+
+pkgname = inerium-polkit
+	pkgdesc = Native GTK4 Layer-Shell Polkit authentication agent for Inerium Shell
+	license = GPL-3.0-or-later
+	license = Apache-2.0
+	depends = cairo
+	depends = gcc-libs
+	depends = gdk-pixbuf2
+	depends = glib2
+	depends = glibc
+	depends = gtk4
+	depends = gtk4-layer-shell
+	depends = pango
+	depends = polkit
+
 pkgname = inerium-greeter
 	pkgdesc = Wayland greetd login greeter for Inerium Shell
 	install = inerium-greeter.install
@@ -112,6 +153,17 @@ pkgname = inerium-converter
 	optdepends = libreoffice-fresh: office document conversions
 	optdepends = onnxruntime: AI background removal (--to png-nobg)
 	optdepends = poppler: PDF conversions
+
+pkgname = inerium-novpn
+	pkgdesc = Network-namespace split-tunneling helper (novpn) for Inerium Shell
+	install = inerium-novpn.install
+	arch = any
+	license = GPL-3.0-or-later
+	depends = iproute2
+	depends = iptables
+	depends = networkmanager
+	depends = sudo
+	backup = etc/sudoers.d/inerium-novpn
 
 pkgname = inerium-msi-cooling
 	pkgdesc = MSI laptop EC cooling and fan curve regulator daemon for Inerium Shell

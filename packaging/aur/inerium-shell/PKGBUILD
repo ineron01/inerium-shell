@@ -2,8 +2,12 @@
 pkgbase=inerium-shell
 pkgname=(
     'inerium-shell'
+    'inerium-bar'
+    'inerium-notifyd'
+    'inerium-polkit'
     'inerium-greeter'
     'inerium-converter'
+    'inerium-novpn'
     'inerium-msi-cooling'
 )
 pkgver=0.4.5
@@ -64,6 +68,9 @@ package_inerium-shell() {
         'hyprpaper'
         'hyprpicker'
         'hyprsunset'
+        "inerium-bar=${pkgver}"
+        "inerium-notifyd=${pkgver}"
+        "inerium-polkit=${pkgver}"
         'inter-font'
         'iw'
         'libnotify'
@@ -116,7 +123,7 @@ package_inerium-shell() {
 
     # Core binaries
     local bin
-    for bin in inerium-ctl inerium-bar inerium-shell inerium-settings inerium-polkit inerium-askpass inerium-notifyd; do
+    for bin in inerium-ctl inerium-shell inerium-settings inerium-askpass; do
         install -Dm755 "${src}/target/release/${bin}" "${pkgdir}/usr/bin/${bin}"
     done
     ln -s inerium-settings "${pkgdir}/usr/bin/inerium-setup"
@@ -151,11 +158,14 @@ package_inerium-shell() {
     cp -a "${src}/local/share/color-schemes" "${pkgdir}/usr/share/inerium-shell/color-schemes"
     rm -f "${pkgdir}/usr/share/inerium-shell/"**/silueta.onnx 2>/dev/null || true
 
-    # Systemd user units (only own inerium-* units)
+    # Systemd user units (only own inerium-* units; bar/notify/polkit belong to split packages)
     install -dm755 "${pkgdir}/usr/lib/systemd/user"
     local unit
     for unit in "${src}/config/systemd/user/"inerium-*; do
         [[ -f "$unit" ]] || continue
+        case "$(basename "$unit")" in
+            inerium-bar.service|inerium-notify.service|inerium-polkit.service) continue ;;
+        esac
         install -Dm644 "$unit" "${pkgdir}/usr/lib/systemd/user/$(basename "$unit")"
     done
 
@@ -170,6 +180,47 @@ package_inerium-shell() {
         "${pkgdir}/usr/share/applications/inerium-settings.desktop"
 
     # Licenses
+    install -Dm644 "${src}/LICENSE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+    install -Dm644 "${src}/NOTICE" "${pkgdir}/usr/share/licenses/${pkgname}/NOTICE"
+    install -Dm644 "${src}/LICENSES/Apache-2.0.txt" "${pkgdir}/usr/share/licenses/${pkgname}/Apache-2.0.txt"
+}
+
+package_inerium-bar() {
+    pkgdesc='Native GTK4 Layer-Shell status bar for Inerium Shell'
+    license=('GPL-3.0-or-later')
+    depends=('cairo' 'gcc-libs' 'gdk-pixbuf2' 'glib2' 'glibc' 'gtk4' 'gtk4-layer-shell' 'pango')
+
+    local src="${srcdir}/${pkgbase}-${pkgver}"
+
+    install -Dm755 "${src}/target/release/inerium-bar" "${pkgdir}/usr/bin/inerium-bar"
+    install -Dm644 "${src}/config/systemd/user/inerium-bar.service" \
+        "${pkgdir}/usr/lib/systemd/user/inerium-bar.service"
+    install -Dm644 "${src}/LICENSE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+}
+
+package_inerium-notifyd() {
+    pkgdesc='Native GTK4 Layer-Shell notification daemon for Inerium Shell'
+    license=('GPL-3.0-or-later')
+    depends=('cairo' 'gcc-libs' 'gdk-pixbuf2' 'glib2' 'glibc' 'gtk4' 'gtk4-layer-shell' 'pango')
+
+    local src="${srcdir}/${pkgbase}-${pkgver}"
+
+    install -Dm755 "${src}/target/release/inerium-notifyd" "${pkgdir}/usr/bin/inerium-notifyd"
+    install -Dm644 "${src}/config/systemd/user/inerium-notify.service" \
+        "${pkgdir}/usr/lib/systemd/user/inerium-notify.service"
+    install -Dm644 "${src}/LICENSE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+}
+
+package_inerium-polkit() {
+    pkgdesc='Native GTK4 Layer-Shell Polkit authentication agent for Inerium Shell'
+    license=('GPL-3.0-or-later' 'Apache-2.0')
+    depends=('cairo' 'gcc-libs' 'gdk-pixbuf2' 'glib2' 'glibc' 'gtk4' 'gtk4-layer-shell' 'pango' 'polkit')
+
+    local src="${srcdir}/${pkgbase}-${pkgver}"
+
+    install -Dm755 "${src}/target/release/inerium-polkit" "${pkgdir}/usr/bin/inerium-polkit"
+    install -Dm644 "${src}/config/systemd/user/inerium-polkit.service" \
+        "${pkgdir}/usr/lib/systemd/user/inerium-polkit.service"
     install -Dm644 "${src}/LICENSE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
     install -Dm644 "${src}/NOTICE" "${pkgdir}/usr/share/licenses/${pkgname}/NOTICE"
     install -Dm644 "${src}/LICENSES/Apache-2.0.txt" "${pkgdir}/usr/share/licenses/${pkgname}/Apache-2.0.txt"
@@ -222,6 +273,34 @@ package_inerium-converter() {
         [[ -f "$kio" ]] || continue
         install -Dm644 "$kio" "${pkgdir}/usr/share/kio/servicemenus/$(basename "$kio")"
     done
+
+    install -Dm644 "${src}/LICENSE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+}
+
+package_inerium-novpn() {
+    pkgdesc='Network-namespace split-tunneling helper (novpn) for Inerium Shell'
+    arch=('any')
+    license=('GPL-3.0-or-later')
+    install=inerium-novpn.install
+    depends=('iproute2' 'iptables' 'networkmanager' 'sudo')
+    backup=('etc/sudoers.d/inerium-novpn')
+
+    local src="${srcdir}/${pkgbase}-${pkgver}"
+
+    local bin
+    for bin in novpn novpn-desktop novpn-exec novpn-up novpn-down; do
+        install -Dm755 "${src}/system/novpn/bin/${bin}" "${pkgdir}/usr/bin/${bin}"
+    done
+
+    install -Dm644 "${src}/system/novpn/systemd/novpn.service" \
+        "${pkgdir}/usr/lib/systemd/system/novpn.service"
+    install -Dm755 "${src}/system/novpn/dispatcher.d/98-novpn-sync.sh" \
+        "${pkgdir}/usr/lib/NetworkManager/dispatcher.d/98-novpn-sync.sh"
+
+    install -dm750 "${pkgdir}/etc/sudoers.d"
+    sed 's/__USER__/%wheel/g' "${src}/system/novpn/sudoers.d/inerium-novpn.template" \
+        > "${pkgdir}/etc/sudoers.d/inerium-novpn"
+    chmod 0440 "${pkgdir}/etc/sudoers.d/inerium-novpn"
 
     install -Dm644 "${src}/LICENSE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
 }

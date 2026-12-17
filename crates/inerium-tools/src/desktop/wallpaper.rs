@@ -366,13 +366,6 @@ pub fn apply_wallpaper(image_path: &Path, target_monitor: Option<&str>, notify: 
         }
         mon_map.insert(target.to_string(), path_str.to_string());
 
-        // Mirror eDP-2 <-> eDP-1 if alternate connector is present
-        if target == "eDP-2" && (mon_map.contains_key("eDP-1") || connected.contains(&"eDP-1".to_string())) {
-            mon_map.insert("eDP-1".to_string(), path_str.to_string());
-        } else if target == "eDP-1" && (mon_map.contains_key("eDP-2") || connected.contains(&"eDP-2".to_string())) {
-            mon_map.insert("eDP-2".to_string(), path_str.to_string());
-        }
-
         if fallback.is_none() {
             fallback = Some(path_str.to_string());
         }
