@@ -22,10 +22,11 @@ use std::time::Duration;
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
-/// List of all 17 built-in `inerium-bar` modules.
+/// List of all 18 built-in `inerium-bar` modules.
 pub const BUILTIN_MODULES: &[&str] = &[
     "launcher",
     "workspaces",
+    "window",
     "hwmon",
     "mpris",
     "clock",
@@ -140,6 +141,7 @@ pub struct BarGroupConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct OutputOverrideConfig {
+    pub enabled: Option<bool>,
     pub position: Option<BarPosition>,
     pub height: Option<u32>,
     pub margin_top: Option<i32>,
@@ -168,6 +170,7 @@ impl OutputOverrideConfig {
 /// Effective bar configuration resolved for a specific Wayland output.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedOutputBar {
+    pub enabled: bool,
     pub position: BarPosition,
     pub height: u32,
     pub margin_top: i32,
@@ -180,6 +183,79 @@ pub struct ResolvedOutputBar {
     pub right: Vec<String>,
 }
 
+/// Icon mapping for `format-icons` / `format_icons` in `[modules.<name>]`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum FormatIcons {
+    /// Ordered icon ramp mapped linearly across `0..=100%`.
+    Scale(Vec<String>),
+    /// Key-value map for named states or workspace IDs (`"default"` acts as fallback).
+    Map(BTreeMap<String, String>),
+}
+
+impl FormatIcons {
+    /// Picks an icon for a `0..=100` percentage value.
+    pub fn pick_by_percent(&self, pct: u32) -> Option<&str> {
+        match self {
+            Self::Scale(items) => {
+                if items.is_empty() {
+                    return None;
+                }
+                let clamped = pct.min(100) as usize;
+                let idx = (clamped * items.len().saturating_sub(1) + 50) / 100;
+                items.get(idx).map(String::as_str)
+            }
+            Self::Map(map) => {
+                let key = pct.to_string();
+                map.get(&key)
+                    .or_else(|| map.get("default"))
+                    .map(String::as_str)
+            }
+        }
+    }
+
+    /// Picks an icon by named state/key (falling back to `"default"`).
+    pub fn pick_by_key(&self, key: &str) -> Option<&str> {
+        match self {
+            Self::Map(map) => map
+                .get(key)
+                .or_else(|| map.get("default"))
+                .map(String::as_str),
+            Self::Scale(items) => items.first().map(String::as_str),
+        }
+    }
+}
+
+/// Renders a bar module `format` template in a single pass over `{placeholder}` tokens.
+pub fn render_module_template(template: &str, vars: &[(&str, &str)]) -> String {
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+
+    while let Some(open) = rest.find('{') {
+        if let Some(prefix) = rest.get(..open) {
+            out.push_str(prefix);
+        }
+        let after_open = rest.get(open + 1..).unwrap_or("");
+        if let Some(close) = after_open.find('}') {
+            let key = after_open.get(..close).unwrap_or("");
+            if let Some((_, val)) = vars.iter().find(|(k, _)| *k == key) {
+                out.push_str(val);
+            } else if let Some(raw) = rest.get(open..open + 1 + close + 1) {
+                out.push_str(raw);
+            }
+            rest = after_open.get(close + 1..).unwrap_or("");
+        } else {
+            if let Some(tail) = rest.get(open..) {
+                out.push_str(tail);
+            }
+            rest = "";
+            break;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 /// Per-module options and pointer/scroll actions (`[modules.<name>]`).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -188,6 +264,11 @@ pub struct BuiltinModuleConfig {
     pub ignored_players: Vec<String>,
     pub show_seconds: Option<bool>,
     pub detailed: Option<bool>,
+    pub format: Option<String>,
+    #[serde(alias = "format-icons")]
+    pub format_icons: Option<FormatIcons>,
+    pub show_empty: Option<bool>,
+    pub persistent: Option<Vec<i32>>,
     pub on_click: Option<String>,
     pub on_click_right: Option<String>,
     pub on_click_middle: Option<String>,
@@ -412,6 +493,7 @@ impl BarConfig {
         let base = self.bar.clone().normalized();
         let ov = self.outputs.get(connector);
         ResolvedOutputBar {
+            enabled: ov.and_then(|o| o.enabled).unwrap_or(true),
             position: ov.and_then(|o| o.position).unwrap_or(base.position),
             height: ov
                 .and_then(|o| o.height)
@@ -743,7 +825,7 @@ mod tests {
                 ][..]
             )
         );
-        assert_eq!(BUILTIN_MODULES.len(), 17);
+        assert_eq!(BUILTIN_MODULES.len(), 18);
 
         let mut extreme = BarConfig::default();
         extreme.bar.height = 10;
@@ -1007,5 +1089,56 @@ height = 48
         let serialized = toml::to_string(&cfg).expect("serialize vertical bar config");
         let reparsed = parse_bar_toml(&serialized).expect("reparse serialized vertical bar config");
         assert_eq!(reparsed, cfg);
+    }
+
+    #[test]
+    fn format_icons_and_template_rendering() {
+        let raw = r#"
+[modules.battery]
+format = "{icon} {percent}%"
+format-icons = ["󰁺", "󰁽", "󰁿", "󰂁", "󰁹"]
+
+[modules.network]
+format = "{icon} {name}"
+[modules.network.format_icons]
+wifi = "󰤨"
+ethernet = "󰈀"
+default = "󰤭"
+
+[modules.workspaces]
+show_empty = false
+persistent = [1, 2, 5]
+
+[outputs."DP-2"]
+enabled = false
+"#;
+        let cfg = parse_bar_toml(raw).expect("parse format_icons and workspaces");
+        let bat = cfg.modules.get("battery").expect("battery module");
+        assert_eq!(bat.format.as_deref(), Some("{icon} {percent}%"));
+        let bat_icons = bat.format_icons.as_ref().expect("battery format_icons");
+        assert_eq!(bat_icons.pick_by_percent(0), Some("󰁺"));
+        assert_eq!(bat_icons.pick_by_percent(50), Some("󰁿"));
+        assert_eq!(bat_icons.pick_by_percent(100), Some("󰁹"));
+
+        let net = cfg.modules.get("network").expect("network module");
+        let net_icons = net.format_icons.as_ref().expect("network format_icons");
+        assert_eq!(net_icons.pick_by_key("wifi"), Some("󰤨"));
+        assert_eq!(net_icons.pick_by_key("unknown"), Some("󰤭"));
+
+        let ws = cfg.modules.get("workspaces").expect("workspaces module");
+        assert_eq!(ws.show_empty, Some(false));
+        assert_eq!(ws.persistent, Some(vec![1, 2, 5]));
+
+        assert!(!cfg.resolve_for_output("DP-2").enabled);
+        assert!(cfg.resolve_for_output("eDP-2").enabled);
+
+        assert_eq!(
+            render_module_template("{icon} {title} ({class})", &[
+                ("icon", "󰈹"),
+                ("title", "{class} literal"),
+                ("class", "firefox"),
+            ]),
+            "󰈹 {class} literal (firefox)"
+        );
     }
 }

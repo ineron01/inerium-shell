@@ -374,9 +374,9 @@ fn print_help() {
         "{}",
         tr(
             "Usage: inerium <command> [options...]\n\nCommands:\n  init [FLAGS]    Initialize user configs, assets, hardware overlays, and units
-  sync [FLAGS]    Restore missing default configs & regenerate theme (--dry-run)\n  greeter <CMD>   Configure or inspect inerium-greeter (enable|status)\n  update, up      Update Inerium Shell (pacman/AUR or local repo) + check\n  settings        Open configuration GUI (inerium-settings; aliases: setup, config)\n  theme [ARGS]    Manage desktop themes (delegates to inerium-theme)\n  distro [ID]     View or select distro icon on the Inerium panel\n  check [--fix]   Diagnose ABI, shadowing, config bridges, and user units\n  abi             Check binary ABI compatibility only\n  status          Current system status and active modules\n  help, -h        Show this help message",
+  sync [FLAGS]    Restore missing default configs & regenerate theme (--dry-run)\n  greeter <CMD>   Configure or inspect inerium-greeter (enable|status)\n  update, up      Update Inerium Shell (pacman/AUR or local repo) + check\n  settings        Open configuration GUI (inerium-settings; aliases: setup, config)\n  theme [ARGS]    Manage desktop themes (delegates to inerium-theme)\n  bar <CMD>       Control inerium-bar (hide|show|toggle|reload|reload-theme) [output]\n  distro [ID]     View or select distro icon on the Inerium panel\n  check [--fix]   Diagnose ABI, shadowing, config bridges, and user units\n  abi             Check binary ABI compatibility only\n  status          Current system status and active modules\n  help, -h        Show this help message",
             "Использование: inerium <команда> [параметры...]\n\nКоманды:\n  init [FLAGS]    Инициализировать конфиги, ассеты, оверлеи железа и юниты
-  sync [FLAGS]    Восстановить отсутствующие стандартные конфиги и тему (--dry-run)\n  greeter <CMD>   Настройка и статус inerium-greeter (enable|status)\n  update, up      Обновить Inerium Shell (pacman/AUR или локальный репо) + check\n  settings        Открыть графический интерфейс настроек (inerium-settings; алиасы: setup, config)\n  theme [ARGS]    Управление темами оформления (делегируется в inerium-theme)\n  distro [ID]     Выбор иконки дистрибутива на панели Inerium\n  check [--fix]   Диагностика ABI, теней, мостов конфигов и user-юнитов\n  abi             Проверка только ABI-совместимости бинарников\n  status          Текущее состояние системы и активных модулей\n  help, -h        Показать эту справку"
+  sync [FLAGS]    Восстановить отсутствующие стандартные конфиги и тему (--dry-run)\n  greeter <CMD>   Настройка и статус inerium-greeter (enable|status)\n  update, up      Обновить Inerium Shell (pacman/AUR или локальный репо) + check\n  settings        Открыть графический интерфейс настроек (inerium-settings; алиасы: setup, config)\n  theme [ARGS]    Управление темами оформления (делегируется в inerium-theme)\n  bar <CMD>       Управление панелью inerium-bar (hide|show|toggle|reload|reload-theme) [выход]\n  distro [ID]     Выбор иконки дистрибутива на панели Inerium\n  check [--fix]   Диагностика ABI, теней, мостов конфигов и user-юнитов\n  abi             Проверка только ABI-совместимости бинарников\n  status          Текущее состояние системы и активных модулей\n  help, -h        Показать эту справку"
         )
     );
 }
@@ -399,6 +399,12 @@ pub fn run(args: &[String]) {
             let mut theme_args = vec!["inerium-theme".to_string()];
             theme_args.extend_from_slice(rest);
             theme::run(&theme_args);
+        }
+        "bar" => {
+            if let Err(e) = run_bar_ctl(rest) {
+                eprintln!("[inerium] {e}");
+                process::exit(1);
+            }
         }
         "distro" => cmd_distro(rest),
         "status" => cmd_status(),
@@ -424,6 +430,64 @@ pub fn run(args: &[String]) {
             print_help();
             process::exit(1);
         }
+    }
+}
+
+pub fn format_bar_ipc_command(args: &[String]) -> Result<String, String> {
+    const USAGE: &str = "Usage: inerium-ctl bar <hide|show|toggle|reload|reload-theme> [output]";
+    let Some((action_raw, rest)) = args.split_first() else {
+        return Err(USAGE.to_string());
+    };
+    let action = action_raw.trim().to_ascii_lowercase();
+    if matches!(action.as_str(), "-h" | "--help" | "help") {
+        return Err(USAGE.to_string());
+    }
+    match action.as_str() {
+        "hide" | "show" | "toggle" => match rest {
+            [] => Ok(action),
+            [output] => {
+                let out = output.trim();
+                if out.is_empty() || out.chars().any(char::is_whitespace) {
+                    Err(USAGE.to_string())
+                } else {
+                    Ok(format!("{action}:{out}"))
+                }
+            }
+            _ => Err(USAGE.to_string()),
+        },
+        "reload" | "reload-bar" => {
+            if rest.is_empty() {
+                Ok("reload-bar".to_string())
+            } else {
+                Err(USAGE.to_string())
+            }
+        }
+        "reload-theme" => {
+            if rest.is_empty() {
+                Ok("reload-theme".to_string())
+            } else {
+                Err(USAGE.to_string())
+            }
+        }
+        _ => Err(USAGE.to_string()),
+    }
+}
+
+pub fn run_bar_ctl(args: &[String]) -> Result<(), String> {
+    if args
+        .first()
+        .is_some_and(|a| matches!(a.as_str(), "-h" | "--help" | "help"))
+    {
+        println!("Usage: inerium-ctl bar <hide|show|toggle|reload|reload-theme> [output]");
+        return Ok(());
+    }
+    let cmd = format_bar_ipc_command(args)?;
+    if crate::desktop::bar::send_bar_command(&cmd) {
+        Ok(())
+    } else {
+        Err(format!(
+            "inerium-bar IPC unavailable or rejected command '{cmd}' (is inerium-bar running?)"
+        ))
     }
 }
 
@@ -474,5 +538,27 @@ mod tests {
         assert!(!is_dev_env_value(Some("0")));
         assert!(is_dev_env_value(Some("1")));
         assert!(is_dev_env_value(Some("true")));
+    }
+
+    #[test]
+    fn test_format_bar_ipc_command() {
+        let s = |vals: &[&str]| vals.iter().map(|v| (*v).to_string()).collect::<Vec<_>>();
+        assert_eq!(format_bar_ipc_command(&s(&["hide"])).as_deref(), Ok("hide"));
+        assert_eq!(format_bar_ipc_command(&s(&["show", "DP-1"])).as_deref(), Ok("show:DP-1"));
+        assert_eq!(
+            format_bar_ipc_command(&s(&["toggle", "HDMI-A-1"])).as_deref(),
+            Ok("toggle:HDMI-A-1")
+        );
+        assert_eq!(
+            format_bar_ipc_command(&s(&["reload"])).as_deref(),
+            Ok("reload-bar")
+        );
+        assert_eq!(
+            format_bar_ipc_command(&s(&["reload-theme"])).as_deref(),
+            Ok("reload-theme")
+        );
+        assert!(format_bar_ipc_command(&s(&[])).is_err());
+        assert!(format_bar_ipc_command(&s(&["reload", "DP-1"])).is_err());
+        assert!(format_bar_ipc_command(&s(&["unknown"])).is_err());
     }
 }

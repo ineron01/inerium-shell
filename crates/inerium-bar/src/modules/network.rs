@@ -11,6 +11,7 @@ use gtk4::prelude::*;
 use gtk4::{Box as GtkBox, Button, GestureClick};
 use inerium_hw::network::{parse_iw_info_is_ap, query_iw_info, run_nmcli, sorted_net_entries};
 use inerium_i18n::Lang;
+use inerium_tools::bar::{BuiltinModuleConfig, render_module_template};
 use inerium_tools::sys::posix::get_interface_ipv4;
 
 use crate::ipc;
@@ -246,8 +247,65 @@ struct ApCacheKey {
     has_ip: bool,
 }
 
+/// Formats the network bar label respecting `[modules.network]` `format` and `format_icons`.
+pub fn format_network_with_config(
+    state: &NetState,
+    vertical: bool,
+    cfg: Option<&BuiltinModuleConfig>,
+) -> String {
+    let default_text = format_network_label_oriented(state, vertical);
+    let Some(cfg) = cfg else {
+        return default_text.to_string();
+    };
+    if cfg.format.is_none() && cfg.format_icons.is_none() {
+        return default_text.to_string();
+    }
+
+    let (key, iface, short) = match state {
+        NetState::Ethernet { iface, .. } => ("ethernet", iface.as_str(), "Eth"),
+        NetState::WifiConnected { iface, .. } => ("wifi", iface.as_str(), "WiFi"),
+        NetState::WifiSearching { iface } => ("connecting", iface.as_str(), "WiFi"),
+        NetState::WifiDisabled { iface } => ("disconnected", iface.as_str(), ""),
+        NetState::Disconnected => ("disconnected", "", ""),
+    };
+    let default_icon = match state {
+        NetState::Ethernet { .. } => "󰈀",
+        NetState::WifiConnected { .. } => "󰤨",
+        NetState::WifiSearching { .. } => "󰤩",
+        NetState::WifiDisabled { .. } | NetState::Disconnected => "󰤭",
+    };
+    let icon = cfg
+        .format_icons
+        .as_ref()
+        .and_then(|fi| fi.pick_by_key(key))
+        .unwrap_or(default_icon);
+
+    if let Some(tpl) = cfg
+        .format
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return render_module_template(
+            tpl,
+            &[
+                ("icon", icon),
+                ("name", iface),
+                ("text", if short.is_empty() { default_text } else { short }),
+            ],
+        );
+    }
+
+    if vertical || short.is_empty() {
+        icon.to_string()
+    } else {
+        format!("{icon} {short}")
+    }
+}
+
 struct NetworkInner {
     state: NetState,
+    mod_cfg: Option<BuiltinModuleConfig>,
     buttons: Vec<(glib::WeakRef<Button>, bool)>,
     worker_tx: Option<mpsc::Sender<WorkerMsg>>,
     worker_handle: Option<JoinHandle<()>>,
@@ -288,6 +346,7 @@ impl NetworkController {
 
         let inner = Rc::new(RefCell::new(NetworkInner {
             state: NetState::Disconnected,
+            mod_cfg: None,
             buttons: Vec::new(),
             worker_tx: Some(worker_tx),
             worker_handle,
@@ -306,8 +365,30 @@ impl NetworkController {
         Rc::new(Self { inner })
     }
 
+    /// Updates `[modules.network]` configuration across live widgets.
+    pub fn sync_config(&self, cfg: Option<BuiltinModuleConfig>) {
+        let (state, buttons) = {
+            let mut st = self.inner.borrow_mut();
+            st.mod_cfg = cfg.clone();
+            st.buttons.retain(|(w, _)| w.upgrade().is_some());
+            let buttons: Vec<(Button, bool)> = st
+                .buttons
+                .iter()
+                .filter_map(|(w, v)| Some((w.upgrade()?, *v)))
+                .collect();
+            (st.state.clone(), buttons)
+        };
+        let lang = Lang::get();
+        for (btn, vertical) in buttons {
+            update_network_button(&btn, &state, lang, vertical, cfg.as_ref());
+        }
+    }
+
     /// Attaches a network indicator button to `container`.
     pub fn attach(&self, ctx: &BarWindowContext, container: &GtkBox, in_group: bool) {
+        let mod_cfg = ctx.config.modules.get("network").cloned();
+        self.inner.borrow_mut().mod_cfg = mod_cfg.clone();
+
         let vertical = ctx.resolved.position.is_vertical();
         let state = self.inner.borrow().state.clone();
 
@@ -318,9 +399,7 @@ impl NetworkController {
                 "network-btn",
             ])
             .build();
-        update_network_button(&btn, &state, Lang::get(), vertical);
-
-        let mod_cfg = ctx.config.modules.get("network").cloned();
+        update_network_button(&btn, &state, Lang::get(), vertical, mod_cfg.as_ref());
 
         // LMB: custom action or network popup.
         let lmb_cmd = mod_cfg.as_ref().and_then(|c| c.on_click.clone());
@@ -400,27 +479,35 @@ impl NetworkController {
 }
 
 fn apply_network_state(inner: &Rc<RefCell<NetworkInner>>, state: NetState) {
-    let buttons: Vec<(Button, bool)> = {
+    let (mod_cfg, buttons) = {
         let mut st = inner.borrow_mut();
         st.buttons.retain(|(w, _)| w.upgrade().is_some());
         if st.state == state {
             return;
         }
         st.state = state.clone();
-        st.buttons
+        let buttons: Vec<(Button, bool)> = st
+            .buttons
             .iter()
             .filter_map(|(w, v)| Some((w.upgrade()?, *v)))
-            .collect()
+            .collect();
+        (st.mod_cfg.clone(), buttons)
     };
 
     let lang = Lang::get();
     for (btn, vertical) in buttons {
-        update_network_button(&btn, &state, lang, vertical);
+        update_network_button(&btn, &state, lang, vertical, mod_cfg.as_ref());
     }
 }
 
-fn update_network_button(btn: &Button, state: &NetState, lang: Lang, vertical: bool) {
-    btn.set_label(format_network_label_oriented(state, vertical));
+fn update_network_button(
+    btn: &Button,
+    state: &NetState,
+    lang: Lang,
+    vertical: bool,
+    cfg: Option<&BuiltinModuleConfig>,
+) {
+    btn.set_label(&format_network_with_config(state, vertical, cfg));
     let target_class = network_css_class(state);
     for cls in DYNAMIC_CLASSES {
         if cls == target_class {

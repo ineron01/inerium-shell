@@ -1019,6 +1019,54 @@ window.launcher-window decoration {
     color: @cc_fg;
 }
 
+.launcher-tabs {
+    margin-bottom: 2px;
+}
+
+.launcher-tab {
+    min-height: 26px;
+    padding: 3px 10px;
+    border-radius: 8px;
+    border: 1px solid transparent;
+    background-color: transparent;
+    background-image: none;
+    box-shadow: none;
+    color: @cc_fg_muted;
+    font-size: 12px;
+    font-weight: 600;
+    transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.launcher-tab:hover {
+    background-color: @cc_surface_hover;
+    color: @cc_fg_bright;
+}
+
+.launcher-tab.active {
+    background-color: @cc_primary_bg;
+    border-color: @cc_primary_border;
+    color: @cc_primary;
+}
+
+.launcher-clear-btn {
+    min-height: 26px;
+    padding: 3px 10px;
+    border-radius: 8px;
+    border: 1px solid @cc_line;
+    background-color: @cc_surface;
+    background-image: none;
+    box-shadow: none;
+    color: @cc_fg_muted;
+    font-size: 11px;
+    font-weight: 600;
+}
+
+.launcher-clear-btn:hover {
+    background-color: @cc_red_bg;
+    border-color: @cc_red_border;
+    color: @cc_red;
+}
+
 .launcher-inputbar {
     background-color: @cc_surface;
     border: 1px solid @cc_line;
@@ -1127,6 +1175,44 @@ window.launcher-window decoration {
 .launcher-del-btn:hover {
     background-color: @cc_red_bg;
     color: @cc_red;
+}
+
+.launcher-pin-btn {
+    min-width: 24px;
+    min-height: 24px;
+    padding: 0 6px;
+    border-radius: 6px;
+    border: none;
+    background-image: none;
+    box-shadow: none;
+    background-color: transparent;
+    color: @cc_fg_muted;
+    font-size: 12px;
+}
+
+.launcher-pin-btn:hover {
+    background-color: @cc_surface_hover;
+    color: @cc_fg_bright;
+}
+
+.launcher-pin-btn.pinned {
+    color: @cc_primary;
+}
+
+.launcher-row.pinned {
+    background-color: @cc_surface;
+}
+
+.launcher-preview {
+    background-color: @cc_surface;
+    border: 1px solid @cc_line;
+    border-radius: 10px;
+    padding: 8px 10px;
+}
+
+.launcher-preview-text {
+    font-size: 12px;
+    color: @cc_fg;
 }
 
 .launcher-empty {

@@ -13,6 +13,7 @@ use gtk4::{
     Box as GtkBox, Button, EventControllerScroll, EventControllerScrollFlags, GestureClick, Label,
 };
 use inerium_i18n::Lang;
+use inerium_tools::bar::{BuiltinModuleConfig, render_module_template};
 
 use crate::ipc;
 use crate::monitors::BarWindowContext;
@@ -167,6 +168,86 @@ pub fn format_audio_label_oriented(state: &AudioState, vertical: bool) -> String
     };
 
     format!("{icon}{sep}{}%", state.volume)
+}
+
+/// Formats the audio bar label respecting `[modules.audio]` `format` and `format_icons`.
+pub fn format_audio_with_config(
+    state: &AudioState,
+    vertical: bool,
+    cfg: Option<&BuiltinModuleConfig>,
+) -> String {
+    let default_text = format_audio_label_oriented(state, vertical);
+    let Some(cfg) = cfg else {
+        return default_text;
+    };
+    if cfg.format.is_none() && cfg.format_icons.is_none() {
+        return default_text;
+    }
+
+    let default_icon = if !state.available || state.muted {
+        ICON_MUTED
+    } else {
+        match state.kind {
+            SinkKind::Bluetooth => ICON_BLUETOOTH,
+            SinkKind::Headphone => ICON_HEADPHONE,
+            SinkKind::Speaker => {
+                if state.volume < 34 {
+                    ICON_SPEAKER_LOW
+                } else if state.volume < 67 {
+                    ICON_SPEAKER_MED
+                } else {
+                    ICON_SPEAKER_HIGH
+                }
+            }
+        }
+    };
+
+    let icon = cfg
+        .format_icons
+        .as_ref()
+        .and_then(|fi| {
+            if !state.available || state.muted {
+                fi.pick_by_key("muted")
+            } else {
+                match fi {
+                    inerium_tools::bar::FormatIcons::Scale(_) => fi.pick_by_percent(state.volume),
+                    inerium_tools::bar::FormatIcons::Map(_) => match state.kind {
+                        SinkKind::Bluetooth => fi.pick_by_key("bluetooth"),
+                        SinkKind::Headphone => fi.pick_by_key("headphone"),
+                        SinkKind::Speaker => fi.pick_by_key("speaker"),
+                    },
+                }
+            }
+        })
+        .unwrap_or(default_icon);
+
+    if let Some(tpl) = cfg
+        .format
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let pct_str = if state.available {
+            state.volume.to_string()
+        } else {
+            "--".to_string()
+        };
+        return render_module_template(
+            tpl,
+            &[
+                ("icon", icon),
+                ("percent", &pct_str),
+                ("text", &default_text),
+            ],
+        );
+    }
+
+    let sep = if vertical { '\n' } else { ' ' };
+    if !state.available {
+        format!("{icon}{sep}--")
+    } else {
+        format!("{icon}{sep}{}%", state.volume)
+    }
 }
 
 /// Formats the bar button label for `state`.
@@ -347,6 +428,7 @@ fn run_query_loop(
 
 struct AudioInner {
     state: AudioState,
+    mod_cfg: Option<BuiltinModuleConfig>,
     buttons: Vec<(glib::WeakRef<Button>, glib::WeakRef<Label>, bool)>,
     trigger_tx: Option<mpsc::Sender<()>>,
     stop: Arc<AtomicBool>,
@@ -412,6 +494,7 @@ impl AudioController {
 
         let inner = Rc::new(RefCell::new(AudioInner {
             state: AudioState::default(),
+            mod_cfg: None,
             buttons: Vec::new(),
             trigger_tx: Some(trigger_tx),
             stop,
@@ -434,8 +517,21 @@ impl AudioController {
         Rc::new(Self { inner })
     }
 
+    /// Updates `[modules.audio]` configuration across live widgets.
+    pub fn sync_config(&self, cfg: Option<BuiltinModuleConfig>) {
+        let state = {
+            let mut st = self.inner.borrow_mut();
+            st.mod_cfg = cfg;
+            st.state.clone()
+        };
+        apply_audio_state(&self.inner, state);
+    }
+
     /// Creates and attaches an audio button to `container` for a monitor bar window.
     pub fn attach(&self, ctx: &BarWindowContext, container: &GtkBox, in_group: bool) {
+        let mod_cfg = ctx.config.modules.get("audio").cloned();
+        self.inner.borrow_mut().mod_cfg = mod_cfg.clone();
+
         let vertical = ctx.resolved.position.is_vertical();
         let lbl = Label::new(None);
         if vertical {
@@ -455,8 +551,6 @@ impl AudioController {
         btn.set_child(Some(&lbl));
 
         self.register_button(&btn, &lbl, vertical);
-
-        let mod_cfg = ctx.config.modules.get("audio").cloned();
 
         let lmb_cmd = mod_cfg.as_ref().and_then(|c| c.on_click.clone());
         let win_lmb = ctx.window.downgrade();
@@ -552,33 +646,35 @@ impl AudioController {
     }
 
     fn register_button(&self, btn: &Button, lbl: &Label, vertical: bool) {
-        let state = {
+        let (state, mod_cfg) = {
             let mut st = self.inner.borrow_mut();
             st.buttons
                 .retain(|(b, l, _)| b.upgrade().is_some() && l.upgrade().is_some());
             st.buttons
                 .push((btn.downgrade(), lbl.downgrade(), vertical));
-            st.state.clone()
+            (st.state.clone(), st.mod_cfg.clone())
         };
-        update_audio_button(btn, lbl, &state, Lang::get(), vertical);
+        update_audio_button(btn, lbl, &state, Lang::get(), vertical, mod_cfg.as_ref());
     }
 }
 
 fn apply_audio_state(inner: &Rc<RefCell<AudioInner>>, state: AudioState) {
-    let buttons: Vec<(Button, Label, bool)> = {
+    let (mod_cfg, buttons) = {
         let mut st = inner.borrow_mut();
         st.state = state.clone();
         st.buttons
             .retain(|(b, l, _)| b.upgrade().is_some() && l.upgrade().is_some());
-        st.buttons
+        let buttons: Vec<(Button, Label, bool)> = st
+            .buttons
             .iter()
             .filter_map(|(b, l, v)| Some((b.upgrade()?, l.upgrade()?, *v)))
-            .collect()
+            .collect();
+        (st.mod_cfg.clone(), buttons)
     };
 
     let lang = Lang::get();
     for (btn, lbl, vertical) in buttons {
-        update_audio_button(&btn, &lbl, &state, lang, vertical);
+        update_audio_button(&btn, &lbl, &state, lang, vertical, mod_cfg.as_ref());
     }
 }
 
@@ -588,8 +684,9 @@ fn update_audio_button(
     state: &AudioState,
     lang: Lang,
     vertical: bool,
+    cfg: Option<&BuiltinModuleConfig>,
 ) {
-    lbl.set_label(&format_audio_label_oriented(state, vertical));
+    lbl.set_label(&format_audio_with_config(state, vertical, cfg));
     if state.muted || !state.available {
         btn.add_css_class("muted");
     } else {

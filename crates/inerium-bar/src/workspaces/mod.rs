@@ -14,10 +14,12 @@ use gtk4::prelude::*;
 use gtk4::{Box as GtkBox, Button, EventControllerScroll, EventControllerScrollFlags, Orientation};
 use serde::Deserialize;
 
+use inerium_tools::bar::BuiltinModuleConfig;
+
 use self::model::{
-    HyprEvent, RawWorkspaceRef, WorkspaceItem, WorkspaceSnapshot, build_focus_workspace_cmd,
-    build_scroll_workspace_cmd, build_toggle_special_cmd, is_hypr_ok_response,
-    parse_batch_snapshot, parse_hypr_event,
+    HyprEvent, RawWorkspaceRef, WorkspaceItem, WorkspaceSnapshot, apply_workspaces_config,
+    build_focus_workspace_cmd, build_scroll_workspace_cmd, build_toggle_special_cmd,
+    is_hypr_ok_response, parse_batch_snapshot, parse_hypr_event,
 };
 
 const RECONNECT_DELAY: Duration = Duration::from_secs(1);
@@ -39,6 +41,7 @@ struct MonitorWsView {
 
 struct ControllerInner {
     snapshot: WorkspaceSnapshot,
+    mod_cfg: Option<BuiltinModuleConfig>,
     views: Vec<MonitorWsView>,
     cmd_tx: mpsc::Sender<String>,
 }
@@ -69,6 +72,7 @@ impl WorkspacesController {
 
         let inner = Rc::new(RefCell::new(ControllerInner {
             snapshot: WorkspaceSnapshot::default(),
+            mod_cfg: None,
             views: Vec::new(),
             cmd_tx: cmd_tx.clone(),
         }));
@@ -95,8 +99,24 @@ impl WorkspacesController {
         self.inner.borrow().cmd_tx.clone()
     }
 
+    /// Updates `[modules.workspaces]` configuration across live workspace islands.
+    pub fn sync_config(&self, cfg: Option<BuiltinModuleConfig>) {
+        let snap = {
+            let mut st = self.inner.borrow_mut();
+            st.mod_cfg = cfg;
+            st.snapshot.clone()
+        };
+        apply_snapshot(&self.inner, snap);
+    }
+
     /// Attaches a workspace island widget to `left_box` for the given monitor `connector`.
-    pub fn attach(&self, connector: &str, left_box: &GtkBox, vertical: bool) {
+    pub fn attach(
+        &self,
+        connector: &str,
+        left_box: &GtkBox,
+        vertical: bool,
+        mod_cfg: Option<BuiltinModuleConfig>,
+    ) {
         let orientation = if vertical {
             Orientation::Vertical
         } else {
@@ -108,13 +128,9 @@ impl WorkspacesController {
             .build();
 
         let (initial_items, cmd_tx) = {
-            let st = self.inner.borrow();
-            let items = st
-                .snapshot
-                .by_monitor
-                .get(connector)
-                .cloned()
-                .unwrap_or_default();
+            let mut st = self.inner.borrow_mut();
+            st.mod_cfg = mod_cfg;
+            let items = apply_workspaces_config(&st.snapshot, connector, st.mod_cfg.as_ref());
             (items, st.cmd_tx.clone())
         };
 
@@ -165,17 +181,14 @@ fn apply_snapshot(inner: &Rc<RefCell<ControllerInner>>, snapshot: WorkspaceSnaps
 
         let ControllerInner {
             snapshot: ref snap,
+            ref mod_cfg,
             ref mut views,
             ref cmd_tx,
         } = *st;
 
         let mut updates: Vec<(GtkBox, Vec<WorkspaceItem>, bool)> = Vec::new();
         for view in views {
-            let items = snap
-                .by_monitor
-                .get(&view.connector)
-                .cloned()
-                .unwrap_or_default();
+            let items = apply_workspaces_config(snap, &view.connector, mod_cfg.as_ref());
             if view.last_items != items
                 && let Some(container) = view.container.upgrade()
             {

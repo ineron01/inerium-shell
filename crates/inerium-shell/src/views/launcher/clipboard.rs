@@ -37,6 +37,19 @@ pub struct ClipboardEntry {
     pub is_image: bool,
     pub dimensions: String,
     pub thumb_path: Option<PathBuf>,
+    pub is_pinned: bool,
+    pub pin_key: Option<String>,
+    pub full_text: Option<String>,
+}
+
+/// Persisted pinned text entry stored in `~/.local/state/inerium/clipboard_pins.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PinnedClipboardItem {
+    pub key: String,
+    pub text: String,
+    pub preview: String,
+    #[serde(default)]
+    pub source_id: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug)]
@@ -118,6 +131,104 @@ fn write_atomic_bytes(out_path: &Path, bytes: &[u8], prefix: &str) -> Result<(),
     Ok(())
 }
 
+fn sha256_hex(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    digest.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Returns the path to the pinned clipboard entries JSON file (`~/.local/state/inerium/clipboard_pins.json`).
+pub fn pins_file_path() -> PathBuf {
+    let state_home = std::env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| inerium_hw::sysfs::home_dir().join(".local/state"));
+    state_home.join("inerium/clipboard_pins.json")
+}
+
+/// Loads pinned clipboard items from `path`, returning an empty list on missing/invalid/symlinked files.
+pub fn load_pins_from(path: &Path) -> Vec<PinnedClipboardItem> {
+    if path.is_symlink() || !path.is_file() {
+        return Vec::new();
+    }
+    let Ok(content) = fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    serde_json::from_str(&content).unwrap_or_default()
+}
+
+/// Atomically writes `pins` to `path`, refusing symlinks.
+pub fn save_pins_to(path: &Path, pins: &[PinnedClipboardItem]) -> Result<(), String> {
+    let json = serde_json::to_string_pretty(pins)
+        .map_err(|e| format!("Failed to serialize clipboard pins: {e}"))?;
+    write_atomic_bytes(path, json.as_bytes(), "clipboard-pins")
+}
+
+/// Pins `text` at the top of `path` (deduplicating by content hash) and returns the updated list.
+pub fn pin_text_to(
+    path: &Path,
+    text: String,
+    source_id: Option<String>,
+) -> Result<Vec<PinnedClipboardItem>, String> {
+    let key = sha256_hex(text.as_bytes());
+    let preview = sanitize_text_preview(&text);
+    let mut pins = load_pins_from(path);
+    pins.retain(|p| p.key != key);
+    pins.insert(
+        0,
+        PinnedClipboardItem {
+            key,
+            text,
+            preview,
+            source_id,
+        },
+    );
+    save_pins_to(path, &pins)?;
+    Ok(pins)
+}
+
+/// Removes the pinned item identified by `key` from `path` and returns the updated list.
+pub fn unpin_key_from(path: &Path, key: &str) -> Result<Vec<PinnedClipboardItem>, String> {
+    let mut pins = load_pins_from(path);
+    pins.retain(|p| p.key != key);
+    save_pins_to(path, &pins)?;
+    Ok(pins)
+}
+
+/// Merges pinned text items at the top of `clip_entries`, deduplicating entries whose `id` matches a pin's `source_id`.
+pub fn merge_pins_and_cliphist(
+    pins: &[PinnedClipboardItem],
+    clip_entries: Vec<ClipboardEntry>,
+) -> Vec<ClipboardEntry> {
+    let pinned_source_ids: HashSet<&str> = pins
+        .iter()
+        .filter_map(|p| p.source_id.as_deref())
+        .collect();
+
+    let mut merged = Vec::with_capacity(pins.len() + clip_entries.len());
+    for pin in pins {
+        merged.push(ClipboardEntry {
+            id: format!("pin:{}", pin.key),
+            raw_line: String::new(),
+            preview: pin.preview.clone(),
+            is_image: false,
+            dimensions: String::new(),
+            thumb_path: None,
+            is_pinned: true,
+            pin_key: Some(pin.key.clone()),
+            full_text: Some(pin.text.clone()),
+        });
+    }
+
+    for entry in clip_entries {
+        if !entry.is_image && pinned_source_ids.contains(entry.id.as_str()) {
+            continue;
+        }
+        merged.push(entry);
+    }
+
+    merged
+}
+
 /// Parses `cliphist list` output into [`ClipboardEntry`] items.
 pub fn parse_cliphist_list(raw: &str, images_only: bool) -> Vec<ClipboardEntry> {
     let mut entries = Vec::new();
@@ -157,6 +268,9 @@ pub fn parse_cliphist_list(raw: &str, images_only: bool) -> Vec<ClipboardEntry> 
                 is_image: true,
                 dimensions,
                 thumb_path: None,
+                is_pinned: false,
+                pin_key: None,
+                full_text: None,
             });
         } else {
             entries.push(ClipboardEntry {
@@ -166,6 +280,9 @@ pub fn parse_cliphist_list(raw: &str, images_only: bool) -> Vec<ClipboardEntry> 
                 is_image: false,
                 dimensions: String::new(),
                 thumb_path: None,
+                is_pinned: false,
+                pin_key: None,
+                full_text: None,
             });
         }
     }
@@ -173,19 +290,19 @@ pub fn parse_cliphist_list(raw: &str, images_only: bool) -> Vec<ClipboardEntry> 
     entries
 }
 
-/// Queries `cliphist list`, cleans stale thumbnails, and populates existing thumbnail paths.
+/// Queries `cliphist list`, cleans stale thumbnails, populates thumbnail paths, and prepends pinned text entries.
 pub fn list_clipboard_entries(images_only: bool) -> Vec<ClipboardEntry> {
-    let output = match Command::new("timeout")
+    let mut entries = match Command::new("timeout")
         .args(["3", "cliphist", "list"])
         .stdin(Stdio::null())
         .output()
     {
-        Ok(out) if out.status.success() => out.stdout,
-        _ => return Vec::new(),
+        Ok(out) if out.status.success() => {
+            let raw = String::from_utf8_lossy(&out.stdout);
+            parse_cliphist_list(&raw, images_only)
+        }
+        _ => Vec::new(),
     };
-
-    let raw = String::from_utf8_lossy(&output);
-    let mut entries = parse_cliphist_list(&raw, images_only);
 
     let active_cids: HashSet<&str> = entries
         .iter()
@@ -204,7 +321,41 @@ pub fn list_clipboard_entries(images_only: bool) -> Vec<ClipboardEntry> {
         }
     }
 
-    entries
+    if images_only {
+        entries
+    } else {
+        let pins = load_pins_from(&pins_file_path());
+        merge_pins_and_cliphist(&pins, entries)
+    }
+}
+
+/// Decodes a text `cliphist` entry into a UTF-8 `String` (for previewing or pinning).
+pub fn decode_clipboard_text(id: &str) -> Option<String> {
+    let output = Command::new("timeout")
+        .args(["2", "cliphist", "decode", id])
+        .stdin(Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// Wipes `cliphist` history and cached thumbnails (pinned entries in `clipboard_pins.json` are preserved).
+pub fn wipe_clipboard_history() -> Result<(), String> {
+    let status = Command::new("cliphist")
+        .arg("wipe")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map_err(|e| format!("Failed to spawn cliphist wipe: {e}"))?;
+    if !status.success() {
+        return Err(format!("cliphist wipe exited with {status}"));
+    }
+    cleanup_thumbs(&HashSet::new());
+    Ok(())
 }
 
 /// Decodes `img_bytes`, scales down proportionally to fit within `max_dim`,
@@ -482,6 +633,9 @@ mod tests {
                 is_image: false,
                 dimensions: String::new(),
                 thumb_path: None,
+                is_pinned: false,
+                pin_key: None,
+                full_text: None,
             },
             ClipboardEntry {
                 id: "2".to_string(),
@@ -490,6 +644,9 @@ mod tests {
                 is_image: true,
                 dimensions: "(1920x1080)".to_string(),
                 thumb_path: None,
+                is_pinned: false,
+                pin_key: None,
+                full_text: None,
             },
         ];
 
@@ -497,5 +654,54 @@ mod tests {
         let matched = filter_clipboard_entries(&entries, "сфкпщ");
         assert_eq!(matched.len(), 1);
         assert_eq!(matched[0].id, "1");
+    }
+
+    #[test]
+    fn test_pins_roundtrip_merge_and_symlink_protection() {
+        let root = make_temp_dir("pins");
+        let pins_path = root.join("clipboard_pins.json");
+
+        assert!(load_pins_from(&pins_path).is_empty());
+
+        let pins = pin_text_to(
+            &pins_path,
+            "multi\nline\npinned secret".to_string(),
+            Some("42".to_string()),
+        )
+        .expect("pin item");
+        assert_eq!(pins.len(), 1);
+
+        let loaded = load_pins_from(&pins_path);
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].text, "multi\nline\npinned secret");
+        assert_eq!(loaded[0].source_id.as_deref(), Some("42"));
+
+        // Merge with cliphist list containing id 42 (deduped) and id 43.
+        let clip = parse_cliphist_list("42\tmulti line pinned secret\n43\tother entry\n", false);
+        let merged = merge_pins_and_cliphist(&loaded, clip);
+        assert_eq!(merged.len(), 2);
+        assert!(merged[0].is_pinned);
+        assert_eq!(merged[0].full_text.as_deref(), Some("multi\nline\npinned secret"));
+        assert!(!merged[1].is_pinned);
+        assert_eq!(merged[1].id, "43");
+
+        // After cliphist wipe (empty cliphist), pinned item remains at top.
+        let after_wipe = merge_pins_and_cliphist(&loaded, Vec::new());
+        assert_eq!(after_wipe.len(), 1);
+        assert!(after_wipe[0].is_pinned);
+
+        // Unpin removes it.
+        let after_unpin = unpin_key_from(&pins_path, &loaded[0].key).expect("unpin");
+        assert!(after_unpin.is_empty());
+
+        // Symlink guard.
+        let target = root.join("victim.json");
+        fs::write(&target, "keep").unwrap();
+        let sym = root.join("sym_pins.json");
+        symlink(&target, &sym).unwrap();
+        assert!(pin_text_to(&sym, "hack".to_string(), None).is_err());
+        assert_eq!(fs::read_to_string(&target).unwrap(), "keep");
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

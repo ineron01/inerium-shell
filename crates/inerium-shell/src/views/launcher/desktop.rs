@@ -35,6 +35,7 @@ pub struct DesktopApp {
     pub terminal: bool,
     pub working_dir: Option<PathBuf>,
     pub desktop_path: PathBuf,
+    pub is_action: bool,
 }
 
 /// Returns XDG application directories in Freedesktop priority order (user first, then system).
@@ -111,15 +112,52 @@ fn collect_desktop_files(dir: &Path) -> Vec<(String, PathBuf)> {
     files
 }
 
+#[derive(Default)]
+struct RawDesktopAction {
+    id: String,
+    name_en: Option<String>,
+    name_ru: Option<String>,
+    name_ru_full: Option<String>,
+    exec: Option<String>,
+    icon: Option<String>,
+}
+
+enum DesktopSection {
+    None,
+    DesktopEntry,
+    DesktopAction(usize),
+}
+
+fn pick_localized_name(
+    lang: Lang,
+    name_en: Option<String>,
+    name_ru: Option<String>,
+    name_ru_full: Option<String>,
+) -> Option<(String, String)> {
+    let name_en_val = name_en.filter(|s| !s.trim().is_empty());
+    let localized = match lang {
+        Lang::Ru => name_ru
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| name_ru_full.filter(|s| !s.trim().is_empty()))
+            .or_else(|| name_en_val.clone()),
+        Lang::En => name_en_val.clone(),
+    }?;
+    let en_final = name_en_val.unwrap_or_else(|| localized.clone());
+    Some((localized, en_final))
+}
+
 fn parse_desktop_file(
     id: String,
     path: &Path,
     current_desktops: &[String],
     lang: Lang,
-) -> Option<DesktopApp> {
-    let content = fs::read_to_string(path).ok()?;
+    include_actions: bool,
+) -> Vec<DesktopApp> {
+    let Ok(content) = fs::read_to_string(path) else {
+        return Vec::new();
+    };
 
-    let mut in_desktop_entry = false;
+    let mut section = DesktopSection::None;
     let mut entry_type: Option<String> = None;
     let mut name_en: Option<String> = None;
     let mut name_ru: Option<String> = None;
@@ -140,6 +178,7 @@ fn parse_desktop_file(
     let mut only_show_in: Option<Vec<String>> = None;
     let mut not_show_in: Option<Vec<String>> = None;
     let mut try_exec: Option<String> = None;
+    let mut raw_actions: Vec<RawDesktopAction> = Vec::new();
 
     for raw_line in content.lines() {
         let line = raw_line.trim();
@@ -148,15 +187,22 @@ fn parse_desktop_file(
         }
         if line.starts_with('[') && line.ends_with(']') {
             if line == "[Desktop Entry]" {
-                in_desktop_entry = true;
-                continue;
-            } else if in_desktop_entry {
-                // Stop strictly at the next section (e.g. [Desktop Action ...]).
-                break;
+                section = DesktopSection::DesktopEntry;
+            } else if let Some(action_id) = line
+                .strip_prefix("[Desktop Action ")
+                .and_then(|s| s.strip_suffix(']'))
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let idx = raw_actions.len();
+                raw_actions.push(RawDesktopAction {
+                    id: action_id.to_string(),
+                    ..Default::default()
+                });
+                section = DesktopSection::DesktopAction(idx);
+            } else {
+                section = DesktopSection::None;
             }
-            continue;
-        }
-        if !in_desktop_entry {
             continue;
         }
 
@@ -165,6 +211,24 @@ fn parse_desktop_file(
         };
         let key = raw_key.trim();
         let val = raw_val.trim();
+
+        match section {
+            DesktopSection::None => continue,
+            DesktopSection::DesktopAction(idx) => {
+                if let Some(act) = raw_actions.get_mut(idx) {
+                    match key {
+                        "Name" => act.name_en = Some(val.to_string()),
+                        "Name[ru]" => act.name_ru = Some(val.to_string()),
+                        "Name[ru_RU]" => act.name_ru_full = Some(val.to_string()),
+                        "Exec" => act.exec = Some(val.to_string()),
+                        "Icon" if !val.is_empty() => act.icon = Some(val.to_string()),
+                        _ => {}
+                    }
+                }
+                continue;
+            }
+            DesktopSection::DesktopEntry => {}
+        }
 
         match key {
             "Type" => entry_type = Some(val.to_string()),
@@ -219,10 +283,10 @@ fn parse_desktop_file(
     }
 
     if entry_type.as_deref() != Some("Application") {
-        return None;
+        return Vec::new();
     }
     if no_display || hidden {
-        return None;
+        return Vec::new();
     }
 
     let desktops_lower: Vec<String> = current_desktops
@@ -235,30 +299,28 @@ fn parse_desktop_file(
         && !only.is_empty()
         && !only.iter().any(|d| desktops_lower.contains(d))
     {
-        return None;
+        return Vec::new();
     }
     if let Some(not_in) = not_show_in
         && not_in.iter().any(|d| desktops_lower.contains(d))
     {
-        return None;
+        return Vec::new();
     }
 
     if let Some(ref try_bin) = try_exec
         && !inerium_tools::desktop::command_in_path(try_bin)
     {
-        return None;
+        return Vec::new();
     }
 
-    let exec_val = exec.filter(|s| !s.trim().is_empty())?;
-    let name_en_val = name_en.clone().filter(|s| !s.trim().is_empty());
-    let localized_name = match lang {
-        Lang::Ru => name_ru
-            .filter(|s| !s.trim().is_empty())
-            .or_else(|| name_ru_full.filter(|s| !s.trim().is_empty()))
-            .or_else(|| name_en_val.clone()),
-        Lang::En => name_en_val.clone(),
-    }?;
-    let name_en_final = name_en_val.unwrap_or_else(|| localized_name.clone());
+    let Some(exec_val) = exec.filter(|s| !s.trim().is_empty()) else {
+        return Vec::new();
+    };
+    let Some((localized_name, name_en_final)) =
+        pick_localized_name(lang, name_en, name_ru, name_ru_full)
+    else {
+        return Vec::new();
+    };
 
     let generic_name = match lang {
         Lang::Ru => generic_ru
@@ -275,19 +337,78 @@ fn parse_desktop_file(
         Lang::En => comment_en.unwrap_or_default(),
     };
 
-    Some(DesktopApp {
-        id,
-        name: localized_name,
-        name_en: name_en_final,
+    let mut result = Vec::with_capacity(1 + if include_actions { raw_actions.len() } else { 0 });
+    result.push(DesktopApp {
+        id: id.clone(),
+        name: localized_name.clone(),
+        name_en: name_en_final.clone(),
         generic_name,
         comment,
         exec: exec_val,
-        icon,
-        keywords,
+        icon: icon.clone(),
+        keywords: keywords.clone(),
         terminal,
-        working_dir,
+        working_dir: working_dir.clone(),
         desktop_path: path.to_path_buf(),
-    })
+        is_action: false,
+    });
+
+    if include_actions {
+        for act in raw_actions {
+            let Some(act_exec) = act.exec.filter(|s| !s.trim().is_empty()) else {
+                continue;
+            };
+            let Some((act_name, act_name_en)) =
+                pick_localized_name(lang, act.name_en, act.name_ru, act.name_ru_full)
+            else {
+                continue;
+            };
+            result.push(DesktopApp {
+                id: format!("{id}#{}", act.id),
+                name: format!("{localized_name} — {act_name}"),
+                name_en: format!("{name_en_final} — {act_name_en}"),
+                generic_name: localized_name.clone(),
+                comment: String::new(),
+                exec: act_exec,
+                icon: act.icon.unwrap_or_else(|| icon.clone()),
+                keywords: keywords.clone(),
+                terminal: false,
+                working_dir: working_dir.clone(),
+                desktop_path: path.to_path_buf(),
+                is_action: true,
+            });
+        }
+    }
+
+    result
+}
+
+/// Scans `.desktop` applications across `dirs` in priority order, optionally expanding `[Desktop Action ...]`.
+pub fn scan_desktop_apps_with_options(
+    dirs: &[PathBuf],
+    current_desktops: &[String],
+    lang: Lang,
+    include_actions: bool,
+) -> Vec<DesktopApp> {
+    let mut apps = Vec::new();
+    let mut seen_ids = HashSet::new();
+
+    for dir in dirs {
+        for (id, path) in collect_desktop_files(dir) {
+            if !seen_ids.insert(id.clone()) {
+                continue;
+            }
+            apps.extend(parse_desktop_file(
+                id,
+                &path,
+                current_desktops,
+                lang,
+                include_actions,
+            ));
+        }
+    }
+
+    apps
 }
 
 /// Scans `.desktop` applications across `dirs` in priority order.
@@ -298,21 +419,7 @@ pub fn scan_desktop_apps_in(
     current_desktops: &[String],
     lang: Lang,
 ) -> Vec<DesktopApp> {
-    let mut apps = Vec::new();
-    let mut seen_ids = HashSet::new();
-
-    for dir in dirs {
-        for (id, path) in collect_desktop_files(dir) {
-            if !seen_ids.insert(id.clone()) {
-                continue;
-            }
-            if let Some(app) = parse_desktop_file(id, &path, current_desktops, lang) {
-                apps.push(app);
-            }
-        }
-    }
-
-    apps
+    scan_desktop_apps_with_options(dirs, current_desktops, lang, true)
 }
 
 /// Scans `.desktop` applications using system XDG directories, `$XDG_CURRENT_DESKTOP`, and [`Lang::get`].
@@ -327,7 +434,7 @@ pub fn scan_desktop_apps() -> Vec<DesktopApp> {
     scan_desktop_apps_in(&dirs, &current_desktops, Lang::get())
 }
 
-fn tokenize_exec_line(exec_line: &str) -> Vec<String> {
+pub(super) fn tokenize_exec_line(exec_line: &str) -> Vec<String> {
     let mut tokens = Vec::new();
     let mut current = String::new();
     let mut in_token = false;
@@ -680,6 +787,7 @@ pub fn filter_and_sort_apps<'a>(
     scored.sort_by(|a, b| {
         b.0.cmp(&a.0)
             .then_with(|| b.1.cmp(&a.1))
+            .then_with(|| a.2.is_action.cmp(&b.2.is_action))
             .then_with(|| a.2.name.to_lowercase().cmp(&b.2.name.to_lowercase()))
             .then_with(|| a.2.id.cmp(&b.2.id))
     });
@@ -747,17 +855,70 @@ mod tests {
         .unwrap();
 
         let desktops = vec!["Hyprland".to_string()];
+        let apps_no_actions = scan_desktop_apps_with_options(
+            &[user_dir.clone(), sys_dir.clone()],
+            &desktops,
+            Lang::Ru,
+            false,
+        );
+        assert_eq!(apps_no_actions.len(), 2);
+
         let apps = scan_desktop_apps_in(&[user_dir, sys_dir], &desktops, Lang::Ru);
 
-        assert_eq!(apps.len(), 2);
+        assert_eq!(apps.len(), 3);
         let calc = apps.iter().find(|a| a.id == "calc.desktop").unwrap();
+        assert!(!calc.is_action);
         assert_eq!(calc.name, "Калькулятор");
         assert_eq!(calc.name_en, "Calculator");
         assert_eq!(calc.exec, "true %u");
 
+        let calc_action = apps.iter().find(|a| a.id == "calc.desktop#New").unwrap();
+        assert!(calc_action.is_action);
+        assert_eq!(
+            calc_action.name,
+            "Калькулятор — Action Name Should Not Overwrite"
+        );
+        assert_eq!(calc_action.exec, "should-not-overwrite");
+
         assert!(apps.iter().any(|a| a.id == "hypr-only.desktop"));
         assert!(!apps.iter().any(|a| a.id == "hidden-app.desktop"));
         assert!(!apps.iter().any(|a| a.id == "not-hypr.desktop"));
+
+        // Localized [Desktop Action ...] with Name[ru]
+        let action_dir = root.join("actions_apps");
+        fs::create_dir_all(&action_dir).unwrap();
+        fs::write(
+            action_dir.join("browser.desktop"),
+            concat!(
+                "[Desktop Entry]\n",
+                "Type=Application\n",
+                "Name=Browser\n",
+                "Name[ru]=Браузер\n",
+                "Exec=browser %u\n",
+                "Icon=web-browser\n",
+                "Actions=new-window;private-window;\n\n",
+                "[Desktop Action new-window]\n",
+                "Name=New Window\n",
+                "Name[ru]=Новое окно\n",
+                "Exec=browser --new-window\n\n",
+                "[Desktop Action private-window]\n",
+                "Name=Private Window\n",
+                "Name[ru]=Приватное окно\n",
+                "Exec=browser --private-window\n",
+            ),
+        )
+        .unwrap();
+        let ru_apps = scan_desktop_apps_in(&[action_dir], &desktops, Lang::Ru);
+        assert_eq!(ru_apps.len(), 3);
+        let priv_act = ru_apps
+            .iter()
+            .find(|a| a.id == "browser.desktop#private-window")
+            .unwrap();
+        assert!(priv_act.is_action);
+        assert_eq!(priv_act.name, "Браузер — Приватное окно");
+        assert_eq!(priv_act.name_en, "Browser — Private Window");
+        assert_eq!(priv_act.exec, "browser --private-window");
+        assert_eq!(priv_act.icon, "web-browser");
 
         let _ = fs::remove_dir_all(&root);
     }
@@ -813,6 +974,7 @@ mod tests {
             terminal: false,
             working_dir: None,
             desktop_path: desktop_path.to_path_buf(),
+            is_action: false,
         };
         assert_eq!(
             build_launch_command(&normal_app, false, None),

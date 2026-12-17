@@ -8,6 +8,7 @@
     )
 )]
 
+pub mod calc;
 pub mod clipboard;
 pub mod desktop;
 pub mod search;
@@ -26,6 +27,7 @@ use gio::prelude::*;
 struct LauncherIndexCache {
     apps: Vec<desktop::DesktopApp>,
     history: HashMap<String, u32>,
+    path_bins: Vec<String>,
     has_novpn: bool,
     initialized: bool,
 }
@@ -34,6 +36,7 @@ static INDEX_CACHE: LazyLock<RwLock<LauncherIndexCache>> = LazyLock::new(|| {
     RwLock::new(LauncherIndexCache {
         apps: Vec::new(),
         history: HashMap::new(),
+        path_bins: Vec::new(),
         has_novpn: false,
         initialized: false,
     })
@@ -73,12 +76,14 @@ pub fn refresh_index_async() {
 
             let apps = desktop::scan_desktop_apps();
             let history = desktop::load_history_from(&desktop::history_file_path());
+            let path_bins = calc::scan_path_executables();
             let has_novpn = inerium_tools::desktop::command_in_path("novpn");
 
             {
                 let mut guard = INDEX_CACHE.write().unwrap_or_else(|e| e.into_inner());
                 guard.apps = apps;
                 guard.history = history;
+                guard.path_bins = path_bins;
                 guard.has_novpn = has_novpn;
                 guard.initialized = true;
             }
@@ -102,6 +107,15 @@ pub fn refresh_index_async() {
 pub fn get_cached_snapshot() -> (Vec<desktop::DesktopApp>, HashMap<String, u32>, bool) {
     let guard = INDEX_CACHE.read().unwrap_or_else(|e| e.into_inner());
     (guard.apps.clone(), guard.history.clone(), guard.has_novpn)
+}
+
+/// Returns the cached `$PATH` executable list without performing filesystem I/O.
+pub fn get_cached_path_bins() -> Vec<String> {
+    INDEX_CACHE
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .path_bins
+        .clone()
 }
 
 /// Immediately increments `desktop_id` in memory and persists it asynchronously.

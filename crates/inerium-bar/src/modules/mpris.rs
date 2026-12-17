@@ -9,6 +9,7 @@ use gtk4::{
     Orientation,
 };
 use inerium_i18n::Lang;
+use inerium_tools::bar::{BuiltinModuleConfig, FormatIcons, render_module_template};
 use tokio::sync::mpsc as tokio_mpsc;
 use zbus::names::{BusName, InterfaceName};
 use zbus::zvariant::{OwnedValue, Value};
@@ -524,6 +525,8 @@ struct MprisSlot {
     title_lbl: glib::WeakRef<Label>,
     title_max_len: usize,
     ignored_players: Vec<String>,
+    format: Option<String>,
+    format_icons: Option<FormatIcons>,
     active_bus_name: Rc<RefCell<Option<String>>>,
     vertical: bool,
 }
@@ -590,6 +593,32 @@ impl MprisController {
         Rc::new(Self { inner })
     }
 
+    /// Updates `[modules.mpris]` configuration across live widgets.
+    pub fn sync_config(&self, cfg: Option<BuiltinModuleConfig>) {
+        let (players, slots) = {
+            let mut st = self.inner.borrow_mut();
+            st.slots.retain(|s| s.button.upgrade().is_some());
+            for slot in &mut st.slots {
+                slot.title_max_len = cfg
+                    .as_ref()
+                    .and_then(|c| c.title_max_len)
+                    .unwrap_or(DEFAULT_TITLE_MAX_LEN)
+                    .clamp(MIN_TITLE_MAX_LEN, MAX_TITLE_MAX_LEN);
+                slot.ignored_players = cfg
+                    .as_ref()
+                    .map(|c| c.ignored_players.clone())
+                    .unwrap_or_default();
+                slot.format = cfg.as_ref().and_then(|c| c.format.clone());
+                slot.format_icons = cfg.as_ref().and_then(|c| c.format_icons.clone());
+            }
+            (st.players.clone(), st.slots.clone())
+        };
+        let lang = Lang::get();
+        for slot in slots {
+            update_slot(&slot, &players, lang);
+        }
+    }
+
     /// Creates and attaches an MPRIS widget to `container` for a monitor bar window.
     pub fn attach(&self, ctx: &BarWindowContext, container: &GtkBox, in_group: bool) {
         let mod_cfg = ctx.config.modules.get("mpris").cloned();
@@ -639,6 +668,8 @@ impl MprisController {
             title_lbl: title_lbl.downgrade(),
             title_max_len,
             ignored_players,
+            format: mod_cfg.as_ref().and_then(|c| c.format.clone()),
+            format_icons: mod_cfg.as_ref().and_then(|c| c.format_icons.clone()),
             active_bus_name: Rc::clone(&active_bus_name),
             vertical,
         };
@@ -784,26 +815,62 @@ fn update_slot(slot: &MprisSlot, players: &[MprisPlayer], lang: Lang) {
 
     if let Some(player) = select_active_player(players, &slot.ignored_players) {
         btn.set_visible(true);
-        match player.status {
+        let default_icon = match player.status {
             PlaybackStatus::Playing => {
                 btn.add_css_class("playing");
                 btn.remove_css_class("paused");
-                icon_lbl.set_text(player_icon(&player.short_name));
+                player_icon(&player.short_name)
             }
             PlaybackStatus::Paused => {
                 btn.add_css_class("paused");
                 btn.remove_css_class("playing");
-                icon_lbl.set_text(ICON_PAUSED);
+                ICON_PAUSED
             }
-            PlaybackStatus::Stopped => {}
-        }
+            PlaybackStatus::Stopped => ICON_DEFAULT,
+        };
+        let icon = slot
+            .format_icons
+            .as_ref()
+            .and_then(|fi| match player.status {
+                PlaybackStatus::Paused => fi.pick_by_key("paused"),
+                PlaybackStatus::Playing => fi
+                    .pick_by_key(&player.short_name.to_ascii_lowercase())
+                    .or_else(|| fi.pick_by_key("playing")),
+                PlaybackStatus::Stopped => fi.pick_by_key("default"),
+            })
+            .unwrap_or(default_icon);
+
+        let title = effective_title(player);
+        let short_title = truncate_title(&title, slot.title_max_len);
+        let artist = normalize_text(&player.artist);
 
         if slot.vertical {
+            icon_lbl.set_visible(true);
+            icon_lbl.set_text(icon);
             title_lbl.set_visible(false);
-        } else {
+        } else if let Some(tpl) = slot
+            .format
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let rendered = render_module_template(
+                tpl,
+                &[
+                    ("icon", icon),
+                    ("title", &short_title),
+                    ("artist", &artist),
+                    ("text", &short_title),
+                ],
+            );
+            icon_lbl.set_visible(false);
             title_lbl.set_visible(true);
-            let title = effective_title(player);
-            title_lbl.set_text(&truncate_title(&title, slot.title_max_len));
+            title_lbl.set_text(&rendered);
+        } else {
+            icon_lbl.set_visible(true);
+            icon_lbl.set_text(icon);
+            title_lbl.set_visible(true);
+            title_lbl.set_text(&short_title);
         }
         btn.set_tooltip_text(Some(&format_mpris_tooltip(player, lang)));
         *slot.active_bus_name.borrow_mut() = Some(player.bus_name.clone());

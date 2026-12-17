@@ -97,6 +97,66 @@ struct BarWindowSlot {
 
 type WindowCreatedCallback = Rc<dyn Fn(&BarWindowContext)>;
 
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+struct VisibilityState {
+    hidden_outputs: HashSet<String>,
+    global_hidden: bool,
+}
+
+impl VisibilityState {
+    /// Applies a visibility change for `target` (`None` = global) across `known_outputs`,
+    /// returning `(connector, visible)` pairs to apply to existing windows.
+    fn set_visible<'a>(
+        &mut self,
+        target: Option<&str>,
+        visible: bool,
+        known_outputs: impl Iterator<Item = &'a str>,
+    ) -> Vec<(String, bool)> {
+        match target {
+            Some(connector) => {
+                if visible {
+                    self.global_hidden = false;
+                    self.hidden_outputs.remove(connector);
+                } else {
+                    self.hidden_outputs.insert(connector.to_string());
+                }
+                vec![(connector.to_string(), visible)]
+            }
+            None => {
+                self.global_hidden = !visible;
+                self.hidden_outputs.clear();
+                let mut actions = Vec::new();
+                for k in known_outputs {
+                    if !visible {
+                        self.hidden_outputs.insert(k.to_string());
+                    }
+                    actions.push((k.to_string(), visible));
+                }
+                actions
+            }
+        }
+    }
+
+    /// Computes whether `toggle_visible` should show (`true`) or hide (`false`) `target`.
+    fn should_show_on_toggle<'a>(
+        &self,
+        target: Option<&str>,
+        known_outputs: impl Iterator<Item = &'a str>,
+    ) -> bool {
+        match target {
+            Some(connector) => self.hidden_outputs.contains(connector),
+            None => {
+                let mut outputs = known_outputs;
+                !outputs.any(|k| !self.hidden_outputs.contains(k))
+            }
+        }
+    }
+
+    fn is_output_hidden(&self, connector: &str) -> bool {
+        self.global_hidden || self.hidden_outputs.contains(connector)
+    }
+}
+
 struct ManagerInner {
     app: Application,
     display: gdk4::Display,
@@ -104,6 +164,7 @@ struct ManagerInner {
     windows: HashMap<String, BarWindowSlot>,
     subscribed_monitors: Vec<glib::WeakRef<gdk4::Monitor>>,
     sync_source: Option<glib::SourceId>,
+    visibility: VisibilityState,
     on_window_created: WindowCreatedCallback,
 }
 
@@ -147,6 +208,7 @@ impl MonitorManager {
             windows: HashMap::new(),
             subscribed_monitors: Vec::new(),
             sync_source: None,
+            visibility: VisibilityState::default(),
             on_window_created: Rc::new(on_window_created),
         }));
 
@@ -194,6 +256,50 @@ impl MonitorManager {
             }
             sync_monitors(&self.inner);
         }
+    }
+
+    /// Shows or hides the bar globally (`target = None`) or on a specific output connector.
+    pub fn set_visible(&self, target: Option<&str>, visible: bool) {
+        let mut actions: Vec<(ApplicationWindow, i32, bool)> = Vec::new();
+        {
+            let mut st = self.inner.borrow_mut();
+            let known_outputs: Vec<String> = st.windows.keys().cloned().collect();
+            let updates = st
+                .visibility
+                .set_visible(target, visible, known_outputs.iter().map(String::as_str));
+            for (connector, vis) in updates {
+                if let Some(slot) = st.windows.get(&connector) {
+                    let ez = if vis {
+                        let resolved = slot.resolved.borrow();
+                        compute_exclusive_zone(resolved.height, resolved.window_gap)
+                    } else {
+                        0
+                    };
+                    actions.push((slot.window.clone(), ez, vis));
+                }
+            }
+        }
+
+        for (win, ez, vis) in actions {
+            if vis {
+                win.set_exclusive_zone(ez);
+                win.set_visible(true);
+                win.present();
+            } else {
+                win.set_exclusive_zone(0);
+                win.set_visible(false);
+            }
+        }
+    }
+
+    /// Toggles bar visibility globally (`target = None`) or on a specific output connector.
+    pub fn toggle_visible(&self, target: Option<&str>) {
+        let should_show = {
+            let st = self.inner.borrow();
+            st.visibility
+                .should_show_on_toggle(target, st.windows.keys().map(String::as_str))
+        };
+        self.set_visible(target, should_show);
     }
 }
 
@@ -269,7 +375,7 @@ fn ensure_monitor_signals(inner: &Rc<RefCell<ManagerInner>>, st: &mut ManagerInn
 
 fn sync_monitors(inner: &Rc<RefCell<ManagerInner>>) {
     // Phase 1: snapshot monitors, compute diff, and extract windows to close while holding borrow.
-    let (app, config, on_window_created, to_create, windows_to_close, gdk_monitors) = {
+    let (app, config, on_window_created, to_create, windows_to_close, gdk_monitors, visibility) = {
         let mut st = inner.borrow_mut();
         let model = st.display.monitors();
         let count = model.n_items();
@@ -283,6 +389,9 @@ fn sync_monitors(inner: &Rc<RefCell<ManagerInner>>) {
             {
                 ensure_monitor_signals(inner, &mut st, &mon);
                 if let Some(spec) = spec_from_gdk_monitor(&mon) {
+                    if !st.config.resolve_for_output(&spec.connector).enabled {
+                        continue;
+                    }
                     gdk_monitors
                         .entry(spec.connector.clone())
                         .or_insert_with(|| mon.clone());
@@ -321,6 +430,7 @@ fn sync_monitors(inner: &Rc<RefCell<ManagerInner>>) {
             to_create,
             windows_to_close,
             gdk_monitors,
+            st.visibility.clone(),
         )
     };
 
@@ -337,8 +447,15 @@ fn sync_monitors(inner: &Rc<RefCell<ManagerInner>>) {
     let mut created: Vec<(String, BarWindowSlot)> = Vec::with_capacity(to_create.len());
     for spec in to_create {
         if let Some(gdk_mon) = gdk_monitors.get(&spec.connector) {
-            let slot =
-                create_bar_window(&app, gdk_mon, spec.clone(), &config, &on_window_created);
+            let start_hidden = visibility.is_output_hidden(&spec.connector);
+            let slot = create_bar_window(
+                &app,
+                gdk_mon,
+                spec.clone(),
+                &config,
+                start_hidden,
+                &on_window_created,
+            );
             created.push((spec.connector, slot));
         }
     }
@@ -473,6 +590,7 @@ fn create_bar_window(
     gdk_monitor: &gdk4::Monitor,
     spec: MonitorSpec,
     config: &BarConfig,
+    start_hidden: bool,
     on_window_created: &WindowCreatedCallback,
 ) -> BarWindowSlot {
     let resolved = config.resolve_for_output(&spec.connector);
@@ -544,7 +662,12 @@ fn create_bar_window(
     };
     on_window_created(&ctx);
 
-    window.present();
+    if start_hidden {
+        window.set_exclusive_zone(0);
+        window.set_visible(false);
+    } else {
+        window.present();
+    }
 
     BarWindowSlot {
         spec,
@@ -805,5 +928,37 @@ mod tests {
         assert_eq!(diff.to_add, vec![spec("DP-2", 2560, 1600, 1)]);
         assert!(diff.to_remove.is_empty());
         assert!(diff.to_recreate.is_empty());
+    }
+
+    #[test]
+    fn visibility_hide_then_toggle_output_twice_shows_then_hides() {
+        let mut vis = VisibilityState::default();
+        let outputs = ["eDP-2", "HDMI-A-1"];
+
+        // Global hide: both outputs become hidden and global_hidden is set.
+        vis.set_visible(None, false, outputs.iter().copied());
+        assert!(vis.is_output_hidden("eDP-2"));
+        assert!(vis.is_output_hidden("HDMI-A-1"));
+
+        // First toggle on eDP-2: should show eDP-2 and clear global_hidden,
+        // leaving HDMI-A-1 hidden.
+        let show_edp = vis.should_show_on_toggle(Some("eDP-2"), outputs.iter().copied());
+        assert!(show_edp);
+        vis.set_visible(Some("eDP-2"), show_edp, outputs.iter().copied());
+        assert!(!vis.is_output_hidden("eDP-2"));
+        assert!(vis.is_output_hidden("HDMI-A-1"));
+
+        // Global toggle while eDP-2 is visible should hide all outputs.
+        assert!(!vis.should_show_on_toggle(None, outputs.iter().copied()));
+
+        // Second toggle on eDP-2: should hide eDP-2 again.
+        let show_edp_again = vis.should_show_on_toggle(Some("eDP-2"), outputs.iter().copied());
+        assert!(!show_edp_again);
+        vis.set_visible(Some("eDP-2"), show_edp_again, outputs.iter().copied());
+        assert!(vis.is_output_hidden("eDP-2"));
+        assert!(vis.is_output_hidden("HDMI-A-1"));
+
+        // Global toggle while all outputs are hidden should show all outputs.
+        assert!(vis.should_show_on_toggle(None, outputs.iter().copied()));
     }
 }

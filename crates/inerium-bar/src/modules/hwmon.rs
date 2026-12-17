@@ -9,6 +9,7 @@ use std::time::Duration;
 use gtk4::prelude::*;
 use gtk4::{Box as GtkBox, Button, GestureClick, Label, Orientation};
 use inerium_i18n::Lang;
+use inerium_tools::bar::{BuiltinModuleConfig, FormatIcons, render_module_template};
 
 use crate::ipc;
 use crate::monitors::BarWindowContext;
@@ -302,6 +303,70 @@ pub fn format_hwmon_temp_label(temp_c: Option<i32>, vertical: bool) -> String {
     }
 }
 
+/// Formats the hwmon label respecting `[modules.hwmon]` `format` and `format_icons`.
+pub fn format_hwmon_with_config(
+    state: &HwmonState,
+    vertical: bool,
+    cfg: Option<&BuiltinModuleConfig>,
+) -> String {
+    let default_text = format_hwmon_temp_label(state.temp_c, vertical);
+    let Some(cfg) = cfg else {
+        return default_text;
+    };
+    if cfg.format.is_none() && cfg.format_icons.is_none() {
+        return default_text;
+    }
+
+    let sev_key = match classify_severity(state) {
+        HwmonSeverity::Normal => "normal",
+        HwmonSeverity::Warning => "warning",
+        HwmonSeverity::Critical => "critical",
+    };
+    let default_icon = temp_icon(state.temp_c);
+    let icon = cfg
+        .format_icons
+        .as_ref()
+        .and_then(|fi| match fi {
+            FormatIcons::Scale(_) => {
+                let pct = state
+                    .temp_c
+                    .map(|t| (((t.clamp(30, 100) - 30) * 100) / 70) as u32)
+                    .unwrap_or(0);
+                fi.pick_by_percent(pct)
+            }
+            FormatIcons::Map(_) => fi.pick_by_key(sev_key),
+        })
+        .unwrap_or(default_icon);
+
+    if let Some(tpl) = cfg
+        .format
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let temp_str = state
+            .temp_c
+            .map(|v| v.to_string())
+            .unwrap_or_else(|| "--".to_string());
+        let pct_str = state.cpu_pct.to_string();
+        return render_module_template(
+            tpl,
+            &[
+                ("icon", icon),
+                ("temp", &temp_str),
+                ("percent", &pct_str),
+                ("text", &default_text),
+            ],
+        );
+    }
+
+    let sep = if vertical { '\n' } else { ' ' };
+    match state.temp_c {
+        Some(v) => format!("{icon}{sep}{v}°"),
+        None => format!("{icon}{sep}--"),
+    }
+}
+
 struct HwmonSlot {
     button: glib::WeakRef<Button>,
     temp_lbl: glib::WeakRef<Label>,
@@ -337,6 +402,7 @@ struct HwmonInner {
     state: HwmonState,
     detailed: bool,
     user_toggled: bool,
+    mod_cfg: Option<BuiltinModuleConfig>,
     slots: Vec<HwmonSlot>,
     worker_tx: Option<mpsc::Sender<WorkerMsg>>,
     worker_handle: Option<JoinHandle<()>>,
@@ -379,6 +445,7 @@ impl HwmonController {
             state: HwmonState::default(),
             detailed: false,
             user_toggled: false,
+            mod_cfg: None,
             slots: Vec::new(),
             worker_tx: Some(worker_tx),
             worker_handle,
@@ -398,9 +465,28 @@ impl HwmonController {
         Rc::new(Self { inner })
     }
 
+    /// Updates `[modules.hwmon]` configuration across live widgets.
+    pub fn sync_config(&self, cfg: Option<BuiltinModuleConfig>) {
+        let (state, detailed, live_slots) = {
+            let mut st = self.inner.borrow_mut();
+            if !st.user_toggled {
+                st.detailed = cfg.as_ref().and_then(|c| c.detailed).unwrap_or(false);
+            }
+            st.mod_cfg = cfg.clone();
+            st.slots.retain(|s| s.upgrade().is_some());
+            let live: Vec<LiveHwmonSlot> = st.slots.iter().filter_map(HwmonSlot::upgrade).collect();
+            (st.state.clone(), st.detailed, live)
+        };
+        let lang = Lang::get();
+        for slot in live_slots {
+            update_hwmon_slot(&slot, &state, detailed, lang, cfg.as_ref());
+        }
+    }
+
     /// Attaches a hardware monitor button to `container` for a monitor bar window.
     pub fn attach(&self, ctx: &BarWindowContext, container: &GtkBox, in_group: bool) {
         let mod_cfg = ctx.config.modules.get("hwmon").cloned();
+        self.inner.borrow_mut().mod_cfg = mod_cfg.clone();
 
         let btn = Button::builder()
             .focusable(false)
@@ -475,7 +561,7 @@ impl HwmonController {
             ram_val,
             vertical,
         };
-        update_hwmon_slot(&live, &state, detailed, Lang::get());
+        update_hwmon_slot(&live, &state, detailed, Lang::get(), mod_cfg.as_ref());
 
         let lmb_cmd = mod_cfg.as_ref().and_then(|c| c.on_click.clone());
         let weak_for_lmb = Rc::downgrade(&self.inner);
@@ -512,53 +598,59 @@ impl HwmonController {
 
     /// Updates localized tooltips on all live hardware monitor widgets.
     pub fn refresh_locale(&self) {
-        let (state, detailed, live_slots) = {
+        let (state, detailed, mod_cfg, live_slots) = {
             let mut st = self.inner.borrow_mut();
             st.slots.retain(|s| s.upgrade().is_some());
             let live: Vec<LiveHwmonSlot> = st.slots.iter().filter_map(HwmonSlot::upgrade).collect();
-            (st.state.clone(), st.detailed, live)
+            (st.state.clone(), st.detailed, st.mod_cfg.clone(), live)
         };
 
         let lang = Lang::get();
         for slot in live_slots {
-            update_hwmon_slot(&slot, &state, detailed, lang);
+            update_hwmon_slot(&slot, &state, detailed, lang, mod_cfg.as_ref());
         }
     }
 }
 
 fn apply_hwmon_state(inner: &Rc<RefCell<HwmonInner>>, state: HwmonState) {
-    let (detailed, live_slots) = {
+    let (detailed, mod_cfg, live_slots) = {
         let mut st = inner.borrow_mut();
         st.state = state.clone();
         st.slots.retain(|s| s.upgrade().is_some());
         let live: Vec<LiveHwmonSlot> = st.slots.iter().filter_map(HwmonSlot::upgrade).collect();
-        (st.detailed, live)
+        (st.detailed, st.mod_cfg.clone(), live)
     };
 
     let lang = Lang::get();
     for slot in live_slots {
-        update_hwmon_slot(&slot, &state, detailed, lang);
+        update_hwmon_slot(&slot, &state, detailed, lang, mod_cfg.as_ref());
     }
 }
 
 fn toggle_detailed_all(inner: &Rc<RefCell<HwmonInner>>) {
-    let (state, detailed, live_slots) = {
+    let (state, detailed, mod_cfg, live_slots) = {
         let mut st = inner.borrow_mut();
         st.detailed = !st.detailed;
         st.user_toggled = true;
         st.slots.retain(|s| s.upgrade().is_some());
         let live: Vec<LiveHwmonSlot> = st.slots.iter().filter_map(HwmonSlot::upgrade).collect();
-        (st.state.clone(), st.detailed, live)
+        (st.state.clone(), st.detailed, st.mod_cfg.clone(), live)
     };
 
     let lang = Lang::get();
     for slot in live_slots {
-        update_hwmon_slot(&slot, &state, detailed, lang);
+        update_hwmon_slot(&slot, &state, detailed, lang, mod_cfg.as_ref());
     }
 }
 
-fn update_hwmon_slot(slot: &LiveHwmonSlot, state: &HwmonState, detailed: bool, lang: Lang) {
-    let temp_text = format_hwmon_temp_label(state.temp_c, slot.vertical);
+fn update_hwmon_slot(
+    slot: &LiveHwmonSlot,
+    state: &HwmonState,
+    detailed: bool,
+    lang: Lang,
+    cfg: Option<&BuiltinModuleConfig>,
+) {
+    let temp_text = format_hwmon_with_config(state, slot.vertical, cfg);
     slot.temp_lbl.set_text(&temp_text);
 
     slot.cpu_val.set_text(&format!("{}%", state.cpu_pct));

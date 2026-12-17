@@ -9,22 +9,93 @@
 )]
 
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use gtk4::prelude::*;
 use gtk4::{
-    Align, Box, Button, Entry, EventControllerKey, FlowBox, GestureClick, Label, Orientation,
-    PolicyType, Revealer, RevealerTransitionType, ScrolledWindow, SelectionMode, Stack,
-    StackTransitionType, ToggleButton, Window, gdk, glib,
+    Align, Box, Button, DropDown, Entry, EventControllerKey, FlowBox, GestureClick, Label,
+    Orientation, PolicyType, Revealer, RevealerTransitionType, ScrolledWindow, SelectionMode,
+    Stack, StackTransitionType, StringList, Switch, ToggleButton, Window, gdk, glib,
 };
-use inerium_tools::bar::{BUILTIN_MODULES, BarConfig, CustomModuleConfig, CustomReturnType};
+use inerium_tools::bar::{
+    BUILTIN_MODULES, BarConfig, BarPosition, CustomModuleConfig, CustomReturnType,
+    OutputOverrideConfig,
+};
 
 use crate::i18n::{Lang, tr};
 use crate::ui::panel_tab::format_module_label;
 
 const MAX_CUSTOM_ID_LEN: usize = 32;
 const MAX_SUGGESTED_BASE_LEN: usize = 28;
+
+/// Splits a combined custom button label into `(icon, text)` for prefilling the editor.
+pub fn split_custom_label(raw: &str) -> (String, String) {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return (String::new(), String::new());
+    }
+    if let Some((first, rest)) = trimmed.split_once(' ') {
+        let first_is_icon = !first.is_empty() && !first.chars().any(|c| c.is_ascii_alphanumeric());
+        if first_is_icon {
+            return (first.to_string(), rest.trim().to_string());
+        }
+    } else if !trimmed.chars().any(|c| c.is_ascii_alphanumeric()) && trimmed.chars().count() <= 3 {
+        return (trimmed.to_string(), String::new());
+    }
+    (String::new(), trimmed.to_string())
+}
+
+/// Merges edited builder fields into `existing` (preserving advanced fields like `signal`/`return_type`).
+pub fn merge_edited_custom_config(
+    existing: Option<&CustomModuleConfig>,
+    edited: CustomModuleConfig,
+) -> CustomModuleConfig {
+    let Some(prev) = existing else {
+        return edited;
+    };
+    CustomModuleConfig {
+        exec: edited.exec,
+        interval: edited.interval,
+        return_type: prev.return_type,
+        signal: prev.signal.clone(),
+        format: edited.format,
+        tooltip: edited.tooltip,
+        on_click: edited.on_click,
+        on_click_right: prev.on_click_right.clone(),
+        on_click_middle: prev.on_click_middle.clone(),
+        on_scroll_up: prev.on_scroll_up.clone(),
+        on_scroll_down: prev.on_scroll_down.clone(),
+    }
+}
+
+fn is_output_override_empty(ov: &OutputOverrideConfig) -> bool {
+    ov.enabled.is_none()
+        && ov.position.is_none()
+        && ov.height.is_none()
+        && ov.margin_top.is_none()
+        && ov.margin_bottom.is_none()
+        && ov.window_gap.is_none()
+        && ov.margin_x.is_none()
+        && ov.left.is_none()
+        && ov.center.is_none()
+        && ov.right.is_none()
+}
+
+/// Applies `enabled` and `position` override for `connector`, pruning empty entries.
+pub fn apply_output_override(
+    outputs: &mut BTreeMap<String, OutputOverrideConfig>,
+    connector: &str,
+    enabled: bool,
+    position: Option<BarPosition>,
+) {
+    let mut entry = outputs.remove(connector).unwrap_or_default();
+    entry.enabled = if enabled { None } else { Some(false) };
+    entry.position = position;
+    if !is_output_override_empty(&entry) {
+        outputs.insert(connector.to_string(), entry);
+    }
+}
 
 /// Combines optional icon glyph and optional label text into a single bar label.
 pub fn compose_custom_label(icon: &str, text: &str) -> String {
@@ -219,6 +290,10 @@ pub fn builtin_module_meta(id: &str, lang: Lang) -> (&'static str, &'static str)
             "󰍹",
             tr(lang, "Hyprland workspace switcher", "Переключатель рабочих столов Hyprland"),
         ),
+        "window" => (
+            "󰖯",
+            tr(lang, "Active window title", "Заголовок активного окна"),
+        ),
         "hwmon" => (
             "󰍛",
             tr(lang, "CPU, GPU, and RAM telemetry", "Температура и нагрузка CPU/GPU/RAM"),
@@ -316,7 +391,7 @@ fn make_picker_row(
     desc: &str,
     already_in_zone: bool,
     on_add: Rc<dyn Fn()>,
-    extra_btn: Option<Button>,
+    extra_btns: Vec<Button>,
 ) -> Box {
     let row = Box::new(Orientation::Horizontal, 8);
     row.add_css_class("kbd-row");
@@ -364,7 +439,7 @@ fn make_picker_row(
 
     row.append(&text_col);
 
-    if let Some(btn) = extra_btn {
+    for btn in extra_btns {
         row.append(&btn);
     }
 
@@ -392,6 +467,7 @@ pub fn open_add_module_dialog(
     lang: Lang,
     on_select: impl Fn(String) + 'static,
     on_create_custom: impl Fn(String, CustomModuleConfig) + 'static,
+    on_update_custom: impl Fn(String, CustomModuleConfig) + 'static,
     on_delete_custom: impl Fn(String) + 'static,
 ) {
     let title = match lang {
@@ -430,9 +506,13 @@ pub fn open_add_module_dialog(
 
     let on_select_rc: Rc<dyn Fn(String)> = Rc::new(on_select);
     let on_create_rc: Rc<dyn Fn(String, CustomModuleConfig)> = Rc::new(on_create_custom);
+    let on_update_rc: Rc<dyn Fn(String, CustomModuleConfig)> = Rc::new(on_update_custom);
     let on_delete_rc: Rc<dyn Fn(String)> = Rc::new(on_delete_custom);
     let existing_custom_ids: Rc<RefCell<BTreeSet<String>>> =
         Rc::new(RefCell::new(cfg.custom.keys().cloned().collect()));
+    let custom_map: Rc<RefCell<BTreeMap<String, CustomModuleConfig>>> =
+        Rc::new(RefCell::new(cfg.custom.clone()));
+    let editing_id: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
 
     let shell = Box::new(Orientation::Vertical, 0);
     shell.add_css_class("setup-shell");
@@ -465,14 +545,6 @@ pub fn open_add_module_dialog(
     ));
     open_builder_btn.add_css_class("btn-primary");
     open_builder_btn.set_valign(Align::Center);
-    {
-        let stack_weak = stack.downgrade();
-        open_builder_btn.connect_clicked(move |_| {
-            if let Some(s) = stack_weak.upgrade() {
-                s.set_visible_child_name("builder");
-            }
-        });
-    }
     picker_header.append(&open_builder_btn);
     picker_page.append(&picker_header);
 
@@ -487,6 +559,7 @@ pub fn open_add_module_dialog(
     list_root.set_margin_end(4);
 
     // 1. Custom buttons & scripts (shown first when non-empty)
+    let mut edit_buttons: Vec<(String, Button)> = Vec::new();
     if !cfg.custom.is_empty() {
         let custom_box = Box::new(Orientation::Vertical, 6);
         custom_box.add_css_class("setup-subcard");
@@ -526,6 +599,16 @@ pub fn open_add_module_dialog(
                 }
             });
 
+            let edit_btn = Button::with_label("✎");
+            edit_btn.add_css_class("panel-zone-btn");
+            edit_btn.set_valign(Align::Center);
+            edit_btn.set_tooltip_text(Some(tr(
+                lang,
+                "Edit custom button",
+                "Редактировать кнопку",
+            )));
+            edit_buttons.push((id.clone(), edit_btn.clone()));
+
             let del_btn = Button::with_label("✕");
             del_btn.add_css_class("panel-zone-btn");
             del_btn.set_valign(Align::Center);
@@ -542,17 +625,19 @@ pub fn open_add_module_dialog(
                 desc,
                 in_zone,
                 on_add,
-                Some(del_btn.clone()),
+                vec![edit_btn, del_btn.clone()],
             );
 
             let custom_rows_weak = custom_rows.downgrade();
             let row_weak = row.downgrade();
             let on_delete_c = Rc::clone(&on_delete_rc);
             let existing_ids_c = Rc::clone(&existing_custom_ids);
+            let custom_map_c = Rc::clone(&custom_map);
             let id_owned = id.clone();
             del_btn.connect_clicked(move |_| {
                 on_delete_c(id_owned.clone());
                 existing_ids_c.borrow_mut().remove(&id_owned);
+                custom_map_c.borrow_mut().remove(&id_owned);
                 if let (Some(list), Some(r)) = (custom_rows_weak.upgrade(), row_weak.upgrade()) {
                     list.remove(&r);
                 }
@@ -597,7 +682,7 @@ pub fn open_add_module_dialog(
             desc,
             false,
             on_add,
-            None,
+            Vec::new(),
         ));
     }
     if builtin_count == 0 {
@@ -647,7 +732,7 @@ pub fn open_add_module_dialog(
                 &members,
                 false,
                 on_add,
-                None,
+                Vec::new(),
             ));
         }
         list_root.append(&groups_box);
@@ -1073,42 +1158,59 @@ pub fn open_add_module_dialog(
     {
         let win_weak = win.downgrade();
         let existing_ids_c = Rc::clone(&existing_custom_ids);
+        let custom_map_c = Rc::clone(&custom_map);
+        let editing_id_c = Rc::clone(&editing_id);
         let on_create_c = Rc::clone(&on_create_rc);
+        let on_update_c = Rc::clone(&on_update_rc);
+        let icon_e = icon_entry.clone();
+        let text_e = text_entry.clone();
+        let click_e = click_entry.clone();
+        let tip_e = tooltip_entry.clone();
+        let id_e = id_entry.clone();
+        let exec_e = exec_entry.clone();
+        let int_e = interval_entry.clone();
+        let err_l = err_lbl.clone();
         create_btn.connect_clicked(move |_| {
             let show_err = |msg: &str| {
-                err_lbl.set_text(msg);
-                err_lbl.set_visible(true);
+                err_l.set_text(msg);
+                err_l.set_visible(true);
             };
 
-            let raw_id = id_entry.text();
-            let id_candidate = if raw_id.trim().is_empty() {
-                suggest_custom_id(&text_entry.text(), &click_entry.text(), &existing_ids_c.borrow())
+            let editing_target = editing_id_c.borrow().clone();
+            let id = if let Some(ref existing_id) = editing_target {
+                existing_id.clone()
             } else {
-                raw_id.to_string()
-            };
+                let raw_id = id_e.text();
+                let id_candidate = if raw_id.trim().is_empty() {
+                    suggest_custom_id(&text_e.text(), &click_e.text(), &existing_ids_c.borrow())
+                } else {
+                    raw_id.to_string()
+                };
 
-            let id = match normalize_custom_id(&id_candidate) {
-                Ok(id) => id,
-                Err(_) => {
+                let normalized = match normalize_custom_id(&id_candidate) {
+                    Ok(id) => id,
+                    Err(_) => {
+                        show_err(tr(
+                            lang,
+                            "Invalid ID: use 1–32 chars [a-z0-9_-]",
+                            "Некорректный ID: используйте 1–32 символа [a-z0-9_-]",
+                        ));
+                        return;
+                    }
+                };
+
+                if existing_ids_c.borrow().contains(&normalized) {
                     show_err(tr(
                         lang,
-                        "Invalid ID: use 1–32 chars [a-z0-9_-]",
-                        "Некорректный ID: используйте 1–32 символа [a-z0-9_-]",
+                        "A custom module with this ID already exists",
+                        "Модуль с таким ID уже существует",
                     ));
                     return;
                 }
+                normalized
             };
 
-            if existing_ids_c.borrow().contains(&id) {
-                show_err(tr(
-                    lang,
-                    "A custom module with this ID already exists",
-                    "Модуль с таким ID уже существует",
-                ));
-                return;
-            }
-
-            let raw_interval = interval_entry.text();
+            let raw_interval = int_e.text();
             let trimmed_interval = raw_interval.trim();
             let interval = if trimmed_interval.is_empty() {
                 None
@@ -1126,12 +1228,12 @@ pub fn open_add_module_dialog(
                 }
             };
 
-            let label = compose_custom_label(&icon_entry.text(), &text_entry.text());
-            let custom_cfg = match build_custom_module_config(
+            let label = compose_custom_label(&icon_e.text(), &text_e.text());
+            let built_cfg = match build_custom_module_config(
                 &label,
-                &click_entry.text(),
-                &tooltip_entry.text(),
-                &exec_entry.text(),
+                &click_e.text(),
+                &tip_e.text(),
+                &exec_e.text(),
                 interval,
             ) {
                 Ok(cfg) => cfg,
@@ -1145,10 +1247,123 @@ pub fn open_add_module_dialog(
                 }
             };
 
-            err_lbl.set_visible(false);
-            on_create_c(id, custom_cfg);
+            err_l.set_visible(false);
+            if editing_target.is_some() {
+                let merged = merge_edited_custom_config(custom_map_c.borrow().get(&id), built_cfg);
+                on_update_c(id, merged);
+            } else {
+                on_create_c(id, built_cfg);
+            }
             if let Some(w) = win_weak.upgrade() {
                 w.close();
+            }
+        });
+    }
+
+    // Wire "+ Custom button" and row "Edit" buttons to populate the builder page cleanly
+    {
+        let stack_w = stack.downgrade();
+        let editing_c = Rc::clone(&editing_id);
+        let title_w = builder_title.downgrade();
+        let btn_w = create_btn.downgrade();
+        let icon_w = icon_entry.downgrade();
+        let text_w = text_entry.downgrade();
+        let click_w = click_entry.downgrade();
+        let tip_w = tooltip_entry.downgrade();
+        let id_w = id_entry.downgrade();
+        let exec_w = exec_entry.downgrade();
+        let int_w = interval_entry.downgrade();
+        let toggle_w = script_toggle.downgrade();
+        let err_w = err_lbl.downgrade();
+        let id_man_c = Rc::clone(&id_manual);
+        let sync_c = Rc::clone(&syncing_id);
+
+        open_builder_btn.connect_clicked(move |_| {
+            *editing_c.borrow_mut() = None;
+            if let Some(t) = title_w.upgrade() {
+                t.set_text(tr(lang, "New panel button", "Новая кнопка для панели"));
+            }
+            if let Some(b) = btn_w.upgrade() {
+                b.set_label(tr(lang, "Create & Add", "Создать и добавить"));
+            }
+            if let Some(e) = icon_w.upgrade() { e.set_text(""); }
+            if let Some(e) = text_w.upgrade() { e.set_text(""); }
+            if let Some(e) = click_w.upgrade() { e.set_text(""); }
+            if let Some(e) = tip_w.upgrade() { e.set_text(""); }
+            if let Some(e) = exec_w.upgrade() { e.set_text(""); }
+            if let Some(e) = int_w.upgrade() { e.set_text(""); }
+            if let Some(t) = toggle_w.upgrade() { t.set_active(false); }
+            if let Some(l) = err_w.upgrade() { l.set_visible(false); }
+            if let Some(e) = id_w.upgrade() {
+                sync_c.set(true);
+                e.set_text("");
+                e.set_sensitive(true);
+                sync_c.set(false);
+                id_man_c.set(false);
+            }
+            if let Some(s) = stack_w.upgrade() {
+                s.set_visible_child_name("builder");
+            }
+        });
+    }
+
+    for (id, edit_btn) in edit_buttons {
+        let stack_w = stack.downgrade();
+        let editing_c = Rc::clone(&editing_id);
+        let custom_map_c = Rc::clone(&custom_map);
+        let title_w = builder_title.downgrade();
+        let btn_w = create_btn.downgrade();
+        let icon_w = icon_entry.downgrade();
+        let text_w = text_entry.downgrade();
+        let click_w = click_entry.downgrade();
+        let tip_w = tooltip_entry.downgrade();
+        let id_w = id_entry.downgrade();
+        let exec_w = exec_entry.downgrade();
+        let int_w = interval_entry.downgrade();
+        let toggle_w = script_toggle.downgrade();
+        let err_w = err_lbl.downgrade();
+        let id_man_c = Rc::clone(&id_manual);
+        let sync_c = Rc::clone(&syncing_id);
+
+        edit_btn.connect_clicked(move |_| {
+            let Some(cfg_item) = custom_map_c.borrow().get(&id).cloned() else {
+                return;
+            };
+            *editing_c.borrow_mut() = Some(id.clone());
+            if let Some(t) = title_w.upgrade() {
+                t.set_text(&format!(
+                    "{}: custom/{id}",
+                    tr(lang, "Edit button", "Редактирование")
+                ));
+            }
+            if let Some(b) = btn_w.upgrade() {
+                b.set_label(tr(lang, "Save changes", "Сохранить"));
+            }
+            let (ico, txt) = split_custom_label(cfg_item.format.as_deref().unwrap_or(""));
+            if let Some(e) = icon_w.upgrade() { e.set_text(&ico); }
+            if let Some(e) = text_w.upgrade() { e.set_text(&txt); }
+            if let Some(e) = click_w.upgrade() {
+                e.set_text(cfg_item.on_click.as_deref().unwrap_or(""));
+            }
+            if let Some(e) = tip_w.upgrade() {
+                e.set_text(cfg_item.tooltip.as_deref().unwrap_or(""));
+            }
+            let has_exec = !cfg_item.exec.trim().is_empty();
+            if let Some(e) = exec_w.upgrade() { e.set_text(&cfg_item.exec); }
+            if let Some(e) = int_w.upgrade() {
+                e.set_text(&cfg_item.interval.map(|v| v.to_string()).unwrap_or_default());
+            }
+            if let Some(t) = toggle_w.upgrade() { t.set_active(has_exec); }
+            if let Some(l) = err_w.upgrade() { l.set_visible(false); }
+            if let Some(e) = id_w.upgrade() {
+                sync_c.set(true);
+                e.set_text(&id);
+                e.set_sensitive(false);
+                sync_c.set(false);
+                id_man_c.set(true);
+            }
+            if let Some(s) = stack_w.upgrade() {
+                s.set_visible_child_name("builder");
             }
         });
     }
@@ -1157,6 +1372,388 @@ pub fn open_add_module_dialog(
     stack.set_visible_child_name("picker");
 
     shell.append(&stack);
+    win.set_child(Some(&shell));
+    win.present();
+}
+
+/// Opens a direct edit dialog for an existing `[custom.<id>]` module.
+pub fn open_edit_custom_dialog(
+    parent: Option<&Window>,
+    id: &str,
+    existing: &CustomModuleConfig,
+    lang: Lang,
+    on_save: impl Fn(String, CustomModuleConfig) + 'static,
+) {
+    let title = format!(
+        "{}: custom/{id}",
+        tr(lang, "Edit button", "Редактирование кнопки")
+    );
+    let win = Window::builder()
+        .title(&title)
+        .modal(true)
+        .default_width(480)
+        .default_height(460)
+        .resizable(true)
+        .css_classes(["setup-window"])
+        .build();
+    if let Some(p) = parent {
+        win.set_transient_for(Some(p));
+    }
+
+    {
+        let win_weak = win.downgrade();
+        let key_ctrl = EventControllerKey::new();
+        key_ctrl.connect_key_pressed(move |_, key, _, _| {
+            if key == gdk::Key::Escape {
+                if let Some(w) = win_weak.upgrade() {
+                    w.close();
+                }
+                glib::Propagation::Stop
+            } else {
+                glib::Propagation::Proceed
+            }
+        });
+        win.add_controller(key_ctrl);
+    }
+
+    let shell = Box::new(Orientation::Vertical, 10);
+    shell.add_css_class("setup-shell");
+    shell.set_margin_top(14);
+    shell.set_margin_bottom(14);
+    shell.set_margin_start(14);
+    shell.set_margin_end(14);
+
+    let form = Box::new(Orientation::Vertical, 8);
+    form.add_css_class("setup-subcard");
+
+    let (init_ico, init_txt) = split_custom_label(existing.format.as_deref().unwrap_or(""));
+    form.append(&make_form_label(tr(
+        lang,
+        "Icon and label text",
+        "Символ и текст кнопки",
+    )));
+    let label_row = Box::new(Orientation::Horizontal, 6);
+    let icon_entry = Entry::builder()
+        .width_chars(6)
+        .text(&init_ico)
+        .placeholder_text("󰄀 / ★")
+        .css_classes(["setup-entry"])
+        .build();
+    let text_entry = Entry::builder()
+        .hexpand(true)
+        .text(&init_txt)
+        .placeholder_text(tr(lang, "Text (optional)", "Текст (необязательно)"))
+        .css_classes(["setup-entry"])
+        .build();
+    label_row.append(&icon_entry);
+    label_row.append(&text_entry);
+    form.append(&label_row);
+
+    form.append(&make_form_label(tr(
+        lang,
+        "Click command (optional)",
+        "Команда при клике",
+    )));
+    let click_entry = Entry::builder()
+        .text(existing.on_click.as_deref().unwrap_or(""))
+        .css_classes(["setup-entry"])
+        .build();
+    form.append(&click_entry);
+
+    form.append(&make_form_label(tr(
+        lang,
+        "Hover tooltip (optional)",
+        "Подсказка при наведении",
+    )));
+    let tooltip_entry = Entry::builder()
+        .text(existing.tooltip.as_deref().unwrap_or(""))
+        .css_classes(["setup-entry"])
+        .build();
+    form.append(&tooltip_entry);
+
+    form.append(&make_form_label(tr(
+        lang,
+        "Script command (exec, optional)",
+        "Команда скрипта (exec, опционально)",
+    )));
+    let exec_entry = Entry::builder()
+        .text(&existing.exec)
+        .css_classes(["setup-entry"])
+        .build();
+    form.append(&exec_entry);
+
+    form.append(&make_form_label(tr(
+        lang,
+        "Interval in seconds (empty or 0 = streaming)",
+        "Интервал в секундах (пусто или 0 = потоковый режим)",
+    )));
+    let interval_entry = Entry::builder()
+        .text(existing.interval.map(|v| v.to_string()).unwrap_or_default())
+        .css_classes(["setup-entry"])
+        .build();
+    form.append(&interval_entry);
+
+    let err_lbl = Label::new(None);
+    err_lbl.add_css_class("status-msg");
+    err_lbl.add_css_class("err");
+    err_lbl.set_xalign(0.0);
+    err_lbl.set_wrap(true);
+    err_lbl.set_visible(false);
+    form.append(&err_lbl);
+
+    let scroll = ScrolledWindow::builder()
+        .hscrollbar_policy(PolicyType::Never)
+        .vscrollbar_policy(PolicyType::Automatic)
+        .vexpand(true)
+        .child(&form)
+        .build();
+    shell.append(&scroll);
+
+    let actions = Box::new(Orientation::Horizontal, 8);
+    actions.set_halign(Align::End);
+    let cancel_btn = Button::with_label(tr(lang, "Cancel", "Отмена"));
+    cancel_btn.add_css_class("btn-secondary");
+    {
+        let win_w = win.downgrade();
+        cancel_btn.connect_clicked(move |_| {
+            if let Some(w) = win_w.upgrade() {
+                w.close();
+            }
+        });
+    }
+    let save_btn = Button::with_label(tr(lang, "Save", "Сохранить"));
+    save_btn.add_css_class("btn-primary");
+    actions.append(&cancel_btn);
+    actions.append(&save_btn);
+    shell.append(&actions);
+
+    let id_owned = id.to_string();
+    let prev_cfg = existing.clone();
+    let win_w = win.downgrade();
+    save_btn.connect_clicked(move |_| {
+        let trimmed_int = interval_entry.text().trim().to_string();
+        let interval = if trimmed_int.is_empty() {
+            None
+        } else if let Ok(v) = trimmed_int.parse::<u64>() {
+            Some(v)
+        } else {
+            err_lbl.set_text(tr(
+                lang,
+                "Interval must be a non-negative integer",
+                "Интервал должен быть целым неотрицательным числом",
+            ));
+            err_lbl.set_visible(true);
+            return;
+        };
+        let label = compose_custom_label(&icon_entry.text(), &text_entry.text());
+        match build_custom_module_config(
+            &label,
+            &click_entry.text(),
+            &tooltip_entry.text(),
+            &exec_entry.text(),
+            interval,
+        ) {
+            Ok(built) => {
+                let merged = merge_edited_custom_config(Some(&prev_cfg), built);
+                on_save(id_owned.clone(), merged);
+                if let Some(w) = win_w.upgrade() {
+                    w.close();
+                }
+            }
+            Err(_) => {
+                err_lbl.set_text(tr(
+                    lang,
+                    "Enter button text/icon or a script command",
+                    "Укажите текст/иконку кнопки или команду скрипта",
+                ));
+                err_lbl.set_visible(true);
+            }
+        }
+    });
+
+    win.set_child(Some(&shell));
+    win.present();
+}
+
+/// Opens a modal dialog for configuring `[outputs.*]` overrides (visibility and position per monitor).
+pub fn open_outputs_dialog(
+    parent: Option<&Window>,
+    cfg: &BarConfig,
+    connected_monitors: &[String],
+    lang: Lang,
+    on_save: impl Fn(BTreeMap<String, OutputOverrideConfig>) + 'static,
+) {
+    let win = Window::builder()
+        .title(tr(
+            lang,
+            "Monitor Overrides ([outputs.*])",
+            "Настройка по мониторам ([outputs.*])",
+        ))
+        .modal(true)
+        .default_width(520)
+        .default_height(380)
+        .resizable(true)
+        .css_classes(["setup-window"])
+        .build();
+    if let Some(p) = parent {
+        win.set_transient_for(Some(p));
+    }
+
+    {
+        let win_weak = win.downgrade();
+        let key_ctrl = EventControllerKey::new();
+        key_ctrl.connect_key_pressed(move |_, key, _, _| {
+            if key == gdk::Key::Escape {
+                if let Some(w) = win_weak.upgrade() {
+                    w.close();
+                }
+                glib::Propagation::Stop
+            } else {
+                glib::Propagation::Proceed
+            }
+        });
+        win.add_controller(key_ctrl);
+    }
+
+    let mut all_outputs: BTreeSet<String> = connected_monitors.iter().cloned().collect();
+    for k in cfg.outputs.keys() {
+        all_outputs.insert(k.clone());
+    }
+    let connected_set: BTreeSet<&str> = connected_monitors.iter().map(String::as_str).collect();
+
+    let shell = Box::new(Orientation::Vertical, 10);
+    shell.add_css_class("setup-shell");
+    shell.set_margin_top(14);
+    shell.set_margin_bottom(14);
+    shell.set_margin_start(14);
+    shell.set_margin_end(14);
+
+    let hint = Label::new(Some(tr(
+        lang,
+        "Override bar position or hide the panel on individual monitors.",
+        "Переопределите положение панели или скройте её на отдельных мониторах.",
+    )));
+    hint.add_css_class("card-muted");
+    hint.set_xalign(0.0);
+    hint.set_wrap(true);
+    shell.append(&hint);
+
+    let list_box = Box::new(Orientation::Vertical, 8);
+    let pos_labels = [
+        tr(lang, "Global (default)", "Общая (по умолчанию)"),
+        tr(lang, "Top", "Верх"),
+        tr(lang, "Bottom", "Низ"),
+        tr(lang, "Left", "Слева"),
+        tr(lang, "Right", "Справа"),
+    ];
+
+    let mut row_controls: Vec<(String, Switch, DropDown)> = Vec::new();
+    if all_outputs.is_empty() {
+        let empty = Label::new(Some(tr(
+            lang,
+            "No connected monitors detected.",
+            "Подключённые мониторы не найдены.",
+        )));
+        empty.add_css_class("card-muted");
+        empty.set_xalign(0.0);
+        list_box.append(&empty);
+    } else {
+        for connector in all_outputs {
+            let ov = cfg.outputs.get(&connector);
+            let row = Box::new(Orientation::Horizontal, 10);
+            row.add_css_class("kbd-row");
+
+            let name_col = Box::new(Orientation::Vertical, 2);
+            name_col.set_hexpand(true);
+            let name_lbl = Label::new(Some(&connector));
+            name_lbl.add_css_class("card-meta");
+            name_lbl.set_xalign(0.0);
+            let state_lbl = Label::new(Some(if connected_set.contains(connector.as_str()) {
+                tr(lang, "Connected", "Подключён")
+            } else {
+                tr(lang, "Disconnected (saved)", "Отключён (сохранён)")
+            }));
+            state_lbl.add_css_class("card-muted");
+            state_lbl.set_xalign(0.0);
+            name_col.append(&name_lbl);
+            name_col.append(&state_lbl);
+            row.append(&name_col);
+
+            let pos_dd = DropDown::new(Some(StringList::new(&pos_labels)), gtk4::Expression::NONE);
+            pos_dd.add_css_class("setup-dropdown");
+            pos_dd.set_valign(Align::Center);
+            let sel_idx = match ov.and_then(|o| o.position) {
+                None => 0,
+                Some(BarPosition::Top) => 1,
+                Some(BarPosition::Bottom) => 2,
+                Some(BarPosition::Left) => 3,
+                Some(BarPosition::Right) => 4,
+            };
+            pos_dd.set_selected(sel_idx);
+            row.append(&pos_dd);
+
+            let vis_sw = Switch::new();
+            vis_sw.set_active(ov.and_then(|o| o.enabled).unwrap_or(true));
+            vis_sw.set_valign(Align::Center);
+            vis_sw.set_tooltip_text(Some(tr(
+                lang,
+                "Show bar on this monitor",
+                "Показывать панель на этом мониторе",
+            )));
+            row.append(&vis_sw);
+
+            list_box.append(&row);
+            row_controls.push((connector, vis_sw, pos_dd));
+        }
+    }
+
+    let scroll = ScrolledWindow::builder()
+        .hscrollbar_policy(PolicyType::Never)
+        .vscrollbar_policy(PolicyType::Automatic)
+        .vexpand(true)
+        .child(&list_box)
+        .build();
+    shell.append(&scroll);
+
+    let actions = Box::new(Orientation::Horizontal, 8);
+    actions.set_halign(Align::End);
+    let cancel_btn = Button::with_label(tr(lang, "Cancel", "Отмена"));
+    cancel_btn.add_css_class("btn-secondary");
+    {
+        let win_w = win.downgrade();
+        cancel_btn.connect_clicked(move |_| {
+            if let Some(w) = win_w.upgrade() {
+                w.close();
+            }
+        });
+    }
+    let save_btn = Button::with_label(tr(lang, "Apply", "Применить"));
+    save_btn.add_css_class("btn-primary");
+    actions.append(&cancel_btn);
+    actions.append(&save_btn);
+    shell.append(&actions);
+
+    let initial_outputs = cfg.outputs.clone();
+    let win_w = win.downgrade();
+    save_btn.connect_clicked(move |_| {
+        let mut next_outputs = initial_outputs.clone();
+        for (connector, vis_sw, pos_dd) in &row_controls {
+            let enabled = vis_sw.is_active();
+            let pos = match pos_dd.selected() {
+                1 => Some(BarPosition::Top),
+                2 => Some(BarPosition::Bottom),
+                3 => Some(BarPosition::Left),
+                4 => Some(BarPosition::Right),
+                _ => None,
+            };
+            apply_output_override(&mut next_outputs, connector, enabled, pos);
+        }
+        on_save(next_outputs);
+        if let Some(w) = win_w.upgrade() {
+            w.close();
+        }
+    });
+
     win.set_child(Some(&shell));
     win.present();
 }
@@ -1314,5 +1911,21 @@ mod tests {
         let second_long = suggest_custom_id(long_text, "", &existing);
         assert!(second_long.len() <= MAX_CUSTOM_ID_LEN);
         assert!(second_long.ends_with("-2"));
+    }
+
+    #[test]
+    fn split_custom_label_and_output_override_helpers() {
+        assert_eq!(split_custom_label("󰄀 Shot"), ("󰄀".to_string(), "Shot".to_string()));
+        assert_eq!(split_custom_label("󰄀"), ("󰄀".to_string(), String::new()));
+        assert_eq!(split_custom_label("CPU"), (String::new(), "CPU".to_string()));
+
+        let mut outputs = BTreeMap::new();
+        apply_output_override(&mut outputs, "DP-1", false, Some(BarPosition::Bottom));
+        assert_eq!(outputs["DP-1"].enabled, Some(false));
+        assert_eq!(outputs["DP-1"].position, Some(BarPosition::Bottom));
+
+        // Resetting both back to defaults removes the empty entry cleanly.
+        apply_output_override(&mut outputs, "DP-1", true, None);
+        assert!(!outputs.contains_key("DP-1"));
     }
 }

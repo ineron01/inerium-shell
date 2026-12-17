@@ -21,6 +21,9 @@ pub enum BarIpcCommand {
     ReloadTheme,
     ReloadAppearance,
     ReloadLocale,
+    Hide(Option<String>),
+    Show(Option<String>),
+    Toggle(Option<String>),
     Signal(String),
     Refresh(String),
 }
@@ -40,6 +43,26 @@ pub fn parse_bar_ipc_command(line: &str) -> Option<BarIpcCommand> {
         match cmd {
             "signal" => Some(BarIpcCommand::Signal(arg.to_string())),
             "refresh" => Some(BarIpcCommand::Refresh(arg.to_string())),
+            "hide" if !arg.chars().any(char::is_whitespace) => {
+                Some(BarIpcCommand::Hide(Some(arg.to_string())))
+            }
+            "show" if !arg.chars().any(char::is_whitespace) => {
+                Some(BarIpcCommand::Show(Some(arg.to_string())))
+            }
+            "toggle" if !arg.chars().any(char::is_whitespace) => {
+                Some(BarIpcCommand::Toggle(Some(arg.to_string())))
+            }
+            _ => None,
+        }
+    } else if let Some((cmd, target)) = trimmed.split_once(':') {
+        let output = target.trim();
+        if output.is_empty() {
+            return None;
+        }
+        match cmd {
+            "hide" => Some(BarIpcCommand::Hide(Some(output.to_string()))),
+            "show" => Some(BarIpcCommand::Show(Some(output.to_string()))),
+            "toggle" => Some(BarIpcCommand::Toggle(Some(output.to_string()))),
             _ => None,
         }
     } else {
@@ -48,6 +71,9 @@ pub fn parse_bar_ipc_command(line: &str) -> Option<BarIpcCommand> {
             "reload-theme" => Some(BarIpcCommand::ReloadTheme),
             "reload-appearance" => Some(BarIpcCommand::ReloadAppearance),
             "reload-locale" => Some(BarIpcCommand::ReloadLocale),
+            "hide" => Some(BarIpcCommand::Hide(None)),
+            "show" => Some(BarIpcCommand::Show(None)),
+            "toggle" => Some(BarIpcCommand::Toggle(None)),
             _ => None,
         }
     }
@@ -323,6 +349,24 @@ mod tests {
             parse_bar_ipc_command("refresh   cpu-temp  "),
             Some(BarIpcCommand::Refresh("cpu-temp".to_string()))
         );
+        assert_eq!(parse_bar_ipc_command("hide"), Some(BarIpcCommand::Hide(None)));
+        assert_eq!(parse_bar_ipc_command("show"), Some(BarIpcCommand::Show(None)));
+        assert_eq!(
+            parse_bar_ipc_command("toggle"),
+            Some(BarIpcCommand::Toggle(None))
+        );
+        assert_eq!(
+            parse_bar_ipc_command("hide:eDP-2"),
+            Some(BarIpcCommand::Hide(Some("eDP-2".to_string())))
+        );
+        assert_eq!(
+            parse_bar_ipc_command("show:HDMI-A-1"),
+            Some(BarIpcCommand::Show(Some("HDMI-A-1".to_string())))
+        );
+        assert_eq!(
+            parse_bar_ipc_command("toggle:DP-1"),
+            Some(BarIpcCommand::Toggle(Some("DP-1".to_string())))
+        );
     }
 
     #[test]
@@ -333,6 +377,9 @@ mod tests {
         assert_eq!(parse_bar_ipc_command("signal   "), None);
         assert_eq!(parse_bar_ipc_command("refresh"), None);
         assert_eq!(parse_bar_ipc_command("refresh \t "), None);
+        assert_eq!(parse_bar_ipc_command("hide:"), None);
+        assert_eq!(parse_bar_ipc_command("show:  "), None);
+        assert_eq!(parse_bar_ipc_command("toggle:"), None);
         assert_eq!(parse_bar_ipc_command("reload-bar extra"), None);
         assert_eq!(parse_bar_ipc_command("unknown-cmd"), None);
     }

@@ -55,6 +55,7 @@ fn print_help() {
     println!();
     println!("SUBCOMMANDS:");
     println!("    launcher [drun|window|clipboard|clipboard-images]  Open native inerium-shell launcher");
+    println!("    bar <hide|show|toggle|reload|reload-theme> [output]  Control inerium-bar");
     println!("    toggle-rofi <drun|window>  Compatibility alias for 'launcher'");
     println!("    osd <subcommand> [args]    Show OSD / adjust volume or brightness");
     println!("    quick-share [files...]     Launch Quick Share client (Packet / RQuickShare)");
@@ -112,6 +113,12 @@ fn main() {
         }
         "launcher" => {
             if let Err(e) = inerium_tools::tools::launcher::run_launcher(&args[2..]) {
+                eprintln!("{e}");
+                process::exit(1);
+            }
+        }
+        "bar" => {
+            if let Err(e) = inerium_tools::tools::cli::run_bar_ctl(&args[2..]) {
                 eprintln!("{e}");
                 process::exit(1);
             }

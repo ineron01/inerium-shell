@@ -30,34 +30,146 @@ enum NotifWorkerMsg {
     ToggleDnd,
 }
 
-struct NotificationsInner {
+type NotifyListener = Box<dyn Fn(&NotifyStatus)>;
+
+struct NotifyHubInner {
     status: NotifyStatus,
-    buttons: Vec<(glib::WeakRef<Button>, glib::WeakRef<Label>, bool)>,
+    listeners: Vec<NotifyListener>,
     worker_tx: Option<mpsc::Sender<NotifWorkerMsg>>,
     worker_handle: Option<JoinHandle<()>>,
     poll_source: Option<glib::SourceId>,
 }
 
-/// Shared notifications & DND controller across all monitor bar windows.
-pub struct NotificationsController {
-    inner: Rc<RefCell<NotificationsInner>>,
+/// Unified background poller and state broadcaster shared by `notifications` and `dnd` modules.
+pub struct NotifyStateHub {
+    inner: Rc<RefCell<NotifyHubInner>>,
 }
 
-impl Drop for NotificationsController {
+impl Drop for NotifyStateHub {
     fn drop(&mut self) {
         let (poll_source, worker_handle) = {
             let mut st = self.inner.borrow_mut();
             st.worker_tx = None;
-            st.buttons.clear();
+            st.listeners.clear();
             (st.poll_source.take(), st.worker_handle.take())
         };
-
         if let Some(source_id) = poll_source {
             source_id.remove();
         }
         if let Some(handle) = worker_handle {
             let _ = handle.join();
         }
+    }
+}
+
+impl NotifyStateHub {
+    /// Creates the shared hub with a single worker thread and 15-second fallback timer.
+    pub fn new() -> Rc<Self> {
+        let (worker_tx, worker_rx) = mpsc::channel::<NotifWorkerMsg>();
+        let (ui_tx, ui_rx) = async_channel::unbounded::<NotifyStatus>();
+
+        let worker_handle = std::thread::Builder::new()
+            .name("inerium-bar-notify".to_string())
+            .spawn(move || {
+                let initial = inerium_tools::notifications::get_status().unwrap_or_default();
+                let _ = ui_tx.send_blocking(initial);
+
+                while let Ok(msg) = worker_rx.recv() {
+                    match msg {
+                        NotifWorkerMsg::Refresh => {
+                            let status =
+                                inerium_tools::notifications::get_status().unwrap_or_default();
+                            let _ = ui_tx.send_blocking(status);
+                        }
+                        NotifWorkerMsg::ToggleDnd => {
+                            inerium_tools::tools::dnd::toggle_dnd();
+                            let status =
+                                inerium_tools::notifications::get_status().unwrap_or_default();
+                            let _ = ui_tx.send_blocking(status);
+                        }
+                    }
+                }
+            })
+            .ok();
+
+        let inner = Rc::new(RefCell::new(NotifyHubInner {
+            status: NotifyStatus::default(),
+            listeners: Vec::new(),
+            worker_tx: Some(worker_tx),
+            worker_handle,
+            poll_source: None,
+        }));
+
+        let weak_for_rx = Rc::downgrade(&inner);
+        glib::spawn_future_local(async move {
+            while let Ok(status) = ui_rx.recv().await {
+                let Some(strong) = weak_for_rx.upgrade() else {
+                    break;
+                };
+                let mut st = strong.borrow_mut();
+                st.status = status.clone();
+                for listener in &st.listeners {
+                    listener(&status);
+                }
+            }
+        });
+
+        let weak_for_timer = Rc::downgrade(&inner);
+        let source_id = glib::timeout_add_seconds_local(NOTIF_POLL_INTERVAL_SECS, move || {
+            let Some(strong) = weak_for_timer.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            if let Some(tx) = strong.borrow().worker_tx.clone() {
+                let _ = tx.send(NotifWorkerMsg::Refresh);
+            }
+            glib::ControlFlow::Continue
+        });
+        inner.borrow_mut().poll_source = Some(source_id);
+
+        Rc::new(Self { inner })
+    }
+
+    /// Subscribes a UI callback to `NotifyStatus` updates (invoked immediately with current state).
+    pub fn subscribe(&self, cb: impl Fn(&NotifyStatus) + 'static) {
+        let mut st = self.inner.borrow_mut();
+        cb(&st.status);
+        st.listeners.push(Box::new(cb));
+    }
+
+    /// Returns the latest cached `NotifyStatus`.
+    pub fn current_status(&self) -> NotifyStatus {
+        self.inner.borrow().status.clone()
+    }
+
+    /// Requests an asynchronous status refresh on the shared worker thread.
+    pub fn trigger_refresh(&self) {
+        if let Some(tx) = self.inner.borrow().worker_tx.clone() {
+            let _ = tx.send(NotifWorkerMsg::Refresh);
+        }
+    }
+
+    /// Toggles Do-Not-Disturb asynchronously on the shared worker thread.
+    pub fn trigger_toggle_dnd(&self) {
+        if let Some(tx) = self.inner.borrow().worker_tx.clone() {
+            let _ = tx.send(NotifWorkerMsg::ToggleDnd);
+        }
+    }
+}
+
+struct NotificationsInner {
+    status: NotifyStatus,
+    buttons: Vec<(glib::WeakRef<Button>, glib::WeakRef<Label>, bool)>,
+}
+
+/// Shared notifications & DND controller across all monitor bar windows.
+pub struct NotificationsController {
+    inner: Rc<RefCell<NotificationsInner>>,
+    hub: Rc<NotifyStateHub>,
+}
+
+impl Drop for NotificationsController {
+    fn drop(&mut self) {
+        self.inner.borrow_mut().buttons.clear();
     }
 }
 
@@ -128,63 +240,21 @@ pub fn format_notifications_tooltip(status: &NotifyStatus, lang: Lang) -> String
 }
 
 impl NotificationsController {
-    /// Creates the shared controller, spawns its worker thread, and starts the 15s fallback timer.
-    pub fn new() -> Rc<Self> {
-        let (worker_tx, worker_rx) = mpsc::channel::<NotifWorkerMsg>();
-        let (ui_tx, ui_rx) = async_channel::unbounded::<NotifyStatus>();
-
-        let worker_handle = std::thread::spawn(move || {
-            let initial = inerium_tools::notifications::get_status().unwrap_or_default();
-            let _ = ui_tx.send_blocking(initial);
-
-            while let Ok(msg) = worker_rx.recv() {
-                match msg {
-                    NotifWorkerMsg::Refresh => {
-                        let status = inerium_tools::notifications::get_status().unwrap_or_default();
-                        let _ = ui_tx.send_blocking(status);
-                    }
-                    NotifWorkerMsg::ToggleDnd => {
-                        inerium_tools::tools::dnd::toggle_dnd();
-                        let status = inerium_tools::notifications::get_status().unwrap_or_default();
-                        let _ = ui_tx.send_blocking(status);
-                    }
-                }
-            }
-        });
-
+    /// Creates the shared controller backed by the unified [`NotifyStateHub`].
+    pub fn new(hub: Rc<NotifyStateHub>) -> Rc<Self> {
         let inner = Rc::new(RefCell::new(NotificationsInner {
-            status: NotifyStatus::default(),
+            status: hub.current_status(),
             buttons: Vec::new(),
-            worker_tx: Some(worker_tx),
-            worker_handle: Some(worker_handle),
-            poll_source: None,
         }));
 
-        let weak_for_rx = Rc::downgrade(&inner);
-        glib::spawn_future_local(async move {
-            while let Ok(status) = ui_rx.recv().await {
-                if let Some(strong) = weak_for_rx.upgrade() {
-                    apply_state(&strong, status);
-                } else {
-                    break;
-                }
+        let weak_inner = Rc::downgrade(&inner);
+        hub.subscribe(move |status| {
+            if let Some(strong) = weak_inner.upgrade() {
+                apply_state(&strong, status.clone());
             }
         });
 
-        let weak_for_timer = Rc::downgrade(&inner);
-        let source_id = glib::timeout_add_seconds_local(NOTIF_POLL_INTERVAL_SECS, move || {
-            let Some(strong) = weak_for_timer.upgrade() else {
-                return glib::ControlFlow::Break;
-            };
-            let tx = strong.borrow().worker_tx.clone();
-            if let Some(tx) = tx {
-                let _ = tx.send(NotifWorkerMsg::Refresh);
-            }
-            glib::ControlFlow::Continue
-        });
-        inner.borrow_mut().poll_source = Some(source_id);
-
-        Rc::new(Self { inner })
+        Rc::new(Self { inner, hub })
     }
 
     /// Attaches a notifications button to `container` and wires LMB/RMB handlers.
@@ -256,20 +326,15 @@ impl NotificationsController {
         container.append(&btn);
     }
 
-    /// Triggers an asynchronous status refresh from the worker thread.
+    /// Triggers an asynchronous status refresh from the shared hub.
+    #[allow(dead_code)]
     pub fn trigger_refresh(&self) {
-        let tx = self.inner.borrow().worker_tx.clone();
-        if let Some(tx) = tx {
-            let _ = tx.send(NotifWorkerMsg::Refresh);
-        }
+        self.hub.trigger_refresh();
     }
 
-    /// Toggles DND state asynchronously in the worker thread.
+    /// Toggles DND state asynchronously via the shared hub.
     pub fn trigger_toggle_dnd(&self) {
-        let tx = self.inner.borrow().worker_tx.clone();
-        if let Some(tx) = tx {
-            let _ = tx.send(NotifWorkerMsg::ToggleDnd);
-        }
+        self.hub.trigger_toggle_dnd();
     }
 
     /// Updates localized tooltips on all live notification buttons.

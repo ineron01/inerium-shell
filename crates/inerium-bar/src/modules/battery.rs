@@ -10,6 +10,7 @@ use gtk4::{Box as GtkBox, Button, GestureClick, Label};
 use inerium_hw::battery::{BatteryBackend, discover_ac_supplies, discover_power_supplies};
 use inerium_hw::sysfs::{read_sysfs_i64, read_sysfs_i64_opt, read_sysfs_str};
 use inerium_i18n::Lang;
+use inerium_tools::bar::{BuiltinModuleConfig, FormatIcons, render_module_template};
 
 use crate::ipc;
 use crate::monitors::BarWindowContext;
@@ -524,10 +525,82 @@ fn run_battery_worker(rx: mpsc::Receiver<WorkerMsg>, ui_tx: async_channel::Sende
     }
 }
 
+/// Formats the battery label respecting `[modules.battery]` `format` and `format_icons`.
+pub fn format_battery_with_config(
+    state: &BatteryState,
+    detailed: bool,
+    lang: Lang,
+    vertical: bool,
+    cfg: Option<&BuiltinModuleConfig>,
+) -> String {
+    let default_text = format_battery_label_oriented(state, detailed, lang, vertical);
+    if !state.present {
+        return String::new();
+    }
+    let Some(cfg) = cfg else {
+        return default_text;
+    };
+    if cfg.format.is_none() && cfg.format_icons.is_none() {
+        return default_text;
+    }
+
+    let icon = cfg
+        .format_icons
+        .as_ref()
+        .and_then(|fi| match fi {
+            FormatIcons::Scale(_) => {
+                if state.ac_online && state.status == "Charging" {
+                    None
+                } else {
+                    fi.pick_by_percent(u32::from(state.capacity))
+                }
+            }
+            FormatIcons::Map(_) => {
+                if state.ac_online {
+                    if state.status == "Charging" {
+                        fi.pick_by_key("charging")
+                    } else {
+                        fi.pick_by_key("plugged")
+                    }
+                } else {
+                    fi.pick_by_key("discharging")
+                }
+            }
+        })
+        .unwrap_or(state.icon);
+
+    if let Some(tpl) = cfg
+        .format
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let pct_str = state.capacity.to_string();
+        return render_module_template(
+            tpl,
+            &[
+                ("icon", icon),
+                ("percent", &pct_str),
+                ("text", &default_text),
+            ],
+        );
+    }
+
+    if icon == state.icon {
+        return default_text;
+    }
+    if vertical {
+        format!("{icon}\n{}%", state.capacity)
+    } else {
+        format!("{icon} {}%", state.capacity)
+    }
+}
+
 struct BatteryInner {
     state: BatteryState,
     detailed: bool,
     user_toggled: bool,
+    mod_cfg: Option<BuiltinModuleConfig>,
     buttons: Vec<(glib::WeakRef<Button>, glib::WeakRef<Label>, bool)>,
     worker_tx: Option<mpsc::Sender<WorkerMsg>>,
     worker_handle: Option<JoinHandle<()>>,
@@ -570,6 +643,7 @@ impl BatteryController {
             state: BatteryState::default(),
             detailed: false,
             user_toggled: false,
+            mod_cfg: None,
             buttons: Vec::new(),
             worker_tx: Some(worker_tx),
             worker_handle,
@@ -589,9 +663,33 @@ impl BatteryController {
         Rc::new(Self { inner })
     }
 
+    /// Updates `[modules.battery]` configuration across live widgets.
+    pub fn sync_config(&self, cfg: Option<BuiltinModuleConfig>) {
+        let (state, detailed, buttons) = {
+            let mut st = self.inner.borrow_mut();
+            if !st.user_toggled {
+                st.detailed = cfg.as_ref().and_then(|c| c.detailed).unwrap_or(false);
+            }
+            st.mod_cfg = cfg.clone();
+            st.buttons
+                .retain(|(b, l, _)| b.upgrade().is_some() && l.upgrade().is_some());
+            let buttons: Vec<(Button, Label, bool)> = st
+                .buttons
+                .iter()
+                .filter_map(|(b, l, v)| Some((b.upgrade()?, l.upgrade()?, *v)))
+                .collect();
+            (st.state.clone(), st.detailed, buttons)
+        };
+        let lang = Lang::get();
+        for (btn, lbl, vertical) in buttons {
+            update_battery_button(&btn, &lbl, &state, detailed, lang, vertical, cfg.as_ref());
+        }
+    }
+
     /// Attaches a battery button to `container` for a monitor bar window.
     pub fn attach(&self, ctx: &BarWindowContext, container: &GtkBox, in_group: bool) {
         let mod_cfg = ctx.config.modules.get("battery").cloned();
+        self.inner.borrow_mut().mod_cfg = mod_cfg.clone();
         let vertical = ctx.resolved.position.is_vertical();
         let lbl = Label::new(None);
         if vertical {
@@ -623,7 +721,15 @@ impl BatteryController {
                 .push((btn.downgrade(), lbl.downgrade(), vertical));
             (st.state.clone(), st.detailed)
         };
-        update_battery_button(&btn, &lbl, &state, detailed, Lang::get(), vertical);
+        update_battery_button(
+            &btn,
+            &lbl,
+            &state,
+            detailed,
+            Lang::get(),
+            vertical,
+            mod_cfg.as_ref(),
+        );
 
         let lmb_cmd = mod_cfg.as_ref().and_then(|c| c.on_click.clone());
         let weak_for_lmb = Rc::downgrade(&self.inner);
@@ -657,7 +763,7 @@ impl BatteryController {
 
     /// Updates localized labels and tooltips on all live battery buttons.
     pub fn refresh_locale(&self) {
-        let (state, detailed, buttons) = {
+        let (state, detailed, mod_cfg, buttons) = {
             let mut st = self.inner.borrow_mut();
             st.buttons
                 .retain(|(b, l, _)| b.upgrade().is_some() && l.upgrade().is_some());
@@ -666,18 +772,18 @@ impl BatteryController {
                 .iter()
                 .filter_map(|(b, l, v)| Some((b.upgrade()?, l.upgrade()?, *v)))
                 .collect();
-            (st.state.clone(), st.detailed, buttons)
+            (st.state.clone(), st.detailed, st.mod_cfg.clone(), buttons)
         };
 
         let lang = Lang::get();
         for (btn, lbl, vertical) in buttons {
-            update_battery_button(&btn, &lbl, &state, detailed, lang, vertical);
+            update_battery_button(&btn, &lbl, &state, detailed, lang, vertical, mod_cfg.as_ref());
         }
     }
 }
 
 fn apply_battery_state(inner: &Rc<RefCell<BatteryInner>>, state: BatteryState) {
-    let (detailed, buttons) = {
+    let (detailed, mod_cfg, buttons) = {
         let mut st = inner.borrow_mut();
         st.state = state.clone();
         st.buttons
@@ -687,17 +793,17 @@ fn apply_battery_state(inner: &Rc<RefCell<BatteryInner>>, state: BatteryState) {
             .iter()
             .filter_map(|(b, l, v)| Some((b.upgrade()?, l.upgrade()?, *v)))
             .collect();
-        (st.detailed, buttons)
+        (st.detailed, st.mod_cfg.clone(), buttons)
     };
 
     let lang = Lang::get();
     for (btn, lbl, vertical) in buttons {
-        update_battery_button(&btn, &lbl, &state, detailed, lang, vertical);
+        update_battery_button(&btn, &lbl, &state, detailed, lang, vertical, mod_cfg.as_ref());
     }
 }
 
 fn toggle_detailed_all(inner: &Rc<RefCell<BatteryInner>>) {
-    let (state, detailed, buttons) = {
+    let (state, detailed, mod_cfg, buttons) = {
         let mut st = inner.borrow_mut();
         st.detailed = !st.detailed;
         st.user_toggled = true;
@@ -708,12 +814,12 @@ fn toggle_detailed_all(inner: &Rc<RefCell<BatteryInner>>) {
             .iter()
             .filter_map(|(b, l, v)| Some((b.upgrade()?, l.upgrade()?, *v)))
             .collect();
-        (st.state.clone(), st.detailed, buttons)
+        (st.state.clone(), st.detailed, st.mod_cfg.clone(), buttons)
     };
 
     let lang = Lang::get();
     for (btn, lbl, vertical) in buttons {
-        update_battery_button(&btn, &lbl, &state, detailed, lang, vertical);
+        update_battery_button(&btn, &lbl, &state, detailed, lang, vertical, mod_cfg.as_ref());
     }
 }
 
@@ -724,6 +830,7 @@ fn update_battery_button(
     detailed: bool,
     lang: Lang,
     vertical: bool,
+    cfg: Option<&BuiltinModuleConfig>,
 ) {
     if !state.present {
         btn.set_visible(false);
@@ -731,7 +838,7 @@ fn update_battery_button(
     }
 
     btn.set_visible(true);
-    lbl.set_label(&format_battery_label_oriented(state, detailed, lang, vertical));
+    lbl.set_label(&format_battery_with_config(state, detailed, lang, vertical, cfg));
     btn.set_tooltip_text(Some(&format_battery_tooltip(state, lang)));
 
     btn.remove_css_class("charging");

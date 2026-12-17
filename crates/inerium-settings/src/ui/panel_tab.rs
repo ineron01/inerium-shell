@@ -23,6 +23,7 @@ use inerium_tools::bar::{
     BarConfig, BarPosition, DISTRO_ICONS, WINDOW_GAP_MAX, WINDOW_GAP_MIN, bar_css_path,
     bar_toml_path, load_bar_config, resolve_distro_glyph, save_bar_config, send_bar_command,
 };
+use inerium_tools::desktop::get_connected_monitors;
 
 use crate::i18n::{Lang, tr};
 use crate::ui::{StatusCallback, panel_dialogs};
@@ -217,6 +218,7 @@ pub fn format_module_label(id: &str, lang: Lang) -> String {
     match id {
         "launcher" => tr(lang, "App Launcher", "Меню приложений").to_string(),
         "workspaces" => tr(lang, "Workspaces", "Рабочие столы").to_string(),
+        "window" => tr(lang, "Active Window", "Активное окно").to_string(),
         "hwmon" => tr(lang, "System Monitor", "Монитор системы").to_string(),
         "mpris" => tr(lang, "Media Player", "Медиаплеер").to_string(),
         "clock" => tr(lang, "Clock", "Часы").to_string(),
@@ -303,6 +305,7 @@ struct UiRefs {
     margin_x_val: glib::WeakRef<Label>,
     spacing_scale: glib::WeakRef<Scale>,
     spacing_val: glib::WeakRef<Label>,
+    outputs_btn: glib::WeakRef<Button>,
     outputs_hint: glib::WeakRef<Label>,
     editor_vert_btn: glib::WeakRef<Button>,
     editor_horiz_btn: glib::WeakRef<Button>,
@@ -328,6 +331,7 @@ impl UiRefs {
 #[derive(Clone)]
 struct SharedCtx {
     state: Rc<RefCell<BarConfig>>,
+    connected_monitors: Rc<RefCell<Vec<String>>>,
     editor_vertical: Rc<Cell<bool>>,
     syncing: Rc<Cell<bool>>,
     loaded: Rc<Cell<bool>>,
@@ -568,6 +572,52 @@ fn build_module_chip(
     }
     chip.append(&name_lbl);
 
+    if let Some(custom_id) = item_id.strip_prefix("custom/")
+        && let Some(custom_cfg) = cfg.custom.get(custom_id).cloned()
+    {
+        let edit_btn = Button::with_label("✎");
+        edit_btn.add_css_class("panel-zone-btn");
+        edit_btn.set_valign(Align::Center);
+        edit_btn.set_sensitive(sensitive);
+        edit_btn.set_tooltip_text(Some(tr(
+            ctx.lang,
+            "Edit custom button",
+            "Редактировать кнопку",
+        )));
+        let ctx_edit = ctx.clone();
+        let id_owned = custom_id.to_string();
+        edit_btn.connect_clicked(move |btn| {
+            if ctx_edit.syncing.get() || !ctx_edit.loaded.get() {
+                return;
+            }
+            let parent = btn.root().and_then(|r| r.downcast::<gtk4::Window>().ok());
+            let ctx_save = ctx_edit.clone();
+            panel_dialogs::open_edit_custom_dialog(
+                parent.as_ref(),
+                &id_owned,
+                &custom_cfg,
+                ctx_edit.lang,
+                move |saved_id, updated_cfg| {
+                    let snapshot = {
+                        let mut st = ctx_save.state.borrow_mut();
+                        st.custom.insert(saved_id.clone(), updated_cfg);
+                        st.clone()
+                    };
+                    ctx_save.syncing.set(true);
+                    sync_all_ui(&ctx_save, &snapshot, None);
+                    ctx_save.syncing.set(false);
+                    enqueue_save(&ctx_save, snapshot);
+                    let msg = match ctx_save.lang {
+                        Lang::En => format!("Updated custom/{saved_id}"),
+                        Lang::Ru => format!("Обновлена кнопка custom/{saved_id}"),
+                    };
+                    ctx_save.status_cb.ok(&msg);
+                },
+            );
+        });
+        chip.append(&edit_btn);
+    }
+
     let remove_btn = Button::with_label("✕");
     remove_btn.add_css_class("panel-zone-btn");
     remove_btn.add_css_class("panel-dnd-remove");
@@ -789,8 +839,42 @@ fn sync_all_ui(ctx: &SharedCtx, cfg: &BarConfig, sensitive: Option<bool>) {
         cfg.bar.spacing,
     );
 
+    if let Some(btn) = ctx.refs.outputs_btn.upgrade()
+        && let Some(s) = sensitive
+    {
+        btn.set_sensitive(s);
+    }
     if let Some(hint) = ctx.refs.outputs_hint.upgrade() {
-        hint.set_visible(!cfg.outputs.is_empty());
+        if cfg.outputs.is_empty() {
+            hint.set_visible(false);
+        } else {
+            let summary: Vec<String> = cfg
+                .outputs
+                .iter()
+                .map(|(mon, ov)| {
+                    let mut parts = Vec::new();
+                    if ov.enabled == Some(false) {
+                        parts.push(tr(ctx.lang, "hidden", "скрыта").to_string());
+                    }
+                    if let Some(pos) = ov.position {
+                        let pos_name = match pos {
+                            BarPosition::Top => tr(ctx.lang, "top", "верх"),
+                            BarPosition::Bottom => tr(ctx.lang, "bottom", "низ"),
+                            BarPosition::Left => tr(ctx.lang, "left", "слева"),
+                            BarPosition::Right => tr(ctx.lang, "right", "справа"),
+                        };
+                        parts.push(pos_name.to_string());
+                    }
+                    if parts.is_empty() {
+                        mon.clone()
+                    } else {
+                        format!("{mon}: {}", parts.join(", "))
+                    }
+                })
+                .collect();
+            hint.set_text(&summary.join(" · "));
+            hint.set_visible(true);
+        }
     }
 
     let editor_vertical = ctx.editor_vertical.get();
@@ -988,6 +1072,7 @@ fn connect_zone_add(ctx: &SharedCtx, zone: ZoneKind) {
 
         let ctx_select = ctx_c.clone();
         let ctx_create = ctx_c.clone();
+        let ctx_update = ctx_c.clone();
         let ctx_delete = ctx_c.clone();
 
         panel_dialogs::open_add_module_dialog(
@@ -1026,6 +1111,22 @@ fn connect_zone_add(ctx: &SharedCtx, zone: ZoneKind) {
                     Lang::Ru => format!("Создана и добавлена кнопка custom/{id}"),
                 };
                 ctx_create.status_cb.ok(&msg);
+            },
+            move |id, custom_cfg| {
+                let snapshot = {
+                    let mut st = ctx_update.state.borrow_mut();
+                    st.custom.insert(id.clone(), custom_cfg);
+                    st.clone()
+                };
+                ctx_update.syncing.set(true);
+                sync_all_ui(&ctx_update, &snapshot, None);
+                ctx_update.syncing.set(false);
+                enqueue_save(&ctx_update, snapshot);
+                let msg = match ctx_update.lang {
+                    Lang::En => format!("Updated custom/{id}"),
+                    Lang::Ru => format!("Обновлена кнопка custom/{id}"),
+                };
+                ctx_update.status_cb.ok(&msg);
             },
             move |id| {
                 let snapshot = {
@@ -1171,11 +1272,24 @@ pub fn build_panel_tab(status_cb: StatusCallback, lang: Lang) -> ScrolledWindow 
         build_slider_row(tr(lang, "Module spacing", "Интервал модулей"), 0.0, 24.0);
     geom_card.append(&sp_row);
 
-    let outputs_hint = Label::new(Some(tr(
+    let outputs_row = Box::new(Orientation::Horizontal, 10);
+    let outputs_lbl = Label::new(Some(tr(
         lang,
-        "Note: bar.toml contains per-output overrides ([outputs.*]) that take precedence on matching monitors.",
-        "Примечание: в bar.toml заданы переопределения для отдельных мониторов ([outputs.*]).",
+        "Per-monitor overrides ([outputs.*])",
+        "Переопределения по мониторам ([outputs.*])",
     )));
+    outputs_lbl.add_css_class("card-meta");
+    outputs_lbl.set_xalign(0.0);
+    outputs_lbl.set_hexpand(true);
+    outputs_row.append(&outputs_lbl);
+
+    let outputs_btn = Button::with_label(tr(lang, "Configure…", "Настроить…"));
+    outputs_btn.add_css_class("btn-secondary");
+    outputs_btn.set_sensitive(false);
+    outputs_row.append(&outputs_btn);
+    geom_card.append(&outputs_row);
+
+    let outputs_hint = Label::new(None);
     outputs_hint.add_css_class("card-muted");
     outputs_hint.set_xalign(0.0);
     outputs_hint.set_wrap(true);
@@ -1305,6 +1419,7 @@ pub fn build_panel_tab(status_cb: StatusCallback, lang: Lang) -> ScrolledWindow 
         margin_x_val: margin_x_val.downgrade(),
         spacing_scale: spacing_scale.downgrade(),
         spacing_val: spacing_val.downgrade(),
+        outputs_btn: outputs_btn.downgrade(),
         outputs_hint: outputs_hint.downgrade(),
         editor_vert_btn: editor_vert_btn.downgrade(),
         editor_horiz_btn: editor_horiz_btn.downgrade(),
@@ -1319,6 +1434,7 @@ pub fn build_panel_tab(status_cb: StatusCallback, lang: Lang) -> ScrolledWindow 
 
     let ctx = SharedCtx {
         state: Rc::new(RefCell::new(BarConfig::default())),
+        connected_monitors: Rc::new(RefCell::new(Vec::new())),
         editor_vertical: Rc::new(Cell::new(true)),
         syncing: Rc::new(Cell::new(true)),
         loaded: Rc::new(Cell::new(false)),
@@ -1425,6 +1541,42 @@ pub fn build_panel_tab(status_cb: StatusCallback, lang: Lang) -> ScrolledWindow 
     for zone in [ZoneKind::Left, ZoneKind::Center, ZoneKind::Right] {
         connect_zone_add(&ctx, zone);
         connect_zone_dnd(&ctx, zone);
+    }
+
+    // Per-monitor [outputs.*] dialog
+    {
+        let ctx_c = ctx.clone();
+        outputs_btn.connect_clicked(move |btn| {
+            if !ctx_c.loaded.get() {
+                return;
+            }
+            let parent = btn.root().and_then(|r| r.downcast::<gtk4::Window>().ok());
+            let cfg_snap = ctx_c.state.borrow().clone();
+            let mons_snap = ctx_c.connected_monitors.borrow().clone();
+            let ctx_save = ctx_c.clone();
+            panel_dialogs::open_outputs_dialog(
+                parent.as_ref(),
+                &cfg_snap,
+                &mons_snap,
+                ctx_c.lang,
+                move |next_outputs| {
+                    let snapshot = {
+                        let mut st = ctx_save.state.borrow_mut();
+                        st.outputs = next_outputs;
+                        st.clone()
+                    };
+                    ctx_save.syncing.set(true);
+                    sync_all_ui(&ctx_save, &snapshot, None);
+                    ctx_save.syncing.set(false);
+                    enqueue_save(&ctx_save, snapshot);
+                    ctx_save.status_cb.ok(tr(
+                        ctx_save.lang,
+                        "Monitor overrides updated",
+                        "Настройки по мониторам обновлены",
+                    ));
+                },
+            );
+        });
     }
 
     // Open bar.toml
@@ -1540,12 +1692,20 @@ pub fn build_panel_tab(status_cb: StatusCallback, lang: Lang) -> ScrolledWindow 
         let root_weak = root.downgrade();
         let ctx_c = ctx;
         glib::MainContext::default().spawn_local(async move {
-            let Ok((cfg, err)) = gio::spawn_blocking(load_bar_config).await else {
+            let Ok((cfg, err, connected)) = gio::spawn_blocking(|| {
+                let (cfg, err) = load_bar_config();
+                let mons = get_connected_monitors();
+                (cfg, err, mons)
+            })
+            .await
+            else {
                 return;
             };
             if root_weak.upgrade().is_none() {
                 return;
             }
+
+            *ctx_c.connected_monitors.borrow_mut() = connected;
 
             if let Some(err_msg) = err
                 && let Some(banner) = ctx_c.refs.warn_banner.upgrade()

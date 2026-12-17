@@ -372,6 +372,7 @@ window.bar-window decoration {
 .bar-island.hotspot-btn,
 .bar-island.bluetooth-btn,
 .bar-island.custom-btn,
+.bar-island.window-btn,
 .bar-island.control-btn,
 .bar-island.power-btn {
     min-height: 0;
@@ -406,8 +407,18 @@ window.bar-window decoration {
 .bar-island.network-btn,
 .bar-island.hotspot-btn,
 .bar-island.bluetooth-btn,
-.bar-island.custom-btn {
+.bar-island.custom-btn,
+.bar-island.window-btn {
     padding: 0 10px;
+}
+
+.window-btn {
+    color: @cc_fg;
+}
+
+.window-btn:hover {
+    background-color: @cc_surface_hover;
+    color: @cc_fg_bright;
 }
 
 .network-btn {

@@ -8,6 +8,7 @@ use futures_lite::StreamExt;
 use gtk4::prelude::*;
 use gtk4::{Box as GtkBox, Button, GestureClick, Label};
 use inerium_i18n::Lang;
+use inerium_tools::bar::{BuiltinModuleConfig, render_module_template};
 use tokio::sync::mpsc as tokio_mpsc;
 use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
 
@@ -582,8 +583,94 @@ async fn run_bluetooth_async(
     }
 }
 
+/// Formats the Bluetooth bar label respecting `[modules.bluetooth]` `format` and `format_icons`.
+pub fn format_bluetooth_with_config(
+    state: &BtState,
+    vertical: bool,
+    cfg: Option<&BuiltinModuleConfig>,
+) -> String {
+    let default_text = format_bluetooth_label_oriented(state, vertical);
+    if matches!(state, BtState::NoAdapter) {
+        return String::new();
+    }
+    let Some(cfg) = cfg else {
+        return default_text;
+    };
+    if cfg.format.is_none() && cfg.format_icons.is_none() {
+        return default_text;
+    }
+
+    let key = bluetooth_css_class(state);
+    let default_icon = match state {
+        BtState::NoAdapter => "",
+        BtState::PoweredOff => "󰂲",
+        BtState::PoweredOnNoDev => "󰂯",
+        BtState::Connected(devs) => {
+            if devs.is_empty() {
+                "󰂯"
+            } else {
+                "󰂱"
+            }
+        }
+    };
+    let icon = cfg
+        .format_icons
+        .as_ref()
+        .and_then(|fi| fi.pick_by_key(key))
+        .unwrap_or(default_icon);
+
+    let (count_str, first_name) = match state {
+        BtState::Connected(devs) => (
+            devs.len().to_string(),
+            devs.first().map(String::as_str).unwrap_or(""),
+        ),
+        _ => ("0".to_string(), ""),
+    };
+
+    if let Some(tpl) = cfg
+        .format
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return render_module_template(
+            tpl,
+            &[
+                ("icon", icon),
+                ("count", &count_str),
+                ("name", first_name),
+                ("text", &default_text),
+            ],
+        );
+    }
+
+    match state {
+        BtState::NoAdapter => String::new(),
+        BtState::PoweredOff | BtState::PoweredOnNoDev => icon.to_string(),
+        BtState::Connected(devs) => {
+            if vertical {
+                if devs.len() > 1 {
+                    format!("{icon}\n{}", devs.len())
+                } else {
+                    icon.to_string()
+                }
+            } else if let Some(first) = devs.first() {
+                let short = short_device_name(first);
+                if devs.len() > 1 {
+                    format!("{icon} {short} +{}", devs.len() - 1)
+                } else {
+                    format!("{icon} {short}")
+                }
+            } else {
+                icon.to_string()
+            }
+        }
+    }
+}
+
 struct BluetoothInner {
     state: BtState,
+    mod_cfg: Option<BuiltinModuleConfig>,
     buttons: Vec<(glib::WeakRef<Button>, glib::WeakRef<Label>, bool)>,
     cmd_tx: Option<tokio_mpsc::UnboundedSender<BtCommand>>,
     _worker_handle: Option<std::thread::JoinHandle<()>>,
@@ -625,6 +712,7 @@ impl BluetoothController {
 
         let inner = Rc::new(RefCell::new(BluetoothInner {
             state: BtState::NoAdapter,
+            mod_cfg: None,
             buttons: Vec::new(),
             cmd_tx: Some(cmd_tx),
             _worker_handle: worker_handle,
@@ -644,8 +732,31 @@ impl BluetoothController {
         Rc::new(Self { inner })
     }
 
+    /// Updates `[modules.bluetooth]` configuration across live widgets.
+    pub fn sync_config(&self, cfg: Option<BuiltinModuleConfig>) {
+        let (state, buttons) = {
+            let mut st = self.inner.borrow_mut();
+            st.mod_cfg = cfg.clone();
+            st.buttons
+                .retain(|(b, l, _)| b.upgrade().is_some() && l.upgrade().is_some());
+            let buttons: Vec<(Button, Label, bool)> = st
+                .buttons
+                .iter()
+                .filter_map(|(b, l, v)| Some((b.upgrade()?, l.upgrade()?, *v)))
+                .collect();
+            (st.state.clone(), buttons)
+        };
+        let lang = Lang::get();
+        for (btn, lbl, vertical) in buttons {
+            update_bluetooth_button(&btn, &lbl, &state, lang, vertical, cfg.as_ref());
+        }
+    }
+
     /// Attaches a Bluetooth indicator button to `container` for a monitor bar window.
     pub fn attach(&self, ctx: &BarWindowContext, container: &GtkBox, in_group: bool) {
+        let mod_cfg = ctx.config.modules.get("bluetooth").cloned();
+        self.inner.borrow_mut().mod_cfg = mod_cfg.clone();
+
         let vertical = ctx.resolved.position.is_vertical();
         let state = self.inner.borrow().state.clone();
         let lbl = Label::new(None);
@@ -665,9 +776,7 @@ impl BluetoothController {
             ])
             .build();
         btn.set_child(Some(&lbl));
-        update_bluetooth_button(&btn, &lbl, &state, Lang::get(), vertical);
-
-        let mod_cfg = ctx.config.modules.get("bluetooth").cloned();
+        update_bluetooth_button(&btn, &lbl, &state, Lang::get(), vertical, mod_cfg.as_ref());
 
         // LMB: custom action or bluetooth popup.
         let lmb_cmd = mod_cfg.as_ref().and_then(|c| c.on_click.clone());
@@ -745,7 +854,7 @@ impl BluetoothController {
 
     /// Updates localized tooltips on all live Bluetooth buttons.
     pub fn refresh_locale(&self) {
-        let (state, buttons) = {
+        let (state, mod_cfg, buttons) = {
             let mut st = self.inner.borrow_mut();
             st.buttons
                 .retain(|(b, l, _)| b.upgrade().is_some() && l.upgrade().is_some());
@@ -754,29 +863,31 @@ impl BluetoothController {
                 .iter()
                 .filter_map(|(b, l, v)| Some((b.upgrade()?, l.upgrade()?, *v)))
                 .collect();
-            (st.state.clone(), buttons)
+            (st.state.clone(), st.mod_cfg.clone(), buttons)
         };
         let lang = Lang::get();
         for (btn, lbl, vertical) in buttons {
-            update_bluetooth_button(&btn, &lbl, &state, lang, vertical);
+            update_bluetooth_button(&btn, &lbl, &state, lang, vertical, mod_cfg.as_ref());
         }
     }
 }
 
 fn apply_bluetooth_state(inner: &Rc<RefCell<BluetoothInner>>, state: BtState) {
-    let buttons = {
+    let (mod_cfg, buttons) = {
         let mut st = inner.borrow_mut();
         st.state = state.clone();
         st.buttons
             .retain(|(b, l, _)| b.upgrade().is_some() && l.upgrade().is_some());
-        st.buttons
+        let buttons = st
+            .buttons
             .iter()
             .filter_map(|(b, l, v)| Some((b.upgrade()?, l.upgrade()?, *v)))
-            .collect::<Vec<_>>()
+            .collect::<Vec<_>>();
+        (st.mod_cfg.clone(), buttons)
     };
     let lang = Lang::get();
     for (btn, lbl, vertical) in buttons {
-        update_bluetooth_button(&btn, &lbl, &state, lang, vertical);
+        update_bluetooth_button(&btn, &lbl, &state, lang, vertical, mod_cfg.as_ref());
     }
 }
 
@@ -786,6 +897,7 @@ fn update_bluetooth_button(
     state: &BtState,
     lang: Lang,
     vertical: bool,
+    cfg: Option<&BuiltinModuleConfig>,
 ) {
     for cls in DYNAMIC_CLASSES {
         btn.remove_css_class(cls);
@@ -800,7 +912,7 @@ fn update_bluetooth_button(
     }
 
     btn.set_visible(true);
-    lbl.set_label(&format_bluetooth_label_oriented(state, vertical));
+    lbl.set_label(&format_bluetooth_with_config(state, vertical, cfg));
     btn.set_tooltip_text(Some(&format_bluetooth_tooltip(state, lang)));
 }
 

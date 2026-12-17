@@ -8,12 +8,11 @@ pub mod layout;
 pub mod mpris;
 pub mod network;
 pub mod notifications;
+pub mod window;
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
-use std::sync::mpsc;
-use std::thread::JoinHandle;
 
 use gtk4::prelude::*;
 use gtk4::{Application, ApplicationWindow, Box as GtkBox, Button, GestureClick, Orientation, Widget};
@@ -26,7 +25,6 @@ use crate::monitors::BarWindowContext;
 use crate::tray::TrayController;
 use crate::workspaces::WorkspacesController;
 
-const DND_POLL_INTERVAL_SECS: u32 = 15;
 const DND_ICON_ON: &str = "󰂛";
 const DND_ICON_OFF: &str = "󰂚";
 const CONTROL_ICON: &str = "";
@@ -139,118 +137,50 @@ pub fn click_popup_anchor(
     }
 }
 
-#[derive(Debug, Clone, Copy)]
-enum DndWorkerMsg {
-    Refresh,
-    Toggle,
-}
-
 struct DndInner {
     active: bool,
     buttons: Vec<glib::WeakRef<Button>>,
-    worker_tx: Option<mpsc::Sender<DndWorkerMsg>>,
-    worker_handle: Option<JoinHandle<()>>,
-    poll_source: Option<glib::SourceId>,
 }
 
-/// Shared Do-Not-Disturb controller across all monitor bar windows.
+/// Shared Do-Not-Disturb controller across all monitor bar windows, backed by [`notifications::NotifyStateHub`].
 pub struct DndController {
     inner: Rc<RefCell<DndInner>>,
+    hub: Rc<notifications::NotifyStateHub>,
 }
 
 impl Drop for DndController {
     fn drop(&mut self) {
-        let (poll_source, worker_handle) = {
-            let mut st = self.inner.borrow_mut();
-            st.worker_tx = None;
-            st.buttons.clear();
-            (st.poll_source.take(), st.worker_handle.take())
-        };
-
-        if let Some(source_id) = poll_source {
-            source_id.remove();
-        }
-        if let Some(handle) = worker_handle {
-            let _ = handle.join();
-        }
+        self.inner.borrow_mut().buttons.clear();
     }
 }
 
 impl DndController {
-    /// Creates the shared DND controller, spawns its single worker thread, and starts
-    /// the 15-second fallback sync timer.
-    pub fn new() -> Rc<Self> {
-        let (worker_tx, worker_rx) = mpsc::channel::<DndWorkerMsg>();
-        let (ui_tx, ui_rx) = async_channel::unbounded::<bool>();
-
-        let worker_handle = std::thread::spawn(move || {
-            let initial = inerium_tools::tools::dnd::is_dnd_active();
-            let _ = ui_tx.send_blocking(initial);
-
-            while let Ok(msg) = worker_rx.recv() {
-                match msg {
-                    DndWorkerMsg::Refresh => {
-                        let active = inerium_tools::tools::dnd::is_dnd_active();
-                        let _ = ui_tx.send_blocking(active);
-                    }
-                    DndWorkerMsg::Toggle => {
-                        inerium_tools::tools::dnd::toggle_dnd();
-                        let active = inerium_tools::tools::dnd::is_dnd_active();
-                        let _ = ui_tx.send_blocking(active);
-                    }
-                }
-            }
-        });
-
+    /// Creates the shared DND controller subscribed to `hub`.
+    pub fn new(hub: Rc<notifications::NotifyStateHub>) -> Rc<Self> {
         let inner = Rc::new(RefCell::new(DndInner {
-            active: false,
+            active: hub.current_status().dnd,
             buttons: Vec::new(),
-            worker_tx: Some(worker_tx),
-            worker_handle: Some(worker_handle),
-            poll_source: None,
         }));
 
-        let weak_for_rx = Rc::downgrade(&inner);
-        glib::spawn_future_local(async move {
-            while let Ok(active) = ui_rx.recv().await {
-                if let Some(strong) = weak_for_rx.upgrade() {
-                    apply_dnd_state(&strong, active);
-                } else {
-                    break;
-                }
+        let weak_inner = Rc::downgrade(&inner);
+        hub.subscribe(move |status| {
+            if let Some(strong) = weak_inner.upgrade() {
+                apply_dnd_state(&strong, status.dnd);
             }
         });
 
-        let weak_for_timer = Rc::downgrade(&inner);
-        let source_id = glib::timeout_add_seconds_local(DND_POLL_INTERVAL_SECS, move || {
-            let Some(strong) = weak_for_timer.upgrade() else {
-                return glib::ControlFlow::Break;
-            };
-            let tx = strong.borrow().worker_tx.clone();
-            if let Some(tx) = tx {
-                let _ = tx.send(DndWorkerMsg::Refresh);
-            }
-            glib::ControlFlow::Continue
-        });
-        inner.borrow_mut().poll_source = Some(source_id);
-
-        Rc::new(Self { inner })
+        Rc::new(Self { inner, hub })
     }
 
-    /// Triggers an asynchronous DND state refresh from the worker thread.
+    /// Triggers an asynchronous DND state refresh via the shared hub.
+    #[allow(dead_code)]
     pub fn trigger_refresh(&self) {
-        let tx = self.inner.borrow().worker_tx.clone();
-        if let Some(tx) = tx {
-            let _ = tx.send(DndWorkerMsg::Refresh);
-        }
+        self.hub.trigger_refresh();
     }
 
-    /// Toggles DND state asynchronously in the worker thread.
+    /// Toggles DND state asynchronously via the shared hub.
     pub fn trigger_toggle(&self) {
-        let tx = self.inner.borrow().worker_tx.clone();
-        if let Some(tx) = tx {
-            let _ = tx.send(DndWorkerMsg::Toggle);
-        }
+        self.hub.trigger_toggle_dnd();
     }
 
     /// Updates localized tooltips on all live DND buttons.
@@ -346,8 +276,10 @@ impl StaticTooltipKind {
 /// Registry and factory for all `inerium-bar` modules across monitor windows.
 pub struct BarModules {
     workspaces: Rc<WorkspacesController>,
+    window: Rc<window::WindowController>,
     clock: Rc<ClockController>,
     tray: Rc<TrayController>,
+    notify_hub: Rc<notifications::NotifyStateHub>,
     notifications: Rc<notifications::NotificationsController>,
     dnd: Rc<DndController>,
     audio: Rc<audio::AudioController>,
@@ -371,13 +303,16 @@ impl BarModules {
         let layout = layout::LayoutController::new(layout_rx, layout_tx, workspaces.cmd_sender());
         let network = network::NetworkController::new();
         let hotspot = hotspot::HotspotController::new(Rc::downgrade(&network));
+        let notify_hub = notifications::NotifyStateHub::new();
 
         Rc::new(Self {
             workspaces,
+            window: window::WindowController::new(),
             clock: ClockController::new(app),
             tray: TrayController::new(),
-            notifications: notifications::NotificationsController::new(),
-            dnd: DndController::new(),
+            notifications: notifications::NotificationsController::new(Rc::clone(&notify_hub)),
+            dnd: DndController::new(Rc::clone(&notify_hub)),
+            notify_hub,
             audio: audio::AudioController::new(),
             mpris: mpris::MprisController::new(),
             hwmon: hwmon::HwmonController::new(),
@@ -437,11 +372,7 @@ impl BarModules {
             return;
         }
         match module {
-            "notifications" => self.notifications.trigger_refresh(),
-            "dnd" => {
-                self.dnd.trigger_refresh();
-                self.notifications.trigger_refresh();
-            }
+            "notifications" | "dnd" => self.notify_hub.trigger_refresh(),
             "audio" => self.audio.trigger_refresh(),
             "mpris" => self.mpris.trigger_refresh(),
             "hwmon" => self.hwmon.trigger_refresh(),
@@ -454,9 +385,23 @@ impl BarModules {
         }
     }
 
-    /// Reconciles `[custom.<id>]` runners with the active bar configuration.
+    /// Reconciles `[custom.<id>]` and built-in module options with the active bar configuration.
     pub fn sync_config(&self, config: &inerium_tools::bar::BarConfig) {
         self.custom.sync_config(&config.custom);
+        self.workspaces
+            .sync_config(config.modules.get("workspaces").cloned());
+        self.window
+            .sync_config(config.modules.get("window").cloned());
+        self.clock.sync_config(config);
+        self.audio.sync_config(config.modules.get("audio").cloned());
+        self.hwmon.sync_config(config.modules.get("hwmon").cloned());
+        self.battery
+            .sync_config(config.modules.get("battery").cloned());
+        self.network
+            .sync_config(config.modules.get("network").cloned());
+        self.bluetooth
+            .sync_config(config.modules.get("bluetooth").cloned());
+        self.mpris.sync_config(config.modules.get("mpris").cloned());
     }
 
     /// Triggers matching `[custom.<id>]` runners on `BarIpcCommand::Signal`.
@@ -506,8 +451,16 @@ impl BarModules {
     ) -> bool {
         match id {
             "workspaces" => {
-                self.workspaces
-                    .attach(&ctx.connector, container, ctx.resolved.position.is_vertical());
+                self.workspaces.attach(
+                    &ctx.connector,
+                    container,
+                    ctx.resolved.position.is_vertical(),
+                    ctx.config.modules.get("workspaces").cloned(),
+                );
+                true
+            }
+            "window" => {
+                self.window.attach(ctx, container, in_group);
                 true
             }
             "clock" => {
@@ -517,8 +470,13 @@ impl BarModules {
                     BarPosition::Left | BarPosition::Right => ctx.resolved.margin_x,
                 };
                 let bar_offset = ctx.resolved.height as i32 + margin + 6;
-                self.clock
-                    .attach(&ctx.monitor, container, ctx.resolved.position, bar_offset);
+                self.clock.attach(
+                    &ctx.monitor,
+                    container,
+                    ctx.resolved.position,
+                    bar_offset,
+                    &ctx.config,
+                );
                 true
             }
             "tray" => {

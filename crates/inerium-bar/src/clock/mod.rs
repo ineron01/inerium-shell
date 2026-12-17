@@ -15,7 +15,7 @@ use gtk4::{
 };
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use inerium_i18n::Lang;
-use inerium_tools::bar::BarPosition;
+use inerium_tools::bar::{BarConfig, BarPosition, BuiltinModuleConfig, render_module_template};
 
 const SAFE_ZONE_PAD: f64 = 65.0;
 const SAFE_ZONE_OPEN_GRACE: Duration = Duration::from_millis(250);
@@ -53,6 +53,46 @@ pub fn format_clock_text(
     } else {
         time_str
     }
+}
+
+/// Formats the clock label respecting `[modules.clock]` `format` and `format_icons`.
+pub fn format_clock_with_config(
+    dt: &model::LocalDateTime,
+    detailed: bool,
+    show_seconds: bool,
+    lang: Lang,
+    vertical: bool,
+    cfg: Option<&BuiltinModuleConfig>,
+) -> String {
+    let default_text = format_clock_text(dt, detailed, show_seconds, lang, vertical);
+    let Some(tpl) = cfg
+        .and_then(|c| c.format.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return default_text;
+    };
+
+    let time_str = if show_seconds {
+        format!("{:02}:{:02}:{:02}", dt.hour, dt.minute, dt.second)
+    } else {
+        format!("{:02}:{:02}", dt.hour, dt.minute)
+    };
+    let date_str = format!("{:02}.{:02}.{:04}", dt.day, dt.month, dt.year);
+    let icon = cfg
+        .and_then(|c| c.format_icons.as_ref())
+        .and_then(|fi| fi.pick_by_key("default"))
+        .unwrap_or("󰥔");
+
+    render_module_template(
+        tpl,
+        &[
+            ("icon", icon),
+            ("time", &time_str),
+            ("date", &date_str),
+            ("text", &default_text),
+        ],
+    )
 }
 
 /// Checks whether `(x, y)` lies within the card's SafeZone (including the bar clock area).
@@ -99,6 +139,7 @@ struct ClockInner {
     app: Application,
     detailed: bool,
     show_seconds: bool,
+    mod_cfg: Option<BuiltinModuleConfig>,
     month_offset: i32,
     widgets: Vec<ClockWidgetSlot>,
     calendar_popup: Option<CalendarPopupSlot>,
@@ -147,6 +188,7 @@ impl ClockController {
             app,
             detailed: false,
             show_seconds: false,
+            mod_cfg: None,
             month_offset: 0,
             widgets: Vec::new(),
             calendar_popup: None,
@@ -162,6 +204,19 @@ impl ClockController {
         Rc::new(Self { inner })
     }
 
+    /// Applies `[modules.clock]` options from `config` and refreshes live clock widgets.
+    pub fn sync_config(&self, config: &BarConfig) {
+        let mod_cfg = config.modules.get("clock").cloned();
+        {
+            let mut st = self.inner.borrow_mut();
+            st.detailed = mod_cfg.as_ref().and_then(|c| c.detailed).unwrap_or(false);
+            st.show_seconds = mod_cfg.as_ref().and_then(|c| c.show_seconds).unwrap_or(false);
+            st.mod_cfg = mod_cfg;
+        }
+        refresh_clock_widgets(&self.inner);
+        schedule_next_tick(&self.inner);
+    }
+
     /// Attaches a clock island widget to `center_box` bound to `monitor`.
     pub fn attach(
         &self,
@@ -169,14 +224,34 @@ impl ClockController {
         center_box: &GtkBox,
         position: BarPosition,
         bar_offset: i32,
+        config: &BarConfig,
     ) {
         let lang = Lang::get();
         let (dt, _, _) = model::local_now();
+        let mod_cfg = config.modules.get("clock").cloned();
 
-        let (detailed, show_seconds) = {
-            let st = self.inner.borrow();
-            (st.detailed, st.show_seconds)
+        let (detailed, show_seconds, cfg_snapshot, seconds_changed) = {
+            let mut st = self.inner.borrow_mut();
+            let prev_seconds = st.show_seconds;
+            if let Some(ref c) = mod_cfg {
+                if let Some(d) = c.detailed {
+                    st.detailed = d;
+                }
+                if let Some(s) = c.show_seconds {
+                    st.show_seconds = s;
+                }
+            }
+            st.mod_cfg = mod_cfg.clone();
+            (
+                st.detailed,
+                st.show_seconds,
+                st.mod_cfg.clone(),
+                st.show_seconds != prev_seconds,
+            )
         };
+        if seconds_changed {
+            schedule_next_tick(&self.inner);
+        }
 
         let container = GtkBox::builder()
             .orientation(Orientation::Horizontal)
@@ -186,7 +261,14 @@ impl ClockController {
         container.set_tooltip_text(Some(clock_tooltip(lang)));
 
         let vertical = position.is_vertical();
-        let label_text = format_clock_text(&dt, detailed, show_seconds, lang, vertical);
+        let label_text = format_clock_with_config(
+            &dt,
+            detailed,
+            show_seconds,
+            lang,
+            vertical,
+            cfg_snapshot.as_ref(),
+        );
         let label = Label::builder()
             .label(&label_text)
             .focusable(false)
@@ -199,6 +281,9 @@ impl ClockController {
         }
         container.append(&label);
 
+        let lmb_cmd = mod_cfg.as_ref().and_then(|c| c.on_click.clone());
+        let mmb_cmd = mod_cfg.as_ref().and_then(|c| c.on_click_middle.clone());
+        let rmb_cmd = mod_cfg.as_ref().and_then(|c| c.on_click_right.clone());
         let click = GestureClick::builder().button(0).build();
         let weak_inner = Rc::downgrade(&self.inner);
         let target_monitor = monitor.clone();
@@ -207,26 +292,64 @@ impl ClockController {
                 return;
             };
             match gesture.current_button() {
-                1 => toggle_calendar_popup(&strong, &target_monitor, position, bar_offset),
-                2 => {
-                    {
-                        let mut st = strong.borrow_mut();
-                        st.show_seconds = !st.show_seconds;
+                1 => {
+                    if let Some(ref cmd) = lmb_cmd {
+                        crate::ipc::spawn_shell_action(cmd);
+                    } else {
+                        toggle_calendar_popup(&strong, &target_monitor, position, bar_offset);
                     }
-                    refresh_clock_widgets(&strong);
-                    schedule_next_tick(&strong);
+                }
+                2 => {
+                    if let Some(ref cmd) = mmb_cmd {
+                        crate::ipc::spawn_shell_action(cmd);
+                    } else {
+                        {
+                            let mut st = strong.borrow_mut();
+                            st.show_seconds = !st.show_seconds;
+                        }
+                        refresh_clock_widgets(&strong);
+                        schedule_next_tick(&strong);
+                    }
                 }
                 3 => {
-                    {
-                        let mut st = strong.borrow_mut();
-                        st.detailed = !st.detailed;
+                    if let Some(ref cmd) = rmb_cmd {
+                        crate::ipc::spawn_shell_action(cmd);
+                    } else {
+                        {
+                            let mut st = strong.borrow_mut();
+                            st.detailed = !st.detailed;
+                        }
+                        refresh_clock_widgets(&strong);
                     }
-                    refresh_clock_widgets(&strong);
                 }
                 _ => {}
             }
         });
         container.add_controller(click);
+
+        let up_cmd = mod_cfg.as_ref().and_then(|c| c.on_scroll_up.clone());
+        let down_cmd = mod_cfg.as_ref().and_then(|c| c.on_scroll_down.clone());
+        if up_cmd.is_some() || down_cmd.is_some() {
+            let scroll = EventControllerScroll::new(
+                EventControllerScrollFlags::VERTICAL | EventControllerScrollFlags::DISCRETE,
+            );
+            scroll.connect_scroll(move |_, _, dy| {
+                if dy < 0.0
+                    && let Some(ref cmd) = up_cmd
+                {
+                    crate::ipc::spawn_shell_action(cmd);
+                    return glib::Propagation::Stop;
+                }
+                if dy > 0.0
+                    && let Some(ref cmd) = down_cmd
+                {
+                    crate::ipc::spawn_shell_action(cmd);
+                    return glib::Propagation::Stop;
+                }
+                glib::Propagation::Proceed
+            });
+            container.add_controller(scroll);
+        }
 
         center_box.append(&container);
 
@@ -291,7 +414,7 @@ fn refresh_clock_widgets(inner: &Rc<RefCell<ClockInner>>) {
     let lang = Lang::get();
     let tooltip = clock_tooltip(lang);
 
-    let (detailed, show_seconds, targets) = {
+    let (detailed, show_seconds, mod_cfg, targets) = {
         let mut st = inner.borrow_mut();
         let mut targets = Vec::with_capacity(st.widgets.len());
         st.widgets.retain(|slot| {
@@ -301,11 +424,18 @@ fn refresh_clock_widgets(inner: &Rc<RefCell<ClockInner>>) {
             targets.push((lbl, slot.container.upgrade(), slot.vertical));
             true
         });
-        (st.detailed, st.show_seconds, targets)
+        (st.detailed, st.show_seconds, st.mod_cfg.clone(), targets)
     };
 
     for (lbl, cont, vertical) in targets {
-        let text = format_clock_text(&dt, detailed, show_seconds, lang, vertical);
+        let text = format_clock_with_config(
+            &dt,
+            detailed,
+            show_seconds,
+            lang,
+            vertical,
+            mod_cfg.as_ref(),
+        );
         lbl.set_label(&text);
         if let Some(c) = cont {
             c.set_tooltip_text(Some(tooltip));
@@ -930,5 +1060,30 @@ mod tests {
         assert!(!is_point_in_safe_zone(1568.9, 500.0, 1634.0, 400.0, 240.0, 220.0, 65.0, 1920.0, 1080.0, BarPosition::Right));
         // Beyond root_w
         assert!(!is_point_in_safe_zone(1920.1, 500.0, 1634.0, 400.0, 240.0, 220.0, 65.0, 1920.0, 1080.0, BarPosition::Right));
+    }
+
+    #[test]
+    fn format_clock_with_config_applies_template_and_preserves_default() {
+        let dt = model::LocalDateTime {
+            year: 2026,
+            month: 12,
+            day: 17,
+            weekday: 3,
+            hour: 18,
+            minute: 30,
+            second: 45,
+        };
+        assert_eq!(
+            format_clock_with_config(&dt, false, false, Lang::En, false, None),
+            "18:30"
+        );
+        let cfg = BuiltinModuleConfig {
+            format: Some("{icon} {time} ({date})".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            format_clock_with_config(&dt, false, true, Lang::En, false, Some(&cfg)),
+            "󰥔 18:30:45 (17.12.2026)"
+        );
     }
 }

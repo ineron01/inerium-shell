@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use inerium_tools::bar::{BuiltinModuleConfig, render_module_template};
 use serde::Deserialize;
 
 /// Relevant events parsed from Hyprland's `socket2` event stream.
@@ -384,6 +385,117 @@ fn sort_key(item: &WorkspaceItem) -> (u8, i32, &str) {
     } else {
         (1, 0, item.name.as_str())
     }
+}
+
+/// Applies `[modules.workspaces]` options (`persistent`, `show_empty`, `format`, `format_icons`)
+/// to the workspaces list for `connector`.
+pub fn apply_workspaces_config(
+    snapshot: &WorkspaceSnapshot,
+    connector: &str,
+    cfg: Option<&BuiltinModuleConfig>,
+) -> Vec<WorkspaceItem> {
+    let mut items = snapshot
+        .by_monitor
+        .get(connector)
+        .cloned()
+        .unwrap_or_default();
+
+    let Some(cfg) = cfg else {
+        return items;
+    };
+
+    let persistent: &[i32] = cfg.persistent.as_deref().unwrap_or(&[]);
+    if !persistent.is_empty() {
+        let other_ids: HashSet<i32> = snapshot
+            .by_monitor
+            .iter()
+            .filter(|(mon, _)| mon.as_str() != connector)
+            .flat_map(|(_, ws_list)| ws_list.iter())
+            .filter(|ws| !ws.is_special)
+            .filter_map(|ws| ws.id)
+            .collect();
+
+        for &ws_id in persistent {
+            if ws_id <= 0 || other_ids.contains(&ws_id) {
+                continue;
+            }
+            if !items.iter().any(|it| !it.is_special && it.id == Some(ws_id)) {
+                let name = ws_id.to_string();
+                let label = workspace_display_label(Some(ws_id), &name, false);
+                items.push(WorkspaceItem {
+                    key: name.clone(),
+                    id: Some(ws_id),
+                    name,
+                    label,
+                    monitor: connector.to_string(),
+                    windows: 0,
+                    is_active: false,
+                    is_urgent: false,
+                    is_special: false,
+                });
+            }
+        }
+        items.sort_by(|a, b| sort_key(a).cmp(&sort_key(b)));
+    }
+
+    if cfg.show_empty == Some(false) {
+        items.retain(|it| {
+            it.windows > 0
+                || it.is_active
+                || it.is_urgent
+                || it.is_special
+                || it.id.is_some_and(|id| persistent.contains(&id))
+        });
+    }
+
+    let tpl_opt = cfg
+        .format
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if tpl_opt.is_some() || cfg.format_icons.is_some() {
+        for item in &mut items {
+            let id_str = item.id.map(|n| n.to_string()).unwrap_or_default();
+            let name_str = item.name.strip_prefix("name:").unwrap_or(&item.name);
+            let state_key = if item.is_urgent {
+                "urgent"
+            } else if item.is_active {
+                "active"
+            } else if item.windows == 0 {
+                "empty"
+            } else {
+                "occupied"
+            };
+            let matched_icon = cfg.format_icons.as_ref().and_then(|fi| {
+                if let inerium_tools::bar::FormatIcons::Map(map) = fi {
+                    map.get(&id_str)
+                        .or_else(|| map.get(name_str))
+                        .or_else(|| map.get(state_key))
+                        .or_else(|| map.get("default"))
+                        .map(String::as_str)
+                } else {
+                    fi.pick_by_key(state_key)
+                }
+            });
+            let icon = matched_icon.unwrap_or(item.label.as_str());
+            if let Some(tpl) = tpl_opt {
+                item.label = render_module_template(
+                    tpl,
+                    &[
+                        ("id", &id_str),
+                        ("name", name_str),
+                        ("icon", icon),
+                        ("text", &item.label),
+                        ("count", &item.windows.to_string()),
+                    ],
+                );
+            } else if let Some(ico) = matched_icon {
+                item.label = ico.to_string();
+            }
+        }
+    }
+
+    items
 }
 
 fn escape_lua_str(s: &str) -> String {
@@ -782,5 +894,59 @@ mod tests {
         assert!(!is_hypr_ok_response("   \n"));
         assert!(!is_hypr_ok_response("Invalid dispatcher"));
         assert!(!is_hypr_ok_response("ok err"));
+    }
+
+    #[test]
+    fn apply_workspaces_config_handles_persistent_show_empty_and_format() {
+        let mut by_monitor = BTreeMap::new();
+        by_monitor.insert(
+            "eDP-1".to_string(),
+            vec![
+                WorkspaceItem {
+                    key: "1".to_string(),
+                    id: Some(1),
+                    name: "1".to_string(),
+                    label: "1".to_string(),
+                    monitor: "eDP-1".to_string(),
+                    windows: 2,
+                    is_active: true,
+                    is_urgent: false,
+                    is_special: false,
+                },
+                WorkspaceItem {
+                    key: "2".to_string(),
+                    id: Some(2),
+                    name: "2".to_string(),
+                    label: "2".to_string(),
+                    monitor: "eDP-1".to_string(),
+                    windows: 0,
+                    is_active: false,
+                    is_urgent: false,
+                    is_special: false,
+                },
+            ],
+        );
+        let snap = WorkspaceSnapshot {
+            by_monitor,
+            focused_monitor: Some("eDP-1".to_string()),
+        };
+
+        let mut map = BTreeMap::new();
+        map.insert("1".to_string(), "一".to_string());
+        map.insert("default".to_string(), "•".to_string());
+        let cfg = BuiltinModuleConfig {
+            show_empty: Some(false),
+            persistent: Some(vec![3]),
+            format: Some("{icon} ({count})".to_string()),
+            format_icons: Some(inerium_tools::bar::FormatIcons::Map(map)),
+            ..Default::default()
+        };
+
+        let items = apply_workspaces_config(&snap, "eDP-1", Some(&cfg));
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].id, Some(1));
+        assert_eq!(items[0].label, "一 (2)");
+        assert_eq!(items[1].id, Some(3));
+        assert_eq!(items[1].label, "• (0)");
     }
 }

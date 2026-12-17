@@ -140,6 +140,21 @@ fn main() -> glib::ExitCode {
                             mods.refresh_locale();
                         }
                     }
+                    ipc::BarIpcCommand::Hide(output) => {
+                        if let Some(mgr) = manager_for_ipc.as_ref().and_then(Weak::upgrade) {
+                            mgr.set_visible(output.as_deref(), false);
+                        }
+                    }
+                    ipc::BarIpcCommand::Show(output) => {
+                        if let Some(mgr) = manager_for_ipc.as_ref().and_then(Weak::upgrade) {
+                            mgr.set_visible(output.as_deref(), true);
+                        }
+                    }
+                    ipc::BarIpcCommand::Toggle(output) => {
+                        if let Some(mgr) = manager_for_ipc.as_ref().and_then(Weak::upgrade) {
+                            mgr.toggle_visible(output.as_deref());
+                        }
+                    }
                     ipc::BarIpcCommand::Signal(sig) => {
                         if let Some(mods) = modules_for_ipc.upgrade() {
                             mods.handle_signal(&sig);

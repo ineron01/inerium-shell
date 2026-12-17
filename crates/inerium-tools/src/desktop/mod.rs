@@ -2,10 +2,16 @@
 
 pub mod bar;
 pub mod control_center;
+pub mod launcher;
 pub mod night_light;
 pub mod notifications;
 pub mod quick_share;
 pub mod wallpaper;
+
+pub use launcher::{
+    LauncherConfig, launcher_toml_path, load_launcher_config, load_launcher_config_from,
+    parse_launcher_toml, save_launcher_config, save_launcher_config_to,
+};
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
@@ -44,7 +50,8 @@ pub fn open_folder(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn is_executable_file(path: &Path) -> bool {
+/// Returns whether `path` is a regular file with any executable permission bit set.
+pub fn is_executable_file(path: &Path) -> bool {
     path.metadata()
         .is_ok_and(|m| m.is_file() && (m.permissions().mode() & 0o111 != 0))
 }
