@@ -2,10 +2,11 @@ use std::fs;
 use std::process::Command;
 
 use crate::model::{
-    HyprMonitor, IdleConfig, InputOverrides, MonitorConfig, SetupPaths,
-    atomic_write, extract_gestures_lua, generate_hypridle_conf, generate_hypridle_dropin,
-    generate_inputs_lua, generate_inputs_lua_with_gestures, generate_monitors_lua,
-    merge_for_save, parse_hypr_monitors_json, parse_monitors_lua,
+    HyprMonitor, IdleConfig, InputOverrides, MonitorConfig, MonitorWorkspaces, ParsedWorkspacesLua,
+    SetupPaths, atomic_write, extract_gestures_lua, generate_hypridle_conf,
+    generate_hypridle_dropin, generate_inputs_lua, generate_inputs_lua_with_gestures,
+    generate_monitors_lua, generate_workspaces_lua, merge_for_save, parse_hypr_monitors_json,
+    parse_monitors_lua, parse_workspaces_lua, read_workspaces_count,
 };
 
 pub fn query_hypr_monitors() -> Result<Vec<HyprMonitor>, String> {
@@ -184,6 +185,36 @@ pub fn is_managed_monitors_overlay(paths: &SetupPaths) -> bool {
             .unwrap_or(false)
     };
     check_path(paths.monitors_lua_path()) || check_path(paths.monitors_local_path())
+}
+
+pub fn load_workspaces_state(paths: &SetupPaths) -> (ParsedWorkspacesLua, Option<u8>) {
+    let lua_path = paths.workspaces_lua_path();
+    let count_path = paths.workspaces_count_path();
+    let legacy_count = count_path.is_file().then(|| read_workspaces_count(&count_path));
+    let parsed = fs::read_to_string(&lua_path)
+        .map(|raw| parse_workspaces_lua(&raw))
+        .unwrap_or_default();
+    (parsed, legacy_count)
+}
+
+pub fn save_and_reload_workspaces(
+    paths: &SetupPaths,
+    allocations: &[MonitorWorkspaces],
+) -> Result<(), String> {
+    let existing_custom = fs::read_to_string(paths.workspaces_lua_path())
+        .map(|raw| parse_workspaces_lua(&raw).custom_blocks)
+        .unwrap_or_default();
+    let lua = generate_workspaces_lua(allocations, &existing_custom);
+    validate_lua_syntax(&lua)?;
+    atomic_write(&paths.workspaces_lua_path(), &lua)?;
+
+    // Clean up legacy workspaces_count once migrated to declarative workspaces.lua
+    let count_path = paths.workspaces_count_path();
+    if fs::symlink_metadata(&count_path).is_ok() {
+        let _ = fs::remove_file(&count_path);
+    }
+
+    hyprctl_reload()
 }
 
 pub fn save_and_reload_monitors(
@@ -374,5 +405,49 @@ mod tests {
         assert!(parsed.natural_scroll);
         assert!(!parsed.tap_to_click);
         assert!(parsed.disable_while_typing);
+    }
+
+    #[test]
+    fn workspaces_migration_reads_legacy_count_and_removes_count_file_on_save() {
+        let base = std::env::temp_dir().join(format!("inerium_ws_mig_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let paths = SetupPaths {
+            home: base.clone(),
+            config_home: base.join(".config"),
+            state_home: base.join(".local/state"),
+        };
+
+        let legacy_lua = r#"local count = 3
+local count_file = home .. "/.config/hypr/config/workspaces_count"
+for i = 1, count do
+    hl.workspace_rule({ workspace = i, persistent = true })
+end
+"#;
+        atomic_write(&paths.workspaces_lua_path(), legacy_lua).unwrap();
+        crate::model::write_workspaces_count(&paths.workspaces_count_path(), 6).unwrap();
+
+        let (parsed, legacy_count) = load_workspaces_state(&paths);
+        assert!(parsed.is_legacy);
+        assert_eq!(legacy_count, Some(6));
+
+        // Saving new clean workspaces.lua (ignore hyprctl reload error in headless test env)
+        let allocs = vec![
+            MonitorWorkspaces {
+                output: "eDP-2".to_string(),
+                count: 4,
+            },
+            MonitorWorkspaces {
+                output: "HDMI-A-1".to_string(),
+                count: 3,
+            },
+        ];
+        let _ = save_and_reload_workspaces(&paths, &allocs);
+        assert!(!paths.workspaces_count_path().exists());
+        let saved = fs::read_to_string(paths.workspaces_lua_path()).unwrap();
+        assert!(saved.contains("monitor = \"eDP-2\""));
+        assert!(saved.contains("monitor = \"HDMI-A-1\""));
+        assert!(!saved.contains("workspaces_count"));
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

@@ -52,6 +52,10 @@ impl SetupPaths {
         self.hypr_dir().join("config/workspaces_count")
     }
 
+    pub fn workspaces_lua_path(&self) -> PathBuf {
+        self.hypr_dir().join("config/workspaces.lua")
+    }
+
     pub fn monitors_local_path(&self) -> PathBuf {
         self.hypr_dir().join("config/monitors_local.lua")
     }
@@ -573,5 +577,223 @@ hl.gesture({
         let lua = generate_monitors_lua(&for_save);
         let reparsed = parse_monitors_lua(&lua);
         assert_eq!(reparsed, for_save);
+    }
+
+    #[test]
+    fn workspaces_lua_single_and_multi_monitor_roundtrip() {
+        // 1. Single monitor: compact rules without hardcoded monitor name
+        let single = vec![MonitorWorkspaces {
+            output: "eDP-2".to_string(),
+            count: 4,
+        }];
+        let lua_single = generate_workspaces_lua(&single, &[]);
+        assert!(!lua_single.contains("monitor ="));
+        assert!(lua_single.contains("hl.workspace_rule({ workspace = 1, default = true, persistent = true })"));
+        assert!(lua_single.contains("hl.workspace_rule({ workspace = 4, persistent = true })"));
+
+        let parsed_single = parse_workspaces_lua(&lua_single);
+        assert!(!parsed_single.is_legacy);
+        assert_eq!(parsed_single.unassigned_count, Some(4));
+        assert!(parsed_single.per_monitor.is_empty());
+        assert!(parsed_single.custom_blocks.is_empty());
+
+        // 2. Multi-monitor: grouped by `-- <monitor>` comment with sequential workspace numbers
+        let multi = vec![
+            MonitorWorkspaces {
+                output: "eDP-2".to_string(),
+                count: 3,
+            },
+            MonitorWorkspaces {
+                output: "HDMI-A-1".to_string(),
+                count: 2,
+            },
+        ];
+        assert_eq!(
+            workspace_ranges(&multi),
+            vec![("eDP-2".to_string(), 1, 3), ("HDMI-A-1".to_string(), 4, 5)]
+        );
+        let lua_multi = generate_workspaces_lua(&multi, &[]);
+        assert!(lua_multi.contains("-- eDP-2\nhl.workspace_rule({ workspace = 1, monitor = \"eDP-2\", default = true, persistent = true })"));
+        assert!(lua_multi.contains("hl.workspace_rule({ workspace = 3, monitor = \"eDP-2\", persistent = true })"));
+        assert!(lua_multi.contains("-- HDMI-A-1\nhl.workspace_rule({ workspace = 4, monitor = \"HDMI-A-1\", default = true, persistent = true })"));
+        assert!(lua_multi.contains("hl.workspace_rule({ workspace = 5, monitor = \"HDMI-A-1\", persistent = true })"));
+
+        let parsed_multi = parse_workspaces_lua(&lua_multi);
+        assert_eq!(
+            parsed_multi.per_monitor,
+            vec![("eDP-2".to_string(), 3), ("HDMI-A-1".to_string(), 2)]
+        );
+        assert_eq!(parsed_multi.unassigned_count, None);
+        assert!(parsed_multi.custom_blocks.is_empty());
+
+        let lua_multi_2 = generate_workspaces_lua(&multi, &parsed_multi.custom_blocks);
+        assert_eq!(lua_multi_2, lua_multi);
+    }
+
+    #[test]
+    fn workspaces_lua_preserves_custom_rules_and_matches_desc_monitors() {
+        let sample = r#"-- Workspace rules (Custom header)
+-- Wiki: https://wiki.hypr.land/Configuring/Workspace-Rules/
+
+-- Laptop internal display (Workspaces 1-3)
+hl.workspace_rule({ workspace = 1, monitor = "desc:Chimei Innolux Corporation 0x1521", default = true, persistent = true })
+hl.workspace_rule({ workspace = 2, monitor = "desc:Chimei Innolux Corporation 0x1521", persistent = true })
+hl.workspace_rule({ workspace = 3, monitor = "desc:Chimei Innolux Corporation 0x1521", persistent = true })
+
+-- External display HDMI (Workspaces 4-5)
+hl.workspace_rule({ workspace = 4, monitor = "HDMI-A-1", default = true, persistent = true })
+hl.workspace_rule({ workspace = 5, monitor = "HDMI-A-1", persistent = true })
+
+-- Dedicated gaming workspace
+hl.workspace_rule({ workspace = "name:gaming", monitor = PRIMARY_MONITOR })
+hl.workspace_rule({ workspace = 9, monitor = "HDMI-A-1", gapsout = 0 })
+hl.workspace_rule({ workspace = "special:music", on_created_empty = "spotify" })
+"#;
+
+        let parsed = parse_workspaces_lua(sample);
+        assert_eq!(
+            parsed.per_monitor,
+            vec![
+                ("desc:Chimei Innolux Corporation 0x1521".to_string(), 3),
+                ("HDMI-A-1".to_string(), 2),
+            ]
+        );
+        assert_eq!(parsed.custom_blocks.len(), 3);
+        assert!(parsed.custom_blocks[0].contains("-- Dedicated gaming workspace"));
+        assert!(parsed.custom_blocks[0].contains("workspace = \"name:gaming\""));
+        assert!(parsed.custom_blocks[1].contains("gapsout = 0"));
+        assert!(parsed.custom_blocks[2].contains("special:music"));
+
+        let live = vec![
+            HyprMonitor {
+                name: "eDP-2".to_string(),
+                description: "Chimei Innolux Corporation 0x1521".to_string(),
+                width: 1920,
+                height: 1080,
+                refresh_rate: 144.0,
+                x: 0,
+                y: 0,
+                scale: 1.0,
+                focused: true,
+                vrr: false,
+                disabled: false,
+                available_modes: vec![],
+            },
+            HyprMonitor {
+                name: "HDMI-A-1".to_string(),
+                description: "External".to_string(),
+                width: 1920,
+                height: 1080,
+                refresh_rate: 60.0,
+                x: 1920,
+                y: 0,
+                scale: 1.0,
+                focused: false,
+                vrr: false,
+                disabled: false,
+                available_modes: vec![],
+            },
+        ];
+
+        let resolved = resolve_monitor_workspaces(&live, &parsed, None);
+        assert_eq!(
+            resolved,
+            vec![
+                MonitorWorkspaces {
+                    output: "eDP-2".to_string(),
+                    count: 3,
+                },
+                MonitorWorkspaces {
+                    output: "HDMI-A-1".to_string(),
+                    count: 2,
+                },
+            ]
+        );
+
+        let regen = generate_workspaces_lua(&resolved, &parsed.custom_blocks);
+        // Second round-trip does not duplicate `-- Custom workspace rules` or lose any custom block
+        let reparsed = parse_workspaces_lua(&regen);
+        assert_eq!(reparsed.custom_blocks, parsed.custom_blocks);
+        let regen2 = generate_workspaces_lua(&resolved, &reparsed.custom_blocks);
+        assert_eq!(regen2, regen);
+    }
+
+    #[test]
+    fn workspaces_lua_parses_legacy_workspaces_count_template() {
+        let legacy_lua = r#"-- Universal workspace configuration
+local count = 3
+local home = os.getenv("HOME") or ""
+local count_file = home .. "/.config/hypr/config/workspaces_count"
+local f = io.open(count_file, "r")
+if f then
+    local content = f:read("*all")
+    f:close()
+    local n = tonumber(content and content:match("%d+"))
+    if n and n >= 1 and n <= 10 then
+        count = n
+    end
+end
+
+for i = 1, count do
+    if i == 1 then
+        hl.workspace_rule({ workspace = 1, default = true, persistent = true })
+    else
+        hl.workspace_rule({ workspace = i, persistent = true })
+    end
+end
+"#;
+        let parsed = parse_workspaces_lua(legacy_lua);
+        assert!(parsed.is_legacy);
+        assert_eq!(parsed.unassigned_count, Some(3));
+        assert!(parsed.custom_blocks.is_empty());
+
+        let live = vec![HyprMonitor {
+            name: "eDP-2".to_string(),
+            description: "Panel".to_string(),
+            width: 1920,
+            height: 1080,
+            refresh_rate: 60.0,
+            x: 0,
+            y: 0,
+            scale: 1.0,
+            focused: true,
+            vrr: false,
+            disabled: false,
+            available_modes: vec![],
+        }];
+        let resolved = resolve_monitor_workspaces(&live, &parsed, Some(5));
+        assert_eq!(
+            resolved,
+            vec![MonitorWorkspaces {
+                output: "eDP-2".to_string(),
+                count: 5,
+            }]
+        );
+        // Without workspaces_count file, falls back to `local count = 3` from legacy script
+        let resolved_no_file = resolve_monitor_workspaces(&live, &parsed, None);
+        assert_eq!(resolved_no_file[0].count, 3);
+        // When parsed from missing/empty Lua with legacy_count = Some(5), fallback uses 5
+        let resolved_missing =
+            resolve_monitor_workspaces(&live, &ParsedWorkspacesLua::default(), Some(5));
+        assert_eq!(resolved_missing[0].count, 5);
+
+        // Legacy script with CRLF, UTF-8 comments, and trailing custom rule
+        let legacy_crlf = concat!(
+            "-- Рабочие столы (workspaces_count)\r\n",
+            "local count = 4\r\n",
+            "for i = 1, count do\r\n",
+            "    if i == 1 then\r\n",
+            "        hl.workspace_rule({ workspace = 1, default = true })\r\n",
+            "    end\r\n",
+            "end\r\n",
+            "-- Комментарий UTF-8\r\n",
+            "hl.workspace_rule({ workspace = 9, name = \"notes\" })\r\n",
+        );
+        let parsed_crlf = parse_workspaces_lua(legacy_crlf);
+        assert!(parsed_crlf.is_legacy);
+        assert_eq!(parsed_crlf.unassigned_count, Some(4));
+        assert_eq!(parsed_crlf.custom_blocks.len(), 1);
+        assert!(parsed_crlf.custom_blocks[0].contains("Комментарий UTF-8"));
+        assert!(parsed_crlf.custom_blocks[0].contains("name = \"notes\""));
     }
 }

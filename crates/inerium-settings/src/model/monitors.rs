@@ -3,28 +3,465 @@ use std::path::Path;
 
 use serde::Deserialize;
 
-use super::{atomic_write, escape_lua_string, extract_lua_field};
+use super::{escape_lua_string, extract_lua_field};
+
+pub const MIN_WORKSPACES_PER_MONITOR: u8 = 1;
+pub const MAX_WORKSPACES_PER_MONITOR: u8 = 9;
+pub const DEFAULT_WORKSPACES_PER_MONITOR: u8 = 3;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MonitorWorkspaces {
+    pub output: String,
+    pub count: u8,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ParsedWorkspacesLua {
+    pub per_monitor: Vec<(String, u8)>,
+    pub unassigned_count: Option<u8>,
+    pub is_legacy: bool,
+    pub custom_blocks: Vec<String>,
+}
 
 pub fn parse_workspaces_count(raw: &str) -> u8 {
     raw.trim()
         .lines()
         .next()
         .and_then(|l| l.trim().parse::<u8>().ok())
-        .filter(|&v| (1..=9).contains(&v))
-        .unwrap_or(3)
+        .filter(|&v| (MIN_WORKSPACES_PER_MONITOR..=MAX_WORKSPACES_PER_MONITOR).contains(&v))
+        .unwrap_or(DEFAULT_WORKSPACES_PER_MONITOR)
 }
 
 pub fn read_workspaces_count(path: &Path) -> u8 {
     fs::read_to_string(path)
         .map(|s| parse_workspaces_count(&s))
-        .unwrap_or(3)
+        .unwrap_or(DEFAULT_WORKSPACES_PER_MONITOR)
 }
 
+#[cfg(test)]
 pub fn write_workspaces_count(path: &Path, count: u8) -> Result<(), String> {
-    if !(1..=9).contains(&count) {
+    if !(MIN_WORKSPACES_PER_MONITOR..=MAX_WORKSPACES_PER_MONITOR).contains(&count) {
         return Err(format!("Workspaces count must be 1..=9, got {count}"));
     }
-    atomic_write(path, &format!("{count}\n"))
+    super::atomic_write(path, &format!("{count}\n"))
+}
+
+fn is_boilerplate_ws_comment(trimmed: &str) -> bool {
+    trimmed == "-- Workspace rules"
+        || trimmed == "-- Universal workspace configuration"
+        || trimmed == "-- Wiki: https://wiki.hypr.land/Configuring/Workspace-Rules/"
+        || trimmed == "-- Custom workspace rules"
+}
+
+fn split_top_level_csv(input: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut start = 0usize;
+    let mut in_quote: Option<char> = None;
+    let mut escaped = false;
+    let mut depth = 0usize;
+
+    for (idx, ch) in input.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if let Some(q) = in_quote {
+            if ch == '\\' {
+                escaped = true;
+            } else if ch == q {
+                in_quote = None;
+            }
+            continue;
+        }
+        match ch {
+            '"' | '\'' => in_quote = Some(ch),
+            '{' | '(' | '[' => depth += 1,
+            '}' | ')' | ']' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                let seg = input[start..idx].trim();
+                if !seg.is_empty() {
+                    parts.push(seg);
+                }
+                start = idx + 1;
+            }
+            _ => {}
+        }
+    }
+    let tail = input[start..].trim();
+    if !tail.is_empty() {
+        parts.push(tail);
+    }
+    parts
+}
+
+fn parse_lua_quoted_string(val: &str) -> Option<String> {
+    let trimmed = val.trim();
+    let mut chars = trimmed.chars();
+    let quote = chars.next().filter(|&c| c == '"' || c == '\'')?;
+    let mut out = String::new();
+    let mut escaped = false;
+    let mut closed = false;
+    for ch in chars.by_ref() {
+        if escaped {
+            match ch {
+                '\\' => out.push('\\'),
+                '"' => out.push('"'),
+                '\'' => out.push('\''),
+                'n' => out.push('\n'),
+                'r' => out.push('\r'),
+                't' => out.push('\t'),
+                other => {
+                    out.push('\\');
+                    out.push(other);
+                }
+            }
+            escaped = false;
+            continue;
+        }
+        if ch == '\\' {
+            escaped = true;
+        } else if ch == quote {
+            closed = true;
+            // Ensure no trailing tokens after closing quote
+            if !chars.as_str().trim().is_empty() {
+                return None;
+            }
+            break;
+        } else {
+            out.push(ch);
+        }
+    }
+    closed.then_some(out)
+}
+
+#[derive(Debug)]
+struct ManagedWsRule {
+    monitor: Option<String>,
+}
+
+fn try_parse_managed_workspace_rule(stmt: &str) -> Option<ManagedWsRule> {
+    let trimmed = super::strip_lua_comment(stmt).trim();
+    let after_call = trimmed.strip_prefix("hl.workspace_rule")?.trim();
+    let inner_paren = after_call.strip_prefix('(')?.strip_suffix(')')?.trim();
+    let inner_table = inner_paren.strip_prefix('{')?.strip_suffix('}')?.trim();
+
+    let mut has_workspace = false;
+    let mut monitor: Option<String> = None;
+
+    for entry in split_top_level_csv(inner_table) {
+        let (raw_k, raw_v) = entry.split_once('=')?;
+        let key = raw_k.trim();
+        let val = raw_v.trim();
+        match key {
+            "workspace" => {
+                let n = val.parse::<u16>().ok()?;
+                if n == 0 {
+                    return None;
+                }
+                has_workspace = true;
+            }
+            "monitor" => {
+                let mon = parse_lua_quoted_string(val)?;
+                if mon.trim().is_empty() {
+                    return None;
+                }
+                monitor = Some(mon);
+            }
+            "default" | "persistent" => {
+                if val != "true" && val != "false" {
+                    return None;
+                }
+            }
+            _ => return None,
+        }
+    }
+
+    has_workspace.then_some(ManagedWsRule { monitor })
+}
+
+fn update_delimiters(line: &str, paren_depth: &mut i32, brace_depth: &mut i32) {
+    let code = super::strip_lua_comment(line);
+    let mut in_quote: Option<char> = None;
+    let mut escaped = false;
+    for ch in code.chars() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if let Some(q) = in_quote {
+            if ch == '\\' {
+                escaped = true;
+            } else if ch == q {
+                in_quote = None;
+            }
+            continue;
+        }
+        match ch {
+            '"' | '\'' => in_quote = Some(ch),
+            '(' => *paren_depth += 1,
+            ')' => *paren_depth -= 1,
+            '{' => *brace_depth += 1,
+            '}' => *brace_depth -= 1,
+            _ => {}
+        }
+    }
+}
+
+fn push_custom_block(custom_blocks: &mut Vec<String>, comments: &mut Vec<String>, body: &str) {
+    let mut lines: Vec<String> = std::mem::take(comments);
+    lines.push(body.to_string());
+    custom_blocks.push(lines.join("\n"));
+}
+
+fn bump_monitor_count(per_monitor: &mut Vec<(String, u8)>, name: String) {
+    if let Some((_, count)) = per_monitor.iter_mut().find(|(k, _)| k == &name) {
+        *count = count.saturating_add(1);
+    } else {
+        per_monitor.push((name, 1));
+    }
+}
+
+pub fn parse_workspaces_lua(content: &str) -> ParsedWorkspacesLua {
+    let mut parsed = ParsedWorkspacesLua::default();
+
+    // Handle legacy `workspaces_count` loop script cleanly while preserving any trailing custom lines
+    if content.contains("workspaces_count") && content.contains("for i = 1, count do") {
+        parsed.is_legacy = true;
+        for line in content.lines() {
+            let t = line.trim();
+            if let Some(rest) = t.strip_prefix("local count =")
+                && let Ok(n) = rest.trim().parse::<u8>()
+            {
+                parsed.unassigned_count = Some(
+                    n.clamp(MIN_WORKSPACES_PER_MONITOR, MAX_WORKSPACES_PER_MONITOR),
+                );
+                break;
+            }
+        }
+        let mut lines = content.lines();
+        let mut depth = 0i32;
+        let mut in_for_loop = false;
+        let mut found_end = false;
+        for line in &mut lines {
+            let code = super::strip_lua_comment(line).trim();
+            if !in_for_loop {
+                if code.contains("for i = 1, count do") {
+                    in_for_loop = true;
+                    depth = 1;
+                }
+                continue;
+            }
+            if code.starts_with("for ") || code.starts_with("if ") {
+                depth += 1;
+            } else if code == "end" {
+                depth -= 1;
+                if depth <= 0 {
+                    found_end = true;
+                    break;
+                }
+            }
+        }
+        if found_end {
+            let tail = lines.collect::<Vec<_>>().join("\n");
+            let tail_trimmed = tail.trim();
+            if !tail_trimmed.is_empty() {
+                let tail_parsed = parse_workspaces_lua(tail_trimmed);
+                parsed.custom_blocks = tail_parsed.custom_blocks;
+            }
+        }
+        return parsed;
+    }
+
+    let lines: Vec<&str> = content.lines().collect();
+    let mut i = 0usize;
+    let mut pending_comments: Vec<String> = Vec::new();
+    let mut unassigned: u8 = 0;
+
+    while i < lines.len() {
+        let trimmed = lines[i].trim();
+        if trimmed.is_empty() {
+            i += 1;
+            continue;
+        }
+        if trimmed.starts_with("--") {
+            if !is_boilerplate_ws_comment(trimmed) {
+                pending_comments.push(lines[i].to_string());
+            }
+            i += 1;
+            continue;
+        }
+
+        // Collect a complete statement (handling multi-line `hl.workspace_rule({ ... })` or blocks)
+        let mut stmt_lines = vec![lines[i].to_string()];
+        let mut paren_depth = 0i32;
+        let mut brace_depth = 0i32;
+        update_delimiters(lines[i], &mut paren_depth, &mut brace_depth);
+        while (paren_depth > 0 || brace_depth > 0) && i + 1 < lines.len() {
+            i += 1;
+            stmt_lines.push(lines[i].to_string());
+            update_delimiters(lines[i], &mut paren_depth, &mut brace_depth);
+        }
+        let stmt = stmt_lines.join("\n");
+
+        if let Some(rule) = try_parse_managed_workspace_rule(&stmt) {
+            pending_comments.clear();
+            match rule.monitor {
+                Some(mon) => bump_monitor_count(&mut parsed.per_monitor, mon),
+                None => unassigned = unassigned.saturating_add(1),
+            }
+        } else {
+            push_custom_block(&mut parsed.custom_blocks, &mut pending_comments, &stmt);
+        }
+
+        i += 1;
+    }
+
+    if !pending_comments.is_empty() {
+        parsed.custom_blocks.push(pending_comments.join("\n"));
+    }
+
+    if unassigned > 0 {
+        parsed.unassigned_count = Some(unassigned);
+    }
+
+    parsed
+}
+
+pub fn resolve_monitor_workspaces(
+    live: &[HyprMonitor],
+    parsed: &ParsedWorkspacesLua,
+    legacy_count: Option<u8>,
+) -> Vec<MonitorWorkspaces> {
+    let fallback = if parsed.is_legacy {
+        legacy_count.or(parsed.unassigned_count)
+    } else {
+        parsed.unassigned_count.or(legacy_count)
+    }
+    .unwrap_or(DEFAULT_WORKSPACES_PER_MONITOR)
+    .clamp(MIN_WORKSPACES_PER_MONITOR, MAX_WORKSPACES_PER_MONITOR);
+
+    let active_live: Vec<&HyprMonitor> = live.iter().filter(|m| !m.disabled).collect();
+    if active_live.is_empty() {
+        if !parsed.per_monitor.is_empty() {
+            return parsed
+                .per_monitor
+                .iter()
+                .map(|(output, count)| MonitorWorkspaces {
+                    output: output.clone(),
+                    count: (*count).clamp(MIN_WORKSPACES_PER_MONITOR, MAX_WORKSPACES_PER_MONITOR),
+                })
+                .collect();
+        }
+        return vec![MonitorWorkspaces {
+            output: String::new(),
+            count: fallback,
+        }];
+    }
+
+    active_live
+        .into_iter()
+        .map(|m| {
+            let desc_key = (!m.description.trim().is_empty())
+                .then(|| format!("desc:{}", m.description.trim()));
+            let count = parsed
+                .per_monitor
+                .iter()
+                .find(|(k, _)| {
+                    k == &m.name || desc_key.as_ref().is_some_and(|dk| k == dk)
+                })
+                .map(|(_, c)| *c)
+                .unwrap_or(fallback)
+                .clamp(MIN_WORKSPACES_PER_MONITOR, MAX_WORKSPACES_PER_MONITOR);
+            MonitorWorkspaces {
+                output: m.name.clone(),
+                count,
+            }
+        })
+        .collect()
+}
+
+pub fn workspace_ranges(allocations: &[MonitorWorkspaces]) -> Vec<(String, u16, u16)> {
+    let mut next_ws: u16 = 1;
+    allocations
+        .iter()
+        .map(|alloc| {
+            let count = u16::from(
+                alloc
+                    .count
+                    .clamp(MIN_WORKSPACES_PER_MONITOR, MAX_WORKSPACES_PER_MONITOR),
+            );
+            let start = next_ws;
+            let end = start + count - 1;
+            next_ws = end + 1;
+            (alloc.output.clone(), start, end)
+        })
+        .collect()
+}
+
+pub fn generate_workspaces_lua(
+    allocations: &[MonitorWorkspaces],
+    custom_blocks: &[String],
+) -> String {
+    let mut out = String::from(
+        "-- Workspace rules\n-- Wiki: https://wiki.hypr.land/Configuring/Workspace-Rules/\n",
+    );
+
+    if allocations.len() <= 1 {
+        let count = allocations
+            .first()
+            .map(|a| a.count)
+            .unwrap_or(DEFAULT_WORKSPACES_PER_MONITOR)
+            .clamp(MIN_WORKSPACES_PER_MONITOR, MAX_WORKSPACES_PER_MONITOR);
+        out.push('\n');
+        for ws in 1..=count {
+            if ws == 1 {
+                out.push_str(
+                    "hl.workspace_rule({ workspace = 1, default = true, persistent = true })\n",
+                );
+            } else {
+                out.push_str(&format!(
+                    "hl.workspace_rule({{ workspace = {ws}, persistent = true }})\n"
+                ));
+            }
+        }
+    } else {
+        let mut next_ws: u16 = 1;
+        for alloc in allocations {
+            let count = alloc
+                .count
+                .clamp(MIN_WORKSPACES_PER_MONITOR, MAX_WORKSPACES_PER_MONITOR);
+            let mon_escaped = escape_lua_string(alloc.output.trim());
+            out.push_str(&format!("\n-- {}\n", alloc.output.trim()));
+            for offset in 0..count {
+                let ws_num = next_ws;
+                next_ws += 1;
+                if offset == 0 {
+                    out.push_str(&format!(
+                        "hl.workspace_rule({{ workspace = {ws_num}, monitor = \"{mon_escaped}\", default = true, persistent = true }})\n"
+                    ));
+                } else {
+                    out.push_str(&format!(
+                        "hl.workspace_rule({{ workspace = {ws_num}, monitor = \"{mon_escaped}\", persistent = true }})\n"
+                    ));
+                }
+            }
+        }
+    }
+
+    let non_empty_custom: Vec<&str> = custom_blocks
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if !non_empty_custom.is_empty() {
+        out.push_str("\n-- Custom workspace rules\n");
+        for block in non_empty_custom {
+            out.push_str(block);
+            out.push('\n');
+        }
+    }
+
+    out
 }
 
 // ============================================================================

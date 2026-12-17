@@ -10,15 +10,29 @@ use gtk4::{
 
 use crate::i18n::{Lang, tr};
 use crate::model::{
-    HyprMonitor, LayoutPreset, MonitorConfig, SetupPaths, apply_layout_preset, format_scale,
-    is_valid_monitor_position, merge_monitors, parse_monitors_lua, read_workspaces_count,
-    write_workspaces_count,
+    HyprMonitor, LayoutPreset, MAX_WORKSPACES_PER_MONITOR, MIN_WORKSPACES_PER_MONITOR,
+    MonitorConfig, MonitorWorkspaces, SetupPaths, apply_layout_preset, format_scale,
+    is_valid_monitor_position, merge_monitors, parse_monitors_lua, resolve_monitor_workspaces,
+    workspace_ranges,
 };
 use crate::system::{
-    hyprctl_reload, is_managed_monitors_overlay, query_hypr_monitors, reset_monitors_to_auto,
-    save_and_reload_monitors,
+    is_managed_monitors_overlay, load_workspaces_state, query_hypr_monitors,
+    reset_monitors_to_auto, save_and_reload_monitors, save_and_reload_workspaces,
 };
 use crate::ui::StatusCallback;
+
+fn format_ws_range_label(output: &str, start_ws: u16, end_ws: u16, lang: Lang) -> String {
+    let name = if output.trim().is_empty() {
+        tr(lang, "Default", "По умолчанию")
+    } else {
+        output.trim()
+    };
+    if start_ws == end_ws {
+        format!("{name} → WS {start_ws}")
+    } else {
+        format!("{name} → WS {start_ws}–{end_ws}")
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct ModeMapping {
@@ -134,8 +148,8 @@ pub fn build_displays_tab(
 
     let ws_sub = Label::new(Some(tr(
         lang,
-        "Saved to ~/.config/hypr/config/workspaces_count and applied immediately",
-        "Записывается в ~/.config/hypr/config/workspaces_count и сразу применяется",
+        "Saved to ~/.config/hypr/config/workspaces.lua with luac -p validation",
+        "Сохраняется в ~/.config/hypr/config/workspaces.lua с проверкой luac -p",
     )));
     ws_sub.add_css_class("card-muted");
     ws_sub.set_xalign(0.0);
@@ -143,58 +157,29 @@ pub fn build_displays_tab(
     ws_title_box.append(&ws_sub);
     ws_card.append(&ws_title_box);
 
-    let current_ws = Rc::new(RefCell::new(read_workspaces_count(
-        &paths.workspaces_count_path(),
+    let ws_list_box = Box::new(Orientation::Vertical, 8);
+    let ws_loading = Label::new(Some(tr(
+        lang,
+        "Loading workspaces...",
+        "Загрузка рабочих столов...",
     )));
-    let ws_buttons: Rc<RefCell<Vec<(u8, Button)>>> = Rc::new(RefCell::new(Vec::new()));
+    ws_loading.add_css_class("card-muted");
+    ws_loading.set_xalign(0.0);
+    ws_list_box.append(&ws_loading);
+    ws_card.append(&ws_list_box);
 
-    let seg = Box::new(Orientation::Horizontal, 2);
-    seg.add_css_class("seg-group");
-    seg.set_halign(Align::Start);
-    for n in 1u8..=9 {
-        let btn = Button::with_label(&n.to_string());
-        btn.add_css_class("seg-btn");
-        btn.add_css_class("ws-seg-btn");
-        if n == *current_ws.borrow() {
-            btn.add_css_class("active");
-        }
-        ws_buttons.borrow_mut().push((n, btn.clone()));
-        seg.append(&btn);
-    }
-    ws_card.append(&seg);
+    let ws_overflow_hint = Label::new(Some(tr(
+        lang,
+        "Note: Super+1..9 shortcuts cover the first 9 workspaces (1–9); workspaces 10+ are accessible via Super+Ctrl+Arrows or the panel.",
+        "Подсказка: хоткеи Super+1..9 покрывают первые 9 рабочих столов (1–9); столы 10+ доступны через Super+Ctrl+Стрелки или панель.",
+    )));
+    ws_overflow_hint.add_css_class("card-muted");
+    ws_overflow_hint.set_xalign(0.0);
+    ws_overflow_hint.set_wrap(true);
+    ws_overflow_hint.set_visible(false);
+    ws_card.append(&ws_overflow_hint);
+
     root.append(&ws_card);
-
-    for (n, btn) in ws_buttons.borrow().iter() {
-        let n = *n;
-        let current_ws = current_ws.clone();
-        let ws_buttons = ws_buttons.clone();
-        let paths = paths.clone();
-        let status_cb = status_cb.clone();
-        btn.connect_clicked(move |_| {
-            if let Err(e) = write_workspaces_count(&paths.workspaces_count_path(), n) {
-                status_cb.error(&e);
-                return;
-            }
-            *current_ws.borrow_mut() = n;
-            for (val, b) in ws_buttons.borrow().iter() {
-                if *val == n {
-                    b.add_css_class("active");
-                } else {
-                    b.remove_css_class("active");
-                }
-            }
-            match hyprctl_reload() {
-                Ok(()) => status_cb.ok(&match lang {
-                    Lang::En => format!("Workspaces: {n} per monitor (applied)"),
-                    Lang::Ru => format!("Воркспейсы: {n} на монитор (применено)"),
-                }),
-                Err(e) => status_cb.warn(&match lang {
-                    Lang::En => format!("Saved ({n}), but hyprctl reload: {e}"),
-                    Lang::Ru => format!("Сохранено ({n}), но hyprctl reload: {e}"),
-                }),
-            }
-        });
-    }
 
     // 2. Monitors card
     let mon_card = Box::new(Orientation::Vertical, 10);
@@ -333,7 +318,141 @@ pub fn build_displays_tab(
 
     let live_monitors: Rc<RefCell<Vec<HyprMonitor>>> = Rc::new(RefCell::new(Vec::new()));
     let row_widgets: Rc<RefCell<Vec<MonitorRowWidgets>>> = Rc::new(RefCell::new(Vec::new()));
+    let ws_allocations: Rc<RefCell<Vec<MonitorWorkspaces>>> = Rc::new(RefCell::new(Vec::new()));
+    let ws_save_gen: Rc<Cell<u64>> = Rc::new(Cell::new(0));
     let generation: Rc<Cell<u64>> = Rc::new(Cell::new(0));
+
+    let rebuild_ws_rows = {
+        let ws_list_box_w = ws_list_box.downgrade();
+        let ws_overflow_w = ws_overflow_hint.downgrade();
+        let ws_allocations = ws_allocations.clone();
+        let ws_save_gen = ws_save_gen.clone();
+        let paths = paths.clone();
+        let status_cb = status_cb.clone();
+        Rc::new(move || {
+            let (Some(ws_list_box), Some(overflow_lbl)) =
+                (ws_list_box_w.upgrade(), ws_overflow_w.upgrade())
+            else {
+                return;
+            };
+            while let Some(child) = ws_list_box.first_child() {
+                ws_list_box.remove(&child);
+            }
+
+            let allocs = ws_allocations.borrow().clone();
+            let ranges = workspace_ranges(&allocs);
+            let total_ws: u16 = allocs.iter().map(|a| u16::from(a.count)).sum();
+            overflow_lbl.set_visible(total_ws > 9);
+
+            let range_labels: Rc<RefCell<Vec<Label>>> = Rc::new(RefCell::new(Vec::new()));
+
+            for (idx, (alloc, (_, start_ws, end_ws))) in
+                allocs.iter().zip(ranges.iter()).enumerate()
+            {
+                let row = Box::new(Orientation::Horizontal, 10);
+                let range_lbl = Label::new(Some(&format_ws_range_label(
+                    &alloc.output,
+                    *start_ws,
+                    *end_ws,
+                    lang,
+                )));
+                range_lbl.add_css_class("card-meta");
+                range_lbl.set_xalign(0.0);
+                range_lbl.set_hexpand(true);
+                range_lbl.set_valign(Align::Center);
+                range_labels.borrow_mut().push(range_lbl.clone());
+                row.append(&range_lbl);
+
+                let seg = Box::new(Orientation::Horizontal, 2);
+                seg.add_css_class("seg-group");
+                seg.set_halign(Align::End);
+                seg.set_valign(Align::Center);
+
+                let row_buttons: Rc<RefCell<Vec<(u8, Button)>>> = Rc::new(RefCell::new(Vec::new()));
+                for n in MIN_WORKSPACES_PER_MONITOR..=MAX_WORKSPACES_PER_MONITOR {
+                    let btn = Button::with_label(&n.to_string());
+                    btn.add_css_class("seg-btn");
+                    btn.add_css_class("ws-seg-btn");
+                    if n == alloc.count {
+                        btn.add_css_class("active");
+                    }
+                    row_buttons.borrow_mut().push((n, btn.clone()));
+                    seg.append(&btn);
+                }
+
+                for (n, btn) in row_buttons.borrow().iter() {
+                    let n = *n;
+                    let ws_allocs_c = ws_allocations.clone();
+                    let row_btns_c = row_buttons.clone();
+                    let range_lbls_c = range_labels.clone();
+                    let overflow_w = ws_overflow_w.clone();
+                    let ws_gen_c = ws_save_gen.clone();
+                    let paths_c = paths.clone();
+                    let status_c = status_cb.clone();
+                    let list_w = ws_list_box_w.clone();
+
+                    btn.connect_clicked(move |_| {
+                        let snapshot = {
+                            let mut guard = ws_allocs_c.borrow_mut();
+                            if let Some(entry) = guard.get_mut(idx) {
+                                entry.count = n;
+                            }
+                            guard.clone()
+                        };
+
+                        for (val, b) in row_btns_c.borrow().iter() {
+                            if *val == n {
+                                b.add_css_class("active");
+                            } else {
+                                b.remove_css_class("active");
+                            }
+                        }
+
+                        let new_ranges = workspace_ranges(&snapshot);
+                        for (lbl, (out, s, e)) in
+                            range_lbls_c.borrow().iter().zip(new_ranges.iter())
+                        {
+                            lbl.set_text(&format_ws_range_label(out, *s, *e, lang));
+                        }
+                        let new_total: u16 = snapshot.iter().map(|a| u16::from(a.count)).sum();
+                        if let Some(ov) = overflow_w.upgrade() {
+                            ov.set_visible(new_total > 9);
+                        }
+
+                        let next_save = ws_gen_c.get().wrapping_add(1);
+                        ws_gen_c.set(next_save);
+                        let paths_bg = paths_c.clone();
+                        let ws_gen_bg = ws_gen_c.clone();
+                        let list_w2 = list_w.clone();
+                        let status_c2 = status_c.clone();
+                        let hold = gtk4::gio::Application::default().map(|a| a.hold());
+                        glib::MainContext::default().spawn_local(async move {
+                            let _hold = hold;
+                            let res = gtk4::gio::spawn_blocking(move || {
+                                save_and_reload_workspaces(&paths_bg, &snapshot)
+                            })
+                            .await;
+                            if list_w2.upgrade().is_none() || ws_gen_bg.get() != next_save {
+                                return;
+                            }
+                            match res {
+                                Ok(Ok(())) => status_c2.ok(tr(
+                                    lang,
+                                    "Workspaces saved to workspaces.lua and applied",
+                                    "Рабочие столы сохранены в workspaces.lua и применены",
+                                )),
+                                Ok(Err(e)) => status_c2.error(&e),
+                                Err(e) => status_c2.error(&format!("Task error: {e:?}")),
+                            }
+                        });
+                    });
+                }
+
+                row.append(&seg);
+                ws_list_box.append(&row);
+            }
+        })
+    };
 
     let read_current_configs = {
         let row_widgets = row_widgets.clone();
@@ -446,6 +565,8 @@ pub fn build_displays_tab(
         let paths = paths.clone();
         let status_cb = status_cb.clone();
         let rebuild_preview = rebuild_preview.clone();
+        let rebuild_ws_rows = rebuild_ws_rows.clone();
+        let ws_allocations = ws_allocations.clone();
         let read_current_configs = read_current_configs.clone();
         let displays_dirty = displays_dirty.clone();
 
@@ -481,6 +602,8 @@ pub fn build_displays_tab(
             let paths_bg = paths.clone();
             let status_cb = status_cb.clone();
             let rebuild_preview = rebuild_preview.clone();
+            let rebuild_ws_rows = rebuild_ws_rows.clone();
+            let ws_allocations = ws_allocations.clone();
             let read_current_configs = read_current_configs.clone();
             let displays_dirty = displays_dirty.clone();
 
@@ -491,12 +614,15 @@ pub fn build_displays_tab(
                         .or_else(|_| std::fs::read_to_string(paths_bg.monitors_local_path()))
                         .map(|s| parse_monitors_lua(&s))
                         .unwrap_or_default();
+                    let (parsed_ws, legacy_ws_count) = load_workspaces_state(&paths_bg);
                     let (live, err) = match live_res {
                         Ok(m) => (m, None),
                         Err(e) => (Vec::new(), Some(e)),
                     };
                     let configs = merge_monitors(&live, &saved);
-                    (live, configs, err)
+                    let ws_allocs =
+                        resolve_monitor_workspaces(&live, &parsed_ws, legacy_ws_count);
+                    (live, configs, ws_allocs, err)
                 })
                 .await;
 
@@ -514,12 +640,15 @@ pub fn build_displays_tab(
                 };
                 refresh_btn.set_sensitive(true);
 
-                let Ok((live, configs, err)) = res else {
+                let Ok((live, configs, ws_allocs, err)) = res else {
                     return;
                 };
                 if let Some(e) = err {
                     status_cb.warn(&e);
                 }
+
+                *ws_allocations.borrow_mut() = ws_allocs;
+                rebuild_ws_rows();
 
                 while let Some(child) = list_box.first_child() {
                     list_box.remove(&child);
