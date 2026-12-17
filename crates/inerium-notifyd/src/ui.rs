@@ -19,96 +19,47 @@ use gdk4::prelude::*;
 use gtk4::prelude::*;
 use gtk4::{Application, ApplicationWindow};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
-use inerium_tools::notifications::{NotificationAction, NotificationUrgency, StoredNotification};
+use inerium_tools::format::strip_notification_markup;
+use inerium_tools::notifications::{
+    NotificationAction, NotificationPosition, NotificationUrgency, NotificationsConfig,
+    StoredNotification,
+};
 
 use crate::model::{DaemonSignal, UiEvent};
 
 pub const MAX_VISIBLE_TOASTS: usize = 5;
-pub const TOAST_WIDTH: i32 = 360;
 pub const MIN_RESUME_MS: u32 = 500;
 const ICON_DECODE_DIM: u32 = 80;
 const ICON_DISPLAY_PX: i32 = 40;
+const COMPACT_ICON_DISPLAY_PX: i32 = 30;
 const THEME_ICON_PX: i32 = 36;
+const COMPACT_THEME_ICON_PX: i32 = 28;
 
-/// Strips basic HTML/Pango notification markup, converts `<br>` variants to `\n`,
-/// decodes basic XML entities, and normalizes line endings without panicking on
-/// malformed or unclosed `<` sequences.
-pub fn strip_basic_markup(input: &str) -> String {
-    let normalized = input.replace("\r\n", "\n").replace('\r', "\n");
-    let mut stripped = String::with_capacity(normalized.len());
-    let mut rest = normalized.as_str();
-
-    while let Some(lt_idx) = rest.find('<') {
-        if let Some(prefix) = rest.get(..lt_idx) {
-            stripped.push_str(prefix);
-        }
-        let after_lt = rest.get(lt_idx..).unwrap_or("");
-        if let Some(gt_rel) = after_lt.find('>') {
-            let inner = after_lt.get(1..gt_rel).unwrap_or("").trim();
-            if is_br_tag(inner) {
-                stripped.push('\n');
-                rest = after_lt.get(gt_rel + 1..).unwrap_or("");
-                continue;
-            }
-            if is_supported_markup_tag(inner) {
-                rest = after_lt.get(gt_rel + 1..).unwrap_or("");
-                continue;
-            }
-        }
-        stripped.push('<');
-        rest = after_lt.get(1..).unwrap_or("");
+/// Computes Layer-Shell `(top, bottom, left, right, margin_top, margin_bottom, margin_left, margin_right)`
+/// parameters from the configured [`NotificationPosition`] and offsets.
+#[allow(clippy::type_complexity)]
+pub fn layout_params(
+    position: NotificationPosition,
+    margin_x: i32,
+    margin_y: i32,
+) -> (bool, bool, bool, bool, i32, i32, i32, i32) {
+    match position {
+        NotificationPosition::TopRight => (true, false, false, true, margin_y, 0, 0, margin_x),
+        NotificationPosition::TopLeft => (true, false, true, false, margin_y, 0, margin_x, 0),
+        NotificationPosition::TopCenter => (true, false, false, false, margin_y, 0, 0, 0),
+        NotificationPosition::BottomRight => (false, true, false, true, 0, margin_y, 0, margin_x),
+        NotificationPosition::BottomLeft => (false, true, true, false, 0, margin_y, margin_x, 0),
+        NotificationPosition::BottomCenter => (false, true, false, false, 0, margin_y, 0, 0),
     }
-    stripped.push_str(rest);
-
-    decode_basic_entities(&stripped)
 }
 
-fn is_br_tag(inner: &str) -> bool {
-    let lower = inner.to_ascii_lowercase();
-    let trimmed = lower.trim_end_matches('/').trim();
-    trimmed == "br"
-}
-
-fn is_supported_markup_tag(inner: &str) -> bool {
-    let lower = inner.to_ascii_lowercase();
+fn is_bottom_position(position: NotificationPosition) -> bool {
     matches!(
-        lower.as_str(),
-        "b" | "/b" | "i" | "/i" | "u" | "/u" | "a" | "/a" | "span" | "/span"
-    ) || lower.starts_with("a ")
-        || lower.starts_with("span ")
-}
-
-fn decode_basic_entities(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let mut rest = input;
-
-    while let Some(amp_idx) = rest.find('&') {
-        if let Some(prefix) = rest.get(..amp_idx) {
-            out.push_str(prefix);
-        }
-        let tail = rest.get(amp_idx..).unwrap_or("");
-        if let Some(after) = tail.strip_prefix("&amp;") {
-            out.push('&');
-            rest = after;
-        } else if let Some(after) = tail.strip_prefix("&lt;") {
-            out.push('<');
-            rest = after;
-        } else if let Some(after) = tail.strip_prefix("&gt;") {
-            out.push('>');
-            rest = after;
-        } else if let Some(after) = tail.strip_prefix("&quot;") {
-            out.push('"');
-            rest = after;
-        } else if let Some(after) = tail.strip_prefix("&apos;") {
-            out.push('\'');
-            rest = after;
-        } else {
-            out.push('&');
-            rest = tail.get(1..).unwrap_or("");
-        }
-    }
-    out.push_str(rest);
-    out
+        position,
+        NotificationPosition::BottomRight
+            | NotificationPosition::BottomLeft
+            | NotificationPosition::BottomCenter
+    )
 }
 
 /// Returns non-`default` actions with non-empty labels to render as toast buttons.
@@ -126,20 +77,39 @@ pub fn has_default_action(actions: &[NotificationAction]) -> bool {
     actions.iter().any(|action| action.key == "default")
 }
 
+pub fn label_max_width_chars(width_px: i32, compact: bool) -> (i32, i32) {
+    let summary_chars = if compact {
+        ((width_px - 110) / 9).max(12)
+    } else {
+        ((width_px - 64) / 9).max(14)
+    };
+    let body_chars = ((width_px - 56) / 8).max(16);
+    (summary_chars, body_chars)
+}
+
 struct ActiveToast {
     id: u32,
     urgency: NotificationUrgency,
     card: gtk4::Box,
+    summary_label: gtk4::Label,
+    body_label: Option<gtk4::Label>,
     remaining_ms: Option<u32>,
     started_at: Option<Instant>,
     timer_id: Option<glib::SourceId>,
     hovered: bool,
 }
 
+struct BuiltToastCard {
+    card: gtk4::Box,
+    summary_label: gtk4::Label,
+    body_label: Option<gtk4::Label>,
+}
+
 struct ToastState {
     window: Option<ApplicationWindow>,
     stack_box: Option<gtk4::Box>,
     toasts: Vec<ActiveToast>,
+    config: NotificationsConfig,
 }
 
 /// Manages the Layer-Shell toast stack window and active notification cards.
@@ -150,8 +120,13 @@ pub struct ToastManager {
 }
 
 impl ToastManager {
-    /// Creates a new `ToastManager` bound to the given `gtk4::Application` and signal channel.
-    pub fn new(app: Application, sig_tx: async_channel::Sender<DaemonSignal>) -> Self {
+    /// Creates a new `ToastManager` bound to the given `gtk4::Application`, signal channel,
+    /// and initial [`NotificationsConfig`].
+    pub fn new(
+        app: Application,
+        sig_tx: async_channel::Sender<DaemonSignal>,
+        config: NotificationsConfig,
+    ) -> Self {
         Self {
             app,
             sig_tx,
@@ -159,6 +134,7 @@ impl ToastManager {
                 window: None,
                 stack_box: None,
                 toasts: Vec::new(),
+                config: config.normalized(),
             })),
         }
     }
@@ -178,6 +154,29 @@ impl ToastManager {
             }
             UiEvent::ClearNonCriticalToasts => {
                 clear_non_critical_toasts(&self.inner);
+            }
+            UiEvent::ReloadConfig(new_cfg) => {
+                let normalized = new_cfg.normalized();
+                let (summary_chars, body_chars) =
+                    label_max_width_chars(normalized.width, normalized.compact);
+                let mut st = self.inner.borrow_mut();
+                st.config = normalized.clone();
+                for toast in &st.toasts {
+                    toast.card.set_size_request(normalized.width, -1);
+                    toast.summary_label.set_max_width_chars(summary_chars);
+                    if let Some(body) = &toast.body_label {
+                        body.set_max_width_chars(body_chars);
+                    }
+                    if normalized.compact {
+                        toast.card.add_css_class("compact");
+                    } else {
+                        toast.card.remove_css_class("compact");
+                    }
+                }
+                if let (Some(win), Some(stack)) = (st.window.as_ref(), st.stack_box.as_ref()) {
+                    apply_window_layout(win, stack, &normalized);
+                    win.queue_resize();
+                }
             }
             UiEvent::ReloadTheme | UiEvent::ReloadAppearance | UiEvent::Shutdown => {}
         }
@@ -226,7 +225,9 @@ impl ToastManager {
             }
         }
 
-        let card = self.build_toast_card(&notification);
+        let cfg = self.inner.borrow().config.clone();
+        let built = self.build_toast_card(&notification, &cfg);
+        let card = built.card;
         let timer_id = timeout_ms.map(|ms| {
             spawn_expiry_timer(Rc::downgrade(&self.inner), self.sig_tx.clone(), id, ms)
         });
@@ -238,6 +239,8 @@ impl ToastManager {
                 id,
                 urgency,
                 card: card.clone(),
+                summary_label: built.summary_label,
+                body_label: built.body_label,
                 remaining_ms: timeout_ms,
                 started_at: timeout_ms.map(|_| Instant::now()),
                 timer_id,
@@ -246,80 +249,15 @@ impl ToastManager {
             (win, stack)
         };
 
-        stack_to_insert.prepend(&card);
+        if is_bottom_position(cfg.position) {
+            stack_to_insert.append(&card);
+        } else {
+            stack_to_insert.prepend(&card);
+        }
         win_to_present.present();
     }
 
-    fn build_toast_card(&self, notification: &StoredNotification) -> gtk4::Box {
-        let id = notification.id;
-        let is_resident = notification.resident;
-        let card = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
-        card.set_size_request(TOAST_WIDTH, -1);
-        card.add_css_class("notify-toast");
-        match notification.urgency {
-            NotificationUrgency::Low => card.add_css_class("urgency-low"),
-            NotificationUrgency::Normal => card.add_css_class("urgency-normal"),
-            NotificationUrgency::Critical => card.add_css_class("urgency-critical"),
-        }
-
-        let top_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
-        if let Some(icon_widget) = build_icon_widget(notification) {
-            top_row.append(&icon_widget);
-        }
-
-        let content_col = gtk4::Box::new(gtk4::Orientation::Vertical, 3);
-        content_col.set_hexpand(true);
-
-        let header_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
-        let app_label = gtk4::Label::new(Some(&notification.app_name));
-        app_label.add_css_class("notify-app");
-        app_label.set_xalign(0.0);
-        app_label.set_hexpand(true);
-        app_label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-        if notification.app_name.trim().is_empty() {
-            app_label.set_visible(false);
-        }
-        header_row.append(&app_label);
-
-        let close_btn = gtk4::Button::with_label("✕");
-        close_btn.add_css_class("notify-close-btn");
-        close_btn.set_valign(gtk4::Align::Start);
-        let weak_close = Rc::downgrade(&self.inner);
-        let sig_close = self.sig_tx.clone();
-        close_btn.connect_clicked(move |_| {
-            if let Some(state_rc) = weak_close.upgrade() {
-                remove_toast_by_id(&state_rc, id);
-            }
-            let _ = sig_close.try_send(DaemonSignal::ToastDismissed { id });
-        });
-        header_row.append(&close_btn);
-        content_col.append(&header_row);
-
-        let text_area = gtk4::Box::new(gtk4::Orientation::Vertical, 3);
-        let summary_label = gtk4::Label::new(Some(&notification.summary));
-        summary_label.add_css_class("notify-summary");
-        summary_label.set_xalign(0.0);
-        summary_label.set_wrap(true);
-        summary_label.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
-        summary_label.set_lines(2);
-        summary_label.set_max_width_chars(34);
-        summary_label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-        text_area.append(&summary_label);
-
-        let clean_body = strip_basic_markup(&notification.body);
-        if !clean_body.trim().is_empty() {
-            let body_label = gtk4::Label::new(Some(&clean_body));
-            body_label.add_css_class("notify-body");
-            body_label.set_xalign(0.0);
-            body_label.set_wrap(true);
-            body_label.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
-            body_label.set_lines(5);
-            body_label.set_max_width_chars(38);
-            body_label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-            text_area.append(&body_label);
-        }
-
-        let default_action = has_default_action(&notification.actions);
+    fn attach_text_click(&self, widget: &impl IsA<gtk4::Widget>, id: u32, default_action: bool, is_resident: bool) {
         let left_click = gtk4::GestureClick::new();
         left_click.set_button(1);
         let weak_click = Rc::downgrade(&self.inner);
@@ -340,9 +278,123 @@ impl ToastManager {
             };
             let _ = sig_click.try_send(sig);
         });
-        text_area.add_controller(left_click);
+        widget.add_controller(left_click);
+    }
 
-        content_col.append(&text_area);
+    fn build_toast_card(
+        &self,
+        notification: &StoredNotification,
+        cfg: &NotificationsConfig,
+    ) -> BuiltToastCard {
+        let id = notification.id;
+        let is_resident = notification.resident;
+        let compact = cfg.compact;
+        let (summary_chars, body_chars) = label_max_width_chars(cfg.width, compact);
+        let card = gtk4::Box::new(gtk4::Orientation::Vertical, if compact { 4 } else { 6 });
+        card.set_size_request(cfg.width, -1);
+        card.add_css_class("notify-toast");
+        if compact {
+            card.add_css_class("compact");
+        }
+        match notification.urgency {
+            NotificationUrgency::Low => card.add_css_class("urgency-low"),
+            NotificationUrgency::Normal => card.add_css_class("urgency-normal"),
+            NotificationUrgency::Critical => card.add_css_class("urgency-critical"),
+        }
+
+        let top_row = gtk4::Box::new(gtk4::Orientation::Horizontal, if compact { 8 } else { 10 });
+        if let Some(icon_widget) = build_icon_widget(notification, compact) {
+            top_row.append(&icon_widget);
+        }
+
+        let content_col = gtk4::Box::new(gtk4::Orientation::Vertical, if compact { 2 } else { 3 });
+        content_col.set_hexpand(true);
+
+        let app_label = gtk4::Label::new(Some(&notification.app_name));
+        app_label.add_css_class("notify-app");
+        app_label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+        if notification.app_name.trim().is_empty() {
+            app_label.set_visible(false);
+        }
+
+        let close_btn = gtk4::Button::with_label("✕");
+        close_btn.add_css_class("notify-close-btn");
+        close_btn.set_valign(gtk4::Align::Start);
+        let weak_close = Rc::downgrade(&self.inner);
+        let sig_close = self.sig_tx.clone();
+        close_btn.connect_clicked(move |_| {
+            if let Some(state_rc) = weak_close.upgrade() {
+                remove_toast_by_id(&state_rc, id);
+            }
+            let _ = sig_close.try_send(DaemonSignal::ToastDismissed { id });
+        });
+
+        let summary_label = gtk4::Label::new(Some(&notification.summary));
+        summary_label.add_css_class("notify-summary");
+        summary_label.set_xalign(0.0);
+        summary_label.set_wrap(true);
+        summary_label.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
+        summary_label.set_lines(2);
+        summary_label.set_max_width_chars(summary_chars);
+        summary_label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+
+        let default_action = has_default_action(&notification.actions);
+        let mut body_label_ref = None;
+
+        if compact {
+            let header_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+            summary_label.set_hexpand(true);
+            self.attach_text_click(&summary_label, id, default_action, is_resident);
+            header_row.append(&summary_label);
+
+            app_label.set_xalign(1.0);
+            app_label.set_valign(gtk4::Align::Start);
+            app_label.set_max_width_chars(14);
+            header_row.append(&app_label);
+            header_row.append(&close_btn);
+            content_col.append(&header_row);
+
+            let clean_body = strip_notification_markup(&notification.body);
+            if !clean_body.trim().is_empty() {
+                let body_label = gtk4::Label::new(Some(clean_body.trim()));
+                body_label.add_css_class("notify-body");
+                body_label.set_xalign(0.0);
+                body_label.set_wrap(true);
+                body_label.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
+                body_label.set_lines(4);
+                body_label.set_max_width_chars(body_chars);
+                body_label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+                self.attach_text_click(&body_label, id, default_action, is_resident);
+                content_col.append(&body_label);
+                body_label_ref = Some(body_label);
+            }
+        } else {
+            let header_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+            app_label.set_xalign(0.0);
+            app_label.set_hexpand(true);
+            header_row.append(&app_label);
+            header_row.append(&close_btn);
+            content_col.append(&header_row);
+
+            let text_area = gtk4::Box::new(gtk4::Orientation::Vertical, 3);
+            text_area.append(&summary_label);
+
+            let clean_body = strip_notification_markup(&notification.body);
+            if !clean_body.trim().is_empty() {
+                let body_label = gtk4::Label::new(Some(clean_body.trim()));
+                body_label.add_css_class("notify-body");
+                body_label.set_xalign(0.0);
+                body_label.set_wrap(true);
+                body_label.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
+                body_label.set_lines(5);
+                body_label.set_max_width_chars(body_chars);
+                body_label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+                text_area.append(&body_label);
+                body_label_ref = Some(body_label);
+            }
+            self.attach_text_click(&text_area, id, default_action, is_resident);
+            content_col.append(&text_area);
+        }
 
         if let Some(pct) = notification.progress {
             let bar = gtk4::ProgressBar::new();
@@ -438,7 +490,11 @@ impl ToastManager {
         });
         card.add_controller(motion);
 
-        card
+        BuiltToastCard {
+            card,
+            summary_label,
+            body_label: body_label_ref,
+        }
     }
 }
 
@@ -448,6 +504,22 @@ impl Drop for ToastManager {
     }
 }
 
+fn apply_window_layout(win: &ApplicationWindow, stack: &gtk4::Box, cfg: &NotificationsConfig) {
+    let (top, bottom, left, right, m_top, m_bottom, m_left, m_right) =
+        layout_params(cfg.position, cfg.margin_x, cfg.margin_y);
+    win.set_anchor(Edge::Top, top);
+    win.set_anchor(Edge::Bottom, bottom);
+    win.set_anchor(Edge::Left, left);
+    win.set_anchor(Edge::Right, right);
+    win.set_margin(Edge::Top, m_top);
+    win.set_margin(Edge::Bottom, m_bottom);
+    win.set_margin(Edge::Left, m_left);
+    win.set_margin(Edge::Right, m_right);
+    win.set_default_width(cfg.width);
+    stack.set_size_request(cfg.width, -1);
+    stack.set_spacing(if cfg.compact { 6 } else { 8 });
+}
+
 fn ensure_window(app: &Application, st: &mut ToastState) -> (ApplicationWindow, gtk4::Box) {
     if let (Some(win), Some(stack)) = (st.window.as_ref(), st.stack_box.as_ref()) {
         return (win.clone(), stack.clone());
@@ -455,7 +527,7 @@ fn ensure_window(app: &Application, st: &mut ToastState) -> (ApplicationWindow, 
 
     let win = ApplicationWindow::builder()
         .application(app)
-        .default_width(TOAST_WIDTH)
+        .default_width(st.config.width)
         .resizable(false)
         .build();
     win.add_css_class("notify-window");
@@ -464,13 +536,10 @@ fn ensure_window(app: &Application, st: &mut ToastState) -> (ApplicationWindow, 
     win.set_layer(Layer::Overlay);
     win.set_keyboard_mode(KeyboardMode::None);
     win.set_exclusive_zone(0);
-    win.set_anchor(Edge::Top, true);
-    win.set_anchor(Edge::Right, true);
-    win.set_margin(Edge::Top, 44);
-    win.set_margin(Edge::Right, 10);
 
-    let stack = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
+    let stack = gtk4::Box::new(gtk4::Orientation::Vertical, if st.config.compact { 6 } else { 8 });
     stack.add_css_class("notify-stack");
+    apply_window_layout(&win, &stack, &st.config);
     win.set_child(Some(&stack));
 
     st.window = Some(win.clone());
@@ -595,7 +664,17 @@ fn spawn_expiry_timer(
     })
 }
 
-fn build_icon_widget(notification: &StoredNotification) -> Option<gtk4::Widget> {
+fn build_icon_widget(notification: &StoredNotification, compact: bool) -> Option<gtk4::Widget> {
+    let icon_px = if compact {
+        COMPACT_ICON_DISPLAY_PX
+    } else {
+        ICON_DISPLAY_PX
+    };
+    let theme_px = if compact {
+        COMPACT_THEME_ICON_PX
+    } else {
+        THEME_ICON_PX
+    };
     let abs_image_path = notification
         .image_path
         .as_deref()
@@ -611,7 +690,7 @@ fn build_icon_widget(notification: &StoredNotification) -> Option<gtk4::Widget> 
     if let Some(path) = file_path {
         let image = gtk4::Image::new();
         image.add_css_class("notify-icon");
-        image.set_pixel_size(ICON_DISPLAY_PX);
+        image.set_pixel_size(icon_px);
         image.set_valign(gtk4::Align::Start);
         image.set_visible(false);
 
@@ -676,7 +755,7 @@ fn build_icon_widget(notification: &StoredNotification) -> Option<gtk4::Widget> 
     if let Some(icon_name) = theme_icon_name {
         let image = gtk4::Image::from_icon_name(icon_name);
         image.add_css_class("notify-icon");
-        image.set_pixel_size(THEME_ICON_PX);
+        image.set_pixel_size(theme_px);
         image.set_valign(gtk4::Align::Start);
         return Some(image.upcast());
     }
@@ -711,16 +790,31 @@ mod tests {
     }
 
     #[test]
-    fn strip_basic_markup_handles_tags_entities_and_unclosed_angles() {
-        let raw = "<b>Hello</b> &amp; <i>world</i><br><BR />Line 2<a href=\"https://x\">link</a> &lt;3\r\n2 < 3 and <unclosed";
-        let clean = strip_basic_markup(raw);
-        assert_eq!(clean, "Hello & world\n\nLine 2link <3\n2 < 3 and <unclosed");
-    }
-
-    #[test]
-    fn strip_basic_markup_handles_span_and_quotes() {
-        let raw = "<span color=\"#fff\">Test</span> &quot;ok&quot; &apos;yes&apos; &gt; all";
-        assert_eq!(strip_basic_markup(raw), "Test \"ok\" 'yes' > all");
+    fn layout_params_maps_all_six_positions() {
+        assert_eq!(
+            layout_params(NotificationPosition::TopRight, 12, 10),
+            (true, false, false, true, 10, 0, 0, 12)
+        );
+        assert_eq!(
+            layout_params(NotificationPosition::TopLeft, 12, 10),
+            (true, false, true, false, 10, 0, 12, 0)
+        );
+        assert_eq!(
+            layout_params(NotificationPosition::TopCenter, 12, 10),
+            (true, false, false, false, 10, 0, 0, 0)
+        );
+        assert_eq!(
+            layout_params(NotificationPosition::BottomRight, 12, 10),
+            (false, true, false, true, 0, 10, 0, 12)
+        );
+        assert_eq!(
+            layout_params(NotificationPosition::BottomLeft, 12, 10),
+            (false, true, true, false, 0, 10, 12, 0)
+        );
+        assert_eq!(
+            layout_params(NotificationPosition::BottomCenter, 12, 10),
+            (false, true, false, false, 0, 10, 0, 0)
+        );
     }
 
     #[test]
@@ -739,5 +833,19 @@ mod tests {
         assert_eq!(visible.len(), 2);
         assert_eq!(visible.first().map(|a| a.key.as_str()), Some("reply"));
         assert_eq!(visible.get(1).map(|a| a.key.as_str()), Some("archive"));
+    }
+
+    #[test]
+    fn label_max_width_chars_scales_with_width() {
+        let (s_320, b_320) = label_max_width_chars(320, false);
+        let (s_360, b_360) = label_max_width_chars(360, false);
+        let (s_compact, b_compact) = label_max_width_chars(320, true);
+        assert!(s_360 > s_320);
+        assert!(b_360 > b_320);
+        assert!(s_compact < s_320);
+        assert_eq!(b_compact, b_320);
+        let (s_min, b_min) = label_max_width_chars(240, true);
+        assert!(s_min >= 12);
+        assert!(b_min >= 16);
     }
 }

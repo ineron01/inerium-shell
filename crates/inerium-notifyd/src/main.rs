@@ -26,7 +26,7 @@ use std::thread::JoinHandle;
 
 use gio::prelude::*;
 use gtk4::CssProvider;
-use inerium_tools::notifications::notifyd_sock_path;
+use inerium_tools::notifications::{NotificationsConfig, notifyd_sock_path};
 use tokio::sync::{Mutex, Notify};
 
 use crate::dbus::{BarRefreshNotifier, run_signal_loop, start_dbus_service};
@@ -69,9 +69,11 @@ impl Drop for BackendHandle {
 
 /// Starts the Tokio runtime, D-Bus `org.freedesktop.Notifications` service,
 /// and `inerium-notifyd.sock` IPC server on a dedicated background thread.
-pub fn start_backend(ui_tx: async_channel::Sender<UiEvent>) -> Result<BackendHandle, String> {
+pub fn start_backend(
+    ui_tx: async_channel::Sender<UiEvent>,
+) -> Result<(BackendHandle, NotificationsConfig), String> {
     let (sig_tx, sig_rx) = async_channel::unbounded::<DaemonSignal>();
-    let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<(), String>>(1);
+    let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<NotificationsConfig, String>>(1);
     let shutdown = Arc::new(Notify::new());
     let shutdown_thread = Arc::clone(&shutdown);
 
@@ -105,7 +107,7 @@ pub fn start_backend(ui_tx: async_channel::Sender<UiEvent>) -> Result<BackendHan
                 let cfg = inerium_tools::notifications::load_notifications_config();
                 let store = Arc::new(Mutex::new(NotifyStore::with_config(
                     icon_dir.clone(),
-                    cfg,
+                    cfg.clone(),
                 )));
                 let bar = BarRefreshNotifier::new();
 
@@ -124,7 +126,7 @@ pub fn start_backend(ui_tx: async_channel::Sender<UiEvent>) -> Result<BackendHan
                     }
                 };
 
-                let _ = ready_tx.send(Ok(()));
+                let _ = ready_tx.send(Ok(cfg));
 
                 let bar_task =
                     tokio::spawn(Arc::clone(&bar).run_loop(Arc::clone(&shutdown_thread)));
@@ -194,11 +196,14 @@ pub fn start_backend(ui_tx: async_channel::Sender<UiEvent>) -> Result<BackendHan
         .map_err(|e| format!("failed to spawn backend thread: {e}"))?;
 
     match ready_rx.recv() {
-        Ok(Ok(())) => Ok(BackendHandle {
-            sig_tx,
-            shutdown,
-            thread: Some(thread),
-        }),
+        Ok(Ok(initial_cfg)) => Ok((
+            BackendHandle {
+                sig_tx,
+                shutdown,
+                thread: Some(thread),
+            },
+            initial_cfg,
+        )),
         Ok(Err(err)) => {
             let _ = thread.join();
             Err(err)
@@ -303,8 +308,8 @@ fn main() -> glib::ExitCode {
 
         let hold = app.hold();
         let (ui_tx, ui_rx) = async_channel::unbounded::<UiEvent>();
-        let backend = match start_backend(ui_tx) {
-            Ok(handle) => handle,
+        let (backend, initial_cfg) = match start_backend(ui_tx) {
+            Ok(res) => res,
             Err(err) => {
                 eprintln!("inerium-notifyd: {err}");
                 exit_failed_flag.store(true, Ordering::SeqCst);
@@ -314,7 +319,11 @@ fn main() -> glib::ExitCode {
             }
         };
 
-        let toast_manager = Rc::new(ToastManager::new(app.clone(), backend.sig_tx.clone()));
+        let toast_manager = Rc::new(ToastManager::new(
+            app.clone(),
+            backend.sig_tx.clone(),
+            initial_cfg,
+        ));
         let toast_weak = Rc::downgrade(&toast_manager);
         let provider_opt = startup_for_act
             .borrow()

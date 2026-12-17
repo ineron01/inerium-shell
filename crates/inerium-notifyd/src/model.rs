@@ -58,6 +58,7 @@ pub enum UiEvent {
     ClearNonCriticalToasts,
     ReloadTheme,
     ReloadAppearance,
+    ReloadConfig(NotificationsConfig),
     Shutdown,
 }
 
@@ -1101,6 +1102,7 @@ mod tests {
         let cfg = NotificationsConfig {
             history_enabled: false,
             max_history: 50,
+            ..NotificationsConfig::default()
         };
         let mut store = NotifyStore::with_config(dir.0.join("cache"), cfg);
 
@@ -1167,6 +1169,7 @@ mod tests {
         let changed = store.apply_config(NotificationsConfig {
             history_enabled: false,
             max_history: 50,
+            ..NotificationsConfig::default()
         });
         assert!(changed);
         assert_eq!(store.status().total, 0);
@@ -1192,6 +1195,7 @@ mod tests {
         let changed = store.apply_config(NotificationsConfig {
             history_enabled: true,
             max_history: 5,
+            ..NotificationsConfig::default()
         });
         assert!(changed);
 

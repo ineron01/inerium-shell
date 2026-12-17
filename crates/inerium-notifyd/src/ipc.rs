@@ -253,8 +253,9 @@ async fn dispatch_request(req: NotifyRequest, ctx: &IpcContext) -> NotifyRespons
             .unwrap_or_default();
             let changed = {
                 let mut store = ctx.store.lock().await;
-                store.apply_config(cfg)
+                store.apply_config(cfg.clone())
             };
+            let _ = ctx.ui_tx.send(UiEvent::ReloadConfig(cfg)).await;
             if changed {
                 ctx.bar.notify_notifications();
             }
@@ -395,6 +396,18 @@ mod tests {
                 .expect("reload_theme");
         assert_eq!(reload_resp, NotifyResponse::Ok);
         assert_eq!(ui_rx.recv().await.expect("ReloadTheme"), UiEvent::ReloadTheme);
+
+        let p = sock_path.clone();
+        let cfg_resp =
+            tokio::task::spawn_blocking(move || send_request_to(&p, &NotifyRequest::ReloadConfig))
+                .await
+                .expect("join")
+                .expect("reload_config");
+        assert_eq!(cfg_resp, NotifyResponse::Ok);
+        assert!(matches!(
+            ui_rx.recv().await.expect("ReloadConfig"),
+            UiEvent::ReloadConfig(_)
+        ));
 
         shutdown.notify_waiters();
         let _ = server_task.await;

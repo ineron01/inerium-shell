@@ -24,15 +24,82 @@ pub const DEFAULT_MAX_HISTORY: usize = 50;
 pub const MIN_MAX_HISTORY: usize = 5;
 pub const MAX_MAX_HISTORY: usize = 200;
 
+pub const DEFAULT_MARGIN_X: i32 = 12;
+pub const DEFAULT_MARGIN_Y: i32 = 10;
+pub const MIN_MARGIN: i32 = 0;
+pub const MAX_MARGIN: i32 = 200;
+
+pub const DEFAULT_WIDTH: i32 = 320;
+pub const MIN_WIDTH: i32 = 240;
+pub const MAX_WIDTH: i32 = 600;
+
+pub const DEFAULT_COMPACT: bool = true;
+
 const IPC_TIMEOUT: Duration = Duration::from_millis(300);
 const MAX_RESPONSE_BYTES: u64 = 2 * 1024 * 1024;
 
-/// Configuration for `inerium-notifyd` notification history (`~/.config/inerium/notifications.toml`).
+/// Screen anchor position for notification toast overlays.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum NotificationPosition {
+    #[default]
+    TopRight,
+    TopLeft,
+    TopCenter,
+    BottomRight,
+    BottomLeft,
+    BottomCenter,
+}
+
+impl NotificationPosition {
+    /// All supported positions in UI display order.
+    pub const ALL: [Self; 6] = [
+        Self::TopRight,
+        Self::TopLeft,
+        Self::TopCenter,
+        Self::BottomRight,
+        Self::BottomLeft,
+        Self::BottomCenter,
+    ];
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_max_history() -> usize {
+    DEFAULT_MAX_HISTORY
+}
+
+fn default_margin_x() -> i32 {
+    DEFAULT_MARGIN_X
+}
+
+fn default_margin_y() -> i32 {
+    DEFAULT_MARGIN_Y
+}
+
+fn default_width() -> i32 {
+    DEFAULT_WIDTH
+}
+
+/// Configuration for `inerium-notifyd` (`~/.config/inerium/notifications.toml`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct NotificationsConfig {
+    #[serde(default = "default_true")]
     pub history_enabled: bool,
+    #[serde(default = "default_max_history")]
     pub max_history: usize,
+    pub position: NotificationPosition,
+    #[serde(default = "default_margin_x")]
+    pub margin_x: i32,
+    #[serde(default = "default_margin_y")]
+    pub margin_y: i32,
+    #[serde(default = "default_width")]
+    pub width: i32,
+    #[serde(default = "default_true")]
+    pub compact: bool,
 }
 
 impl Default for NotificationsConfig {
@@ -40,14 +107,22 @@ impl Default for NotificationsConfig {
         Self {
             history_enabled: true,
             max_history: DEFAULT_MAX_HISTORY,
+            position: NotificationPosition::default(),
+            margin_x: DEFAULT_MARGIN_X,
+            margin_y: DEFAULT_MARGIN_Y,
+            width: DEFAULT_WIDTH,
+            compact: DEFAULT_COMPACT,
         }
     }
 }
 
 impl NotificationsConfig {
-    /// Clamps `max_history` into `MIN_MAX_HISTORY..=MAX_MAX_HISTORY`.
+    /// Clamps numeric settings into valid bounds.
     pub fn normalized(mut self) -> Self {
         self.max_history = self.max_history.clamp(MIN_MAX_HISTORY, MAX_MAX_HISTORY);
+        self.margin_x = self.margin_x.clamp(MIN_MARGIN, MAX_MARGIN);
+        self.margin_y = self.margin_y.clamp(MIN_MARGIN, MAX_MARGIN);
+        self.width = self.width.clamp(MIN_WIDTH, MAX_WIDTH);
         self
     }
 }
@@ -217,10 +292,6 @@ pub struct StoredNotification {
     pub read: bool,
     #[serde(default)]
     pub resident: bool,
-}
-
-fn default_true() -> bool {
-    true
 }
 
 /// Current status summary of `inerium-notifyd`.
@@ -607,11 +678,49 @@ mod tests {
         assert!(!partial.history_enabled);
         assert_eq!(partial.max_history, DEFAULT_MAX_HISTORY);
 
-        let low = parse_notifications_toml("max_history = 1\n").expect("low max_history");
+        let low = parse_notifications_toml(
+            "max_history = 1\nmargin_x = -20\nmargin_y = -5\nwidth = 100\n",
+        )
+        .expect("low values clamp");
         assert_eq!(low.max_history, MIN_MAX_HISTORY);
+        assert_eq!(low.margin_x, MIN_MARGIN);
+        assert_eq!(low.margin_y, MIN_MARGIN);
+        assert_eq!(low.width, MIN_WIDTH);
 
-        let high = parse_notifications_toml("max_history = 999\n").expect("high max_history");
+        let high = parse_notifications_toml(
+            "max_history = 999\nmargin_x = 999\nmargin_y = 500\nwidth = 1200\n",
+        )
+        .expect("high values clamp");
         assert_eq!(high.max_history, MAX_MAX_HISTORY);
+        assert_eq!(high.margin_x, MAX_MARGIN);
+        assert_eq!(high.margin_y, MAX_MARGIN);
+        assert_eq!(high.width, MAX_WIDTH);
+    }
+
+    #[test]
+    fn parse_legacy_notifications_toml_preserves_defaults_and_position_kebab_case() {
+        let legacy_toml = "history_enabled = false\nmax_history = 80\n";
+        let cfg = parse_notifications_toml(legacy_toml).expect("legacy TOML parses");
+        assert!(!cfg.history_enabled);
+        assert_eq!(cfg.max_history, 80);
+        assert_eq!(cfg.position, NotificationPosition::TopRight);
+        assert_eq!(cfg.margin_x, DEFAULT_MARGIN_X);
+        assert_eq!(cfg.margin_y, DEFAULT_MARGIN_Y);
+        assert_eq!(cfg.width, DEFAULT_WIDTH);
+        assert!(cfg.compact);
+
+        for (raw, expected) in [
+            ("top-right", NotificationPosition::TopRight),
+            ("top-left", NotificationPosition::TopLeft),
+            ("top-center", NotificationPosition::TopCenter),
+            ("bottom-right", NotificationPosition::BottomRight),
+            ("bottom-left", NotificationPosition::BottomLeft),
+            ("bottom-center", NotificationPosition::BottomCenter),
+        ] {
+            let parsed =
+                parse_notifications_toml(&format!("position = \"{raw}\"\n")).expect("position");
+            assert_eq!(parsed.position, expected);
+        }
     }
 
     #[test]
@@ -634,6 +743,11 @@ mod tests {
         let custom = NotificationsConfig {
             history_enabled: false,
             max_history: 120,
+            position: NotificationPosition::BottomLeft,
+            margin_x: 24,
+            margin_y: 16,
+            width: 380,
+            compact: false,
         };
         save_notifications_config_to(&cfg_path, &custom).expect("save config");
         let loaded = load_notifications_config_from(&cfg_path);

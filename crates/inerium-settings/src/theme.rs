@@ -442,6 +442,38 @@ dropdown.setup-dropdown > button:hover {
     border-color: @cc_line_light;
 }
 
+spinbutton.setup-spin {
+    min-height: 32px;
+    border-radius: 9px;
+    background-color: @cc_bg;
+    background-image: none;
+    color: @cc_fg_bright;
+    border: 1px solid @cc_line;
+    box-shadow: none;
+    font-size: 12px;
+}
+spinbutton.setup-spin:focus-within {
+    border-color: @cc_primary;
+}
+spinbutton.setup-spin > text {
+    background-color: transparent;
+    color: @cc_fg_bright;
+    padding: 0 8px;
+    min-width: 44px;
+}
+spinbutton.setup-spin > button {
+    background-color: transparent;
+    background-image: none;
+    border: none;
+    box-shadow: none;
+    color: @cc_fg_subtle;
+    min-width: 26px;
+}
+spinbutton.setup-spin > button:hover {
+    background-color: @cc_surface_hover;
+    color: @cc_fg_bright;
+}
+
 popover.background > contents {
     background-color: @cc_surface;
     border: 1px solid @cc_line;

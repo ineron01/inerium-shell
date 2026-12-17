@@ -45,11 +45,16 @@ window.notify-window decoration {
 .notify-toast {
     background-color: @cc_bg;
     border: 1px solid @cc_line;
-    border-radius: 16px;
+    border-radius: 14px;
     padding: 12px 14px;
     color: @cc_fg;
-    min-width: 340px;
     box-shadow: none;
+}
+
+.notify-toast.compact {
+    border-radius: 8px;
+    padding: 8px 10px;
+    border: 1px solid @cc_line;
 }
 
 .notify-toast.urgency-low {
@@ -66,10 +71,19 @@ window.notify-window decoration {
     border-radius: 10px;
 }
 
+.notify-toast.compact .notify-icon {
+    border-radius: 6px;
+}
+
 .notify-app {
     font-size: 11px;
     font-weight: 600;
     color: @cc_fg_muted;
+}
+
+.notify-toast.compact .notify-app {
+    font-size: 10.5px;
+    font-weight: 500;
 }
 
 .notify-summary {
@@ -78,10 +92,19 @@ window.notify-window decoration {
     color: @cc_fg_bright;
 }
 
+.notify-toast.compact .notify-summary {
+    font-size: 12.5px;
+    font-weight: 600;
+}
+
 .notify-body {
     font-size: 12px;
     font-weight: 400;
     color: @cc_fg_subtle;
+}
+
+.notify-toast.compact .notify-body {
+    font-size: 11.5px;
 }
 
 .notify-close-btn {
@@ -96,6 +119,14 @@ window.notify-window decoration {
     padding: 0 4px;
     font-size: 12px;
     font-weight: 700;
+}
+
+.notify-toast.compact .notify-close-btn {
+    border-radius: 5px;
+    min-width: 18px;
+    min-height: 18px;
+    padding: 0 3px;
+    font-size: 11px;
 }
 
 .notify-close-btn:hover {
@@ -127,6 +158,13 @@ window.notify-window decoration {
     font-weight: 600;
     padding: 5px 10px;
     min-height: 26px;
+}
+
+.notify-toast.compact .notify-action-btn {
+    border-radius: 6px;
+    font-size: 11px;
+    padding: 3px 8px;
+    min-height: 22px;
 }
 
 .notify-action-btn:hover {

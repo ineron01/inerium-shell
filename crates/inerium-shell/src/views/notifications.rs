@@ -19,6 +19,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use gtk4::prelude::*;
 use gtk4::{Align, Button, GestureClick, Label, Orientation};
 use inerium_i18n::{Lang, tr};
+use inerium_tools::format::strip_notification_markup;
 use inerium_tools::notifications::{
     NotificationAction, NotificationUrgency, NotifyStatus, StoredNotification,
 };
@@ -102,93 +103,6 @@ pub fn format_relative_time(timestamp: u64, now_secs: u64, lang: Lang) -> String
             Lang::Ru => format!("{d} д"),
         }
     }
-}
-
-fn is_known_markup_tag(tag_inner: &str) -> (bool, bool) {
-    let trimmed = tag_inner.trim();
-    let without_slash = trimmed.strip_prefix('/').unwrap_or(trimmed).trim_start();
-    let name_end = without_slash
-        .find(|c: char| c.is_whitespace() || c == '/')
-        .unwrap_or(without_slash.len());
-    let name = without_slash
-        .get(..name_end)
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    if name == "br" {
-        (true, true)
-    } else {
-        let known = matches!(name.as_str(), "b" | "i" | "u" | "a" | "span" | "img");
-        (known, false)
-    }
-}
-
-fn decode_html_entities(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let mut rest = input;
-    while !rest.is_empty() {
-        if let Some(amp_idx) = rest.find('&') {
-            if let Some(prefix) = rest.get(..amp_idx) {
-                out.push_str(prefix);
-            }
-            let after_amp = rest.get(amp_idx..).unwrap_or("");
-            if let Some(tail) = after_amp.strip_prefix("&amp;") {
-                out.push('&');
-                rest = tail;
-            } else if let Some(tail) = after_amp.strip_prefix("&lt;") {
-                out.push('<');
-                rest = tail;
-            } else if let Some(tail) = after_amp.strip_prefix("&gt;") {
-                out.push('>');
-                rest = tail;
-            } else if let Some(tail) = after_amp.strip_prefix("&quot;") {
-                out.push('"');
-                rest = tail;
-            } else if let Some(tail) = after_amp.strip_prefix("&apos;") {
-                out.push('\'');
-                rest = tail;
-            } else {
-                out.push('&');
-                rest = after_amp.get(1..).unwrap_or("");
-            }
-        } else {
-            out.push_str(rest);
-            break;
-        }
-    }
-    out
-}
-
-pub fn strip_notification_markup(input: &str) -> String {
-    let mut stripped = String::with_capacity(input.len());
-    let mut rest = input;
-    while !rest.is_empty() {
-        if let Some(lt_idx) = rest.find('<') {
-            if let Some(prefix) = rest.get(..lt_idx) {
-                stripped.push_str(prefix);
-            }
-            let after_lt = rest.get(lt_idx..).unwrap_or("");
-            if let Some(gt_rel) = after_lt.find('>') {
-                let inner = after_lt.get(1..gt_rel).unwrap_or("");
-                let (known, is_br) = is_known_markup_tag(inner);
-                if known {
-                    if is_br {
-                        stripped.push('\n');
-                    }
-                    rest = after_lt.get(gt_rel + 1..).unwrap_or("");
-                } else {
-                    stripped.push('<');
-                    rest = after_lt.get(1..).unwrap_or("");
-                }
-            } else {
-                stripped.push_str(after_lt);
-                break;
-            }
-        } else {
-            stripped.push_str(rest);
-            break;
-        }
-    }
-    decode_html_entities(&stripped)
 }
 
 fn current_unix_secs() -> u64 {
